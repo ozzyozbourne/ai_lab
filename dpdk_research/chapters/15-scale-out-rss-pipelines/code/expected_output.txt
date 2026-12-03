@@ -53,12 +53,12 @@ $ dpdk-testpmd -l 0-2 --no-pci --no-huge -m 256 --file-prefix=ch15-fan \
     --rxq=2 --txq=2 --nb-cores=2 --forward-mode=rxonly --total-num-mbufs=8192
   (sending 40 flows x 10 packets into ch15vb while forwarding is started)
 flows.py: sent 400 packets (40 flows x 10) on ch15vb
-  rx_q0_packets: 200
-  rx_q1_packets: 200
+  rx_q0_packets: 210
+  rx_q1_packets: 190
   ------- Forward Stats for RX Port= 0/Queue= 0 -> TX Port= 0/Queue= 0 -------
-  RX-packets: 200            TX-packets: 0              TX-dropped: 0             
+  RX-packets: 210            TX-packets: 0              TX-dropped: 0             
   ------- Forward Stats for RX Port= 0/Queue= 1 -> TX Port= 0/Queue= 1 -------
-  RX-packets: 200            TX-packets: 0              TX-dropped: 0             
+  RX-packets: 190            TX-packets: 0              TX-dropped: 0             
   RX-packets: 400            RX-dropped: 0             RX-total: 400
   RX-packets: 400            RX-dropped: 0             RX-total: 400
 
@@ -79,60 +79,56 @@ $ ./rtc_multiqueue -l 0-2 --no-pci --no-huge -m 256 --file-prefix=ch15-rtc --vde
 flows.py: sent 1000 packets (40 flows x 25) on ch15vb
 port 0 (net_af_packet): 2 RX/TX queue pairs, mq_mode NONE (device spreads)
 ready: 2 workers polling for 4 s
-lcore 1 queue 0: rx 500 (test frames 500) tx 500 flows 20 out-of-order 0
-lcore 2 queue 1: rx 500 (test frames 500) tx 500 flows 20 out-of-order 0
+lcore 1 queue 0: rx 525 (test frames 525) tx 525 flows 21 out-of-order 0
+lcore 2 queue 1: rx 475 (test frames 475) tx 475 flows 19 out-of-order 0
 flows seen on more than one lcore: 0
 
 --- the same program as a load test on net_null (poll-driven, CPU-bound) ---
 $ ./rtc_multiqueue -l 0-2 --no-pci --no-huge -m 256 --file-prefix=ch15-rtcn --vdev=net_null0,size=64 -- --null --seconds 2 --work 200
 port 0 (net_null): 2 RX/TX queue pairs, mq_mode RSS
 ready: 2 workers polling for 2 s
-lcore 1 queue 0: rx 17413664 (8.71 Mpps)  busy 92%
-lcore 2 queue 1: rx 17189152 (8.59 Mpps)  busy 91%
-RESULT model=rtc work=200 mpps=17.301
+lcore 1 queue 0: rx 17827104 (8.91 Mpps)  busy 93%
+lcore 2 queue 1: rx 17601696 (8.80 Mpps)  busy 93%
+RESULT model=rtc work=200 mpps=17.714
 
 === 4. pipeline_rings: RX -> 2 workers -> TX with per-stage accounting ===
 --- 4a. balanced: work 200 cycles/packet in each worker ---
 $ ./pipeline_rings -l 0-3 --no-pci --no-huge -m 256 --file-prefix=ch15-pipe --vdev=net_null0,size=64 -- --work 200
 pipeline: RX(lcore 0) -> 2 workers -> TX, work 200 cyc/pkt, slow-worker +0, policy drop, ring 1024 x 8-byte pointer
-stage     packets          rate      busy     cost         input ring       ring-full       drops
-  rx         152343872 pkts  76.17 Mpps  busy  91.6%    32.5 cyc/pkt  in-ring fill   0.0%  full  3697416  drops 118316909
-  worker0     17141210 pkts   8.57 Mpps  busy  99.3%   313.0 cyc/pkt  in-ring fill  96.5%  full     7868  drops    250908
-  worker1     16883707 pkts   8.44 Mpps  busy  99.5%   318.3 cyc/pkt  in-ring fill  96.5%  full     8177  drops    261075
-  tx          33512870 pkts  16.76 Mpps  busy  60.8%    97.9 cyc/pkt  in-ring fill   0.7%  full        0  drops         0
-bottleneck (busiest stage after RX): worker1 (busy 99.5%)
-RESULT model=pipeline work=200 compress=0 mpps=16.756
+  rx         126083232 pkts  63.04 Mpps  busy  92.4%    39.6 cyc/pkt  in-ring fill   0.0%  full  2813666  drops  90034491
+  worker0     18012981 pkts   9.01 Mpps  busy  99.0%   296.9 cyc/pkt  in-ring fill  96.3%  full     2020  drops     63554
+  worker1     18033746 pkts   9.02 Mpps  busy  99.0%   296.5 cyc/pkt  in-ring fill  96.3%  full     2035  drops     64127
+  tx          35918918 pkts  17.96 Mpps  busy  51.7%    77.8 cyc/pkt  in-ring fill   0.4%  full        0  drops         0
+bottleneck (busiest stage after RX): worker1 (busy 99.0%)
+RESULT model=pipeline work=200 compress=0 mpps=17.959
 --- 4b. worker0 is slow (+600 cycles), policy drop ---
 $ ./pipeline_rings -l 0-3 --no-pci --no-huge -m 256 --file-prefix=ch15-pipe --vdev=net_null0,size=64 -- --work 200 --slow-worker 600
 pipeline: RX(lcore 0) -> 2 workers -> TX, work 200 cyc/pkt, slow-worker +600, policy drop, ring 1024 x 8-byte pointer
-stage     packets          rate      busy     cost         input ring       ring-full       drops
-  rx         129714784 pkts  64.86 Mpps  busy  93.6%    39.0 cyc/pkt  in-ring fill   0.0%  full  3395195  drops 108644721
-  worker0      5786996 pkts   2.89 Mpps  busy  99.3%   926.9 cyc/pkt  in-ring fill  96.5%  full     6393  drops    204327
-  worker1     15281021 pkts   7.64 Mpps  busy  97.3%   344.0 cyc/pkt  in-ring fill  96.2%  full    15126  drops    483101
-  tx          20380525 pkts  10.19 Mpps  busy  40.3%   106.9 cyc/pkt  in-ring fill   0.4%  full        0  drops         0
-bottleneck (busiest stage after RX): worker0 (busy 99.3%)
-RESULT model=pipeline work=200 compress=0 mpps=10.190
+  rx         136475648 pkts  68.24 Mpps  busy  92.5%    36.6 cyc/pkt  in-ring fill   0.0%  full  3519134  drops 112610087
+  worker0      5957712 pkts   2.98 Mpps  busy  99.7%   903.7 cyc/pkt  in-ring fill  96.4%  full      220  drops      6761
+  worker1     17905803 pkts   8.95 Mpps  busy  99.0%   298.6 cyc/pkt  in-ring fill  96.2%  full      736  drops     22838
+  tx          23833884 pkts  11.92 Mpps  busy  35.5%    80.5 cyc/pkt  in-ring fill   0.3%  full        0  drops         0
+bottleneck (busiest stage after RX): worker0 (busy 99.7%)
+RESULT model=pipeline work=200 compress=0 mpps=11.917
 --- 4c. worker0 is slow, policy wait (back-pressure reaches RX) ---
 $ ./pipeline_rings -l 0-3 --no-pci --no-huge -m 256 --file-prefix=ch15-pipe --vdev=net_null0,size=64 -- --work 200 --slow-worker 600 --policy wait
 pipeline: RX(lcore 0) -> 2 workers -> TX, work 200 cyc/pkt, slow-worker +600, policy wait, ring 1024 x 8-byte pointer
-stage     packets          rate      busy     cost         input ring       ring-full       drops
-  rx          11559584 pkts   5.78 Mpps  busy  97.9%   457.4 cyc/pkt  in-ring fill   0.0%  full   179182  drops         0
-  worker0      5778816 pkts   2.89 Mpps  busy  97.0%   906.4 cyc/pkt  in-ring fill  96.6%  full     2569  drops     82022
-  worker1      5779776 pkts   2.89 Mpps  busy  34.1%   318.4 cyc/pkt  in-ring fill   0.1%  full     2601  drops     82770
-  tx          11393768 pkts   5.70 Mpps  busy  30.7%   145.5 cyc/pkt  in-ring fill   0.2%  full        0  drops         0
-bottleneck (busiest stage after RX): worker0 (busy 97.0%)
-RESULT model=pipeline work=200 compress=0 mpps=5.697
+  rx          11597664 pkts   5.80 Mpps  busy  98.0%   456.2 cyc/pkt  in-ring fill   0.0%  full   179576  drops         0
+  worker0      5797856 pkts   2.90 Mpps  busy  97.3%   906.2 cyc/pkt  in-ring fill  96.4%  full     1820  drops     58022
+  worker1      5798816 pkts   2.90 Mpps  busy  33.9%   315.8 cyc/pkt  in-ring fill   0.2%  full     1816  drops     57804
+  tx          11480814 pkts   5.74 Mpps  busy  27.1%   127.6 cyc/pkt  in-ring fill   0.1%  full        0  drops         0
+bottleneck (busiest stage after RX): worker0 (busy 97.3%)
+RESULT model=pipeline work=200 compress=0 mpps=5.740
 --- 4d. compressed pointers on every ring ---
 $ ./pipeline_rings -l 0-3 --no-pci --no-huge -m 256 --file-prefix=ch15-pipe --vdev=net_null0,size=64 -- --work 200 --compress
 compress: pool memory 67105408 bytes -> 26 offset bits, objects aligned to 64 bytes -> shift 6, fits in 32 bits: yes
 pipeline: RX(lcore 0) -> 2 workers -> TX, work 200 cyc/pkt, slow-worker +0, policy drop, ring 1024 x 4-byte compressed
-stage     packets          rate      busy     cost         input ring       ring-full       drops
-  rx         133784736 pkts  66.89 Mpps  busy  95.0%    38.3 cyc/pkt  in-ring fill   0.0%  full  3123295  drops  99944076
-  worker0     16937515 pkts   8.47 Mpps  busy  99.2%   316.4 cyc/pkt  in-ring fill  96.3%  full     5376  drops    171440
-  worker1     16901163 pkts   8.45 Mpps  busy  99.3%   317.2 cyc/pkt  in-ring fill  96.3%  full     5541  drops    176782
-  tx          33489433 pkts  16.74 Mpps  busy  59.6%    96.2 cyc/pkt  in-ring fill   0.4%  full        0  drops         0
-bottleneck (busiest stage after RX): worker1 (busy 99.3%)
-RESULT model=pipeline work=200 compress=1 mpps=16.745
+  rx         120191616 pkts  60.10 Mpps  busy  95.7%    43.0 cyc/pkt  in-ring fill   0.0%  full  2658848  drops  85080191
+  worker0     17500116 pkts   8.75 Mpps  busy  98.7%   304.7 cyc/pkt  in-ring fill  96.2%  full     2284  drops     72468
+  worker1     17609263 pkts   8.80 Mpps  busy  98.7%   302.8 cyc/pkt  in-ring fill  96.2%  full     2075  drops     65532
+  tx          34971315 pkts  17.49 Mpps  busy  60.3%    93.1 cyc/pkt  in-ring fill   0.4%  full        0  drops         0
+bottleneck (busiest stage after RX): worker0 (busy 98.7%)
+RESULT model=pipeline work=200 compress=1 mpps=17.486
 
 === 5. distributor_reorder: reorder script, then distributor + reorder ===
 $ ./distributor_reorder -l 0-2 --no-pci --no-huge -m 128 --file-prefix=ch15-dist
@@ -150,13 +146,13 @@ reorder seqn dynfield at mbuf offset 92
   drain -> 4 packets: 13 14 15 16
 
 == Part 2: distributor -> 2 workers -> rte_reorder (200000 packets, 64 flows) ==
-  returned out of order (before reorder): 7379 of 200000
+  returned out of order (before reorder): 8138 of 200000
   drained out of order  (after reorder) : 0 of 200000
   worker 0: 100000 packets, 32 distinct flows, tag conflicts 0
   worker 1: 100000 packets, 32 distinct flows, tag conflicts 0
   flows that ran on more than one worker over the run: 0 of 64
   (affinity holds only while a tag is in flight; idle flows may move)
-  7.05 Mpps through distributor + reorder
+  8.09 Mpps through distributor + reorder
 
 === 6. exercise solutions ===
 $ ./reta_rebalance -l 0 --no-pci --no-huge -m 128 --file-prefix=ch15-ex1 --vdev=net_null0
@@ -164,10 +160,10 @@ reta_update -> 0
 reta_query: q0 11  q1 96  q2 11  q3 10 (of 128)
 one burst per queue: ipackets 128 (= 4 x 32, the RETA is not consulted)
 $ ./adjust4 -l 0 --no-pci --no-huge -m 64 --file-prefix=ch15-ex2
-queue 0: source port 39992  hash 0x64499e80  -> RETA[  0] = queue 0
-queue 1: source port 39998  hash 0xbea15601  -> RETA[  1] = queue 1
-queue 2: source port 39995  hash 0xd1980f82  -> RETA[  2] = queue 2
-queue 3: source port 39997  hash 0x0b70c703  -> RETA[  3] = queue 3
+queue 0: source port 40015  hash 0x41183580  -> RETA[  0] = queue 0
+queue 1: source port 39961  hash 0x5e161c01  -> RETA[  1] = queue 1
+queue 2: source port 39986  hash 0x600a4f02  -> RETA[  2] = queue 2
+queue 3: source port 40036  hash 0x7f046683  -> RETA[  3] = queue 3
 program this key into the NIC (rte_eth_dev_rss_hash_update), first bytes: 6d 5a 56 da
 
 === 7. shipped samples (prebuilt in $DPDK_SRC/build/examples) ===
@@ -177,9 +173,9 @@ POWER: Env isn't set yet!
 POWER: Unable to set Power Management Environment for lcore 1
 Library initialization failed on core 1
 Initializing port 0... done
-Port 0 MAC: 8a 60 b5 0b 54 fe
+Port 0 MAC: e6 5a b4 f4 ec bc
 Initializing port 1... done
-Port 1 MAC: 66 0d 9b f3 01 42
+Port 1 MAC: 6a b4 b9 8a 17 80
 Distributor on core 1
 Rx on core 2
 Tx on core 3
@@ -191,24 +187,24 @@ Core 2 exiting rx task.
 Core 1 exiting distributor task.
 Core 3 exiting tx task.
 RX Thread:
-Port 0 Pktsin : 21.77
-Port 1 Pktsin : 21.77
- - Received:    43.54
+Port 0 Pktsin : 11.41
+Port 1 Pktsin : 11.41
+ - Received:    22.81
  - Returned:     0.00
- - Enqueued:     3.39
- - Dropped:     40.15
+ - Enqueued:     2.29
+ - Dropped:     20.52
 Distributor thread:
- - In:           3.39
- - Returned:     3.39
- - Sent:         3.02
- - Dropped       0.36
+ - In:           2.29
+ - Returned:     2.29
+ - Sent:         2.29
+ - Dropped       0.00
 TX thread:
- - Dequeued:     3.02
-Port 0 Pktsout:  1.50
-Port 1 Pktsout:  1.52
- - Transmitted:  3.02
+ - Dequeued:     2.29
+Port 0 Pktsout:  1.15
+Port 1 Pktsout:  1.14
+ - Transmitted:  2.29
  - Dropped:      0.00
-Worker 00 Pkts:  3.39. Bursts(1-8): 0 0 0 1 0 0 2 423537 
+Worker 00 Pkts:  2.29. Bursts(1-8): 0 0 0 1 0 0 0 286402 
 --- dpdk-packet_ordering -m 384 (works) ---
 $ dpdk-packet_ordering -l 0-3 --no-pci --no-huge -m 384 --file-prefix=ch15-po --vdev=net_null0 --vdev=net_null1 -- -p 0x3
 Initializing port 0... done
@@ -218,32 +214,32 @@ REORDERAPP: worker_thread() started on lcore 2
 REORDERAPP: send_thread() started on lcore 3
 REORDERAPP: rx_thread() started on lcore 0
 Exiting on signal 2
+Exiting on signal 2
 RX thread stats:
- - Pkts rxd:				6467264
- - Pkts enqd to workers ring:		6467264
+ - Pkts rxd:				435264
+ - Pkts enqd to workers ring:		435264
 Worker thread stats:
- - Pkts deqd from workers ring:		6467264
- - Pkts enqd to tx ring:		6334079
- - Pkts enq to tx failed:		133185
+ - Pkts deqd from workers ring:		435264
+ - Pkts enqd to tx ring:		221439
+ - Pkts enq to tx failed:		213825
 TX stats:
- - Pkts deqd from tx ring:		6334079
- - Ro Pkts transmitted:			6269184
+ - Pkts deqd from tx ring:		221439
+ - Ro Pkts transmitted:			156512
  - Ro Pkts tx failed:			0
- - Pkts transmitted w/o reorder:	59776
+ - Pkts transmitted w/o reorder:	61280
  - Pkts tx failed w/o reorder:		0
 Port 0 stats:
- - Pkts in:   3233632
- - Pkts out:  3163712
+ - Pkts in:   217632
+ - Pkts out:  106656
  - In Errs:   0
  - Out Errs:  0
  - Mbuf Errs: 0
 Port 1 stats:
- - Pkts in:   3233632
- - Pkts out:  3165248
+ - Pkts in:   217632
+ - Pkts out:  111136
  - In Errs:   0
  - Out Errs:  0
  - Mbuf Errs: 0
-Exiting on signal 2
 --- dpdk-packet_ordering -m 256 (fails) ---
 $ $E/dpdk-packet_ordering -l 0-3 --no-pci --no-huge -m 256 --file-prefix=ch15-po2 --vdev=net_null0 --vdev=net_null1 -- -p 0x3
 EAL: Error - exiting with code: 1
@@ -253,10 +249,10 @@ Cannot allocate memory
 === 8. compare.sh: the models side by side (median of 5) ===
 WORK=200 cycles/packet, 5 runs x 2s each, Mpps delivered to TX
 model (lcores busy)                  median      min      max
-RTC queue-per-lcore (2)               17.93    17.30    18.11   runs: 18.113 18.002 17.295 17.548 17.930
-pipeline RX/2W/TX (4)                 13.26     9.93    16.27   runs: 13.255 15.743 16.275 9.927 12.098
-distributor + 2 workers (3)           13.89    12.35    16.43   runs: 13.296 16.288 16.432 13.887 12.353
+RTC queue-per-lcore (2)               17.48    17.40    17.62   runs: 17.528 17.623 17.396 17.480 17.457
+pipeline RX/2W/TX (4)                 17.75    17.54    17.84   runs: 17.818 17.838 17.535 17.647 17.753
+distributor + 2 workers (3)           14.45    11.96    14.79   runs: 12.836 11.955 14.786 14.639 14.445
 
 Pointer compression on the pipeline rings, WORK=0:
-pipeline, 8-byte pointers             13.50    12.75    30.37   runs: 13.501 30.370 13.104 12.751 15.511
-pipeline, 4-byte compressed           14.79    12.78    23.40   runs: 17.219 14.786 12.782 14.257 23.404
+pipeline, 8-byte pointers             36.29    28.00    37.60   runs: 37.446 28.003 33.658 37.604 36.294
+pipeline, 4-byte compressed           33.44    33.09    34.47   runs: 33.087 33.440 34.465 33.364 34.437

@@ -1,0 +1,444 @@
+=== 1. DIR-24-8 x-ray: tbl24/tbl8 writes and lookup walks ===
+
+$ ./dir24_visual -l 0 --no-pci --no-huge -m 256 --file-prefix=ch18-dir
+tbl24 = 16777216 entries x 4 B = 64 MiB, tbl8 = 4 groups x 256 entries
+
+=== 1. Add four nested routes ===
+rte_lpm_add(10.0.0.0/8, nh=1) = 0   (tbl8 groups in use: 0/4)
+    tbl24[0x0a0000..0x0affff]   65536 entries := {valid=1 depth=8 nh=1}
+    tbl8 : no change
+
+rte_lpm_add(10.1.0.0/16, nh=2) = 0   (tbl8 groups in use: 0/4)
+    tbl24[0x0a0100..0x0a01ff]     256 entries := {valid=1 depth=16 nh=2}
+    tbl8 : no change
+
+rte_lpm_add(10.1.1.0/24, nh=3) = 0   (tbl8 groups in use: 0/4)
+    tbl24[0x0a0101..0x0a0101]       1 entries := {valid=1 depth=24 nh=3}
+    tbl8 : no change
+
+rte_lpm_add(10.1.1.128/25, nh=4) = 0   (tbl8 groups in use: 1/4)
+    tbl24[0x0a0101..0x0a0101]       1 entries := {valid=1 group=1 -> tbl8 group 0}
+    tbl8  group 0: ALLOCATED (in-use flag set)
+    tbl8 [group 0,   0..127]  128 entries := {valid=1 depth=24 nh=3}
+    tbl8 [group 0, 128..255]  128 entries := {valid=1 depth=25 nh=4}
+
+=== 2. Lookups: one read, or two when tbl24 points to a tbl8 group ===
+  lookup 10.200.3.4     read 1: tbl24[0x0ac803] {valid=1 depth=8 nh=1}
+                        => next hop 1
+  lookup 10.1.7.7       read 1: tbl24[0x0a0107] {valid=1 depth=16 nh=2}
+                        => next hop 2
+  lookup 10.1.1.5       read 1: tbl24[0x0a0101] {valid=1 group=1 -> tbl8 group 0}
+                        read 2: tbl8[group 0][5] {valid=1 depth=24 nh=3}
+                        => next hop 3
+  lookup 10.1.1.200     read 1: tbl24[0x0a0101] {valid=1 group=1 -> tbl8 group 0}
+                        read 2: tbl8[group 0][200] {valid=1 depth=25 nh=4}
+                        => next hop 4
+  lookup 192.168.0.1    read 1: tbl24[0xc0a800] {valid=0}
+                        => miss (rte_lpm_lookup returned -2)
+
+=== 3. A shorter prefix added later does not overwrite longer ones ===
+rte_lpm_add(10.1.0.0/20, nh=5) = 0   (tbl8 groups in use: 1/4)
+    tbl24[0x0a0100..0x0a0100]       1 entries := {valid=1 depth=20 nh=5}
+    tbl24[0x0a0102..0x0a010f]      14 entries := {valid=1 depth=20 nh=5}
+    tbl8 : no change
+
+=== 4. Deletes re-expand the covering prefix ===
+rte_lpm_delete(10.1.1.128/25) = 0   (tbl8 groups in use: 0/4)
+    tbl24[0x0a0101..0x0a0101]       1 entries := {valid=1 depth=24 nh=3}
+    tbl8  group 0: FREED (in-use flag cleared; other entries keep old data)
+    tbl8 [group 0,   0..  0]    1 entries := {valid=0}
+    tbl8 [group 0, 128..255]  128 entries := {valid=1 depth=24 nh=3}
+
+rte_lpm_delete(10.1.1.0/24) = 0   (tbl8 groups in use: 0/4)
+    tbl24[0x0a0101..0x0a0101]       1 entries := {valid=1 depth=20 nh=5}
+    tbl8 : no change
+  lookup 10.1.1.200     read 1: tbl24[0x0a0101] {valid=1 depth=20 nh=5}
+                        => next hop 5
+
+=== 5. Run out of tbl8 groups ===
+rte_lpm_add(172.16.0.16/28) = 0  (groups in use 1/4)
+rte_lpm_add(172.16.1.16/28) = 0  (groups in use 2/4)
+rte_lpm_add(172.16.2.16/28) = 0  (groups in use 3/4)
+rte_lpm_add(172.16.3.16/28) = 0  (groups in use 4/4)
+rte_lpm_add(172.16.4.16/28) = -28 (-ENOSPC: no free tbl8 group)  (groups in use 4/4)
+
+=== 2. LPM vs FIB vs RIB: same routes, same answers, memory, cost ===
+
+$ ./lpm_fib -l 0 --no-pci --no-huge -m 256 --file-prefix=ch18-lpm
+=== 0. Memory footprint (DPDK heap bytes, empty tables) ===
+  LPM  (1024 rules, 256 tbl8 groups)               64.3 MiB
+  LPM  (1024 rules, 65536 tbl8 groups)            128.0 MiB
+FIB: FIB dataplane struct m_fib memory allocation failed with err -22
+  FIB  DIR24_8 nh_sz=1B, 256 tbl8: create failed, rte_errno=22 (num_tbl8 > max next hop); retry with 127
+  FIB  DIR24_8 nh_sz=1B (127 tbl8)                 16.2 MiB
+  FIB  DIR24_8 nh_sz=2B (256 tbl8)                 32.3 MiB
+  FIB  DIR24_8 nh_sz=4B (256 tbl8)                 64.4 MiB
+  FIB  DIR24_8 nh_sz=8B (256 tbl8)                128.7 MiB
+  LPM6 (1024 rules, 65536 tbl8 groups)            129.1 MiB
+  FIB6 TRIE 4B (32768 tbl8)                        96.3 MiB
+  RIB  (4096 nodes)                                 0.3 MiB
+
+=== 1. 1000 routes in LPM, FIB (DIR24_8, 4B) and RIB ===
+  depth histogram: /16:24 /17:23 /18:20 /19:25 /20:34 /21:20 /22:21 /23:15 /24:559 /25:41 /26:33 /27:34 /28:30 /29:41 /30:35 /32:45
+  1048576 lookups: 1048576 agree in all three (180685 hits, 867891 misses)
+
+=== 2. One address that hits, one that misses ===
+  10.179.243.1 lpm: rc=0 nh=1 | fib: nh=1 | rib: node found
+  192.0.2.1    lpm: rc=-2 nh=0 | fib: nh=0 (default_nh) | rib: NULL
+
+=== 3. rte_fib_get_rib(): the FIB's control-plane copy ===
+  rte_rib_get_nxt(0.0.0.0/0, ALL) visits 1000 routes
+  first routes under 10.7.0.0/16 (RTE_RIB_GET_NXT_ALL):
+    10.7.20.92/30 nh=806
+    10.7.23.192/27 nh=154
+    10.7.27.0/27 nh=79
+    10.7.31.72/29 nh=839
+    ... 260 routes in total under 10.7.0.0/16
+
+=== 3b. tbl8 groups: a /28 needs one, an LPM with number_tbl8s=1 has one ===
+  add 192.0.2.0/28      -> 0
+  add 192.0.2.16/28     -> 0 (same /24: same group)
+  add 198.51.100.0/28   -> -28 (-ENOSPC = -28)
+  add 198.51.100.0/24   -> 0 (/24 and shorter never need tbl8)
+  add 203.0.113.0/24 nh=0x1000005 -> 0 (accepted!)
+  lookup 203.0.113.9 -> nh=0x5 (next hop field is only 24 bits)
+  FIB 1B: add nh=127 -> 0, add nh=200 -> -22 (FIB checks: max nh = 2^(8*nh_sz-1)-1)
+
+=== 3c. LPM6 with struct rte_ipv6_addr ===
+  routes 2001:db8:18::/48 -> 6, 2001:db8:18:1::/64 -> 7
+  lookup 2001:db8:18:1::99 -> rc=0 nh=7
+  lookup 2001:db8:18:2::99 -> rc=0 nh=6
+
+=== 4. Lookup cost ===
+TSC 2700000000 Hz, max SIMD bitwidth 256, 1048576 lookups per run
+
+[inside 10/8: cache-friendly] cycles per lookup: median (min, max) of 5 runs
+  lpm single rte_lpm_lookup             1.6  (min   1.6, max   1.8)
+  lpm bulk   rte_lpm_lookup_bulk/32     1.9  (min   1.7, max  12.8)
+  lpm x4     rte_lpm_lookupx4           3.4  (min   3.3, max  14.0)
+  fib bulk  DIR24_8_SCALAR_MACRO        2.5  (min   2.3, max   2.9)
+  fib bulk  DIR24_8_SCALAR_INLINE       2.9  (min   2.9, max   3.1)
+  fib bulk  DIR24_8_SCALAR_UNI          3.0  (min   3.0, max   3.2)
+  fib bulk  DIR24_8_VECTOR_AVX512    not available (rte_fib_select_lookup = -22)
+  fib bulk  LOOKUP_DEFAULT              2.2  (min   2.2, max  12.6)
+  rib tree   rte_rib_lookup           166.3  (min 145.9, max 167.0)
+
+[random IPv4: tbl24 cache misses] cycles per lookup: median (min, max) of 5 runs
+  lpm single rte_lpm_lookup            23.5  (min  22.5, max  34.5)
+  lpm bulk   rte_lpm_lookup_bulk/32    21.8  (min  21.6, max  32.1)
+  lpm x4     rte_lpm_lookupx4          24.5  (min  23.5, max  35.0)
+  fib bulk  DIR24_8_SCALAR_MACRO       36.3  (min  24.9, max  41.3)
+  fib bulk  DIR24_8_SCALAR_INLINE      26.8  (min  23.2, max  38.9)
+  fib bulk  DIR24_8_SCALAR_UNI         25.1  (min  23.6, max  37.0)
+  fib bulk  DIR24_8_VECTOR_AVX512    not available (rte_fib_select_lookup = -22)
+  fib bulk  LOOKUP_DEFAULT             23.9  (min  22.8, max  36.5)
+  rib tree   rte_rib_lookup             3.8  (min   3.7, max  14.0)
+
+--- 2b. the timings again with AVX-512 allowed (FIB vector lookup) ---
+
+$ ./lpm_fib -l 0 --no-pci --no-huge -m 256 --file-prefix=ch18-lpm --force-max-simd-bitwidth=512 -- perf
+TSC 2700000000 Hz, max SIMD bitwidth 512, 1048576 lookups per run
+
+[inside 10/8: cache-friendly] cycles per lookup: median (min, max) of 5 runs
+  lpm single rte_lpm_lookup             1.6  (min   1.5, max   2.2)
+  lpm bulk   rte_lpm_lookup_bulk/32     2.1  (min   1.7, max   2.5)
+  lpm x4     rte_lpm_lookupx4           3.4  (min   3.4, max   4.1)
+  fib bulk  DIR24_8_SCALAR_MACRO        2.4  (min   2.3, max   2.8)
+  fib bulk  DIR24_8_SCALAR_INLINE       2.9  (min   2.9, max   3.3)
+  fib bulk  DIR24_8_SCALAR_UNI          3.0  (min   3.0, max   3.1)
+  fib bulk  DIR24_8_VECTOR_AVX512       1.7  (min   1.6, max   1.7)
+  fib bulk  LOOKUP_DEFAULT              1.7  (min   1.6, max   1.7)
+  rib tree   rte_rib_lookup            84.2  (min  83.6, max  84.3)
+
+[random IPv4: tbl24 cache misses] cycles per lookup: median (min, max) of 5 runs
+  lpm single rte_lpm_lookup            11.3  (min  11.1, max  17.0)
+  lpm bulk   rte_lpm_lookup_bulk/32    11.4  (min  11.4, max  11.5)
+  lpm x4     rte_lpm_lookupx4          12.8  (min  12.7, max  12.8)
+  fib bulk  DIR24_8_SCALAR_MACRO       12.1  (min  11.6, max  18.0)
+  fib bulk  DIR24_8_SCALAR_INLINE      11.7  (min  11.6, max  12.2)
+  fib bulk  DIR24_8_SCALAR_UNI         11.8  (min  11.7, max  12.2)
+  fib bulk  DIR24_8_VECTOR_AVX512      14.9  (min  14.8, max  15.0)
+  fib bulk  LOOKUP_DEFAULT             14.9  (min  14.8, max  15.0)
+  rib tree   rte_rib_lookup             3.7  (min   3.6, max   3.7)
+
+=== 3. ACL: 5-tuple fields, two categories, every classify algorithm ===
+
+$ ./acl_5tuple -l 0 --no-pci --no-huge -m 256 --file-prefix=ch18-acl
+=== 1. 8 rules, 2 categories: build rc=0 ===
+rte_acl_classify(..., categories=4) = 0
+  packet                                           cat0 fw  cat1 qos
+  web: 10.18.0.5 -> 10.18.1.1 tcp 40000->443       ALLOW    best-eff
+  telnet: 10.18.0.5 -> 10.18.1.1 tcp ->23          DROP     best-eff
+  sip: 10.18.0.7 -> 10.18.1.9 udp ->5060           ALLOW    voice   
+  blocked net: 192.0.2.99 -> 10.18.1.1 udp ->53    DROP     best-eff
+  exception: 192.0.2.10 -> 10.18.1.1 tcp ->22      ALLOW    best-eff
+  ftp-data: 10.18.0.5 -> 10.18.1.1 tcp 20->6000    ALLOW    bulk    
+  mgmt telnet: 10.18.255.4 -> 10.18.1.1 tcp ->23   MGMT     MGMT    
+
+=== 2. Pitfalls, with the real return codes ===
+  classify with categories=2          -> -22 (-EINVAL: must be 1 or a multiple of 4)
+  add 'DROP udp 5060' after build      -> 0; sip packet now: ALLOW (old tries)
+  rte_acl_build() again                -> 0; sip packet now: DROP
+  src rule 192.0.2.0/24 given in network order -> -, in host order -> DROP
+
+=== 3a. 2000 random rules: build with a 64 KiB max_size ===
+  rte_acl_build(max_size=64 KiB) = -34 (-ERANGE = -34)
+
+=== 3b. 2000 rules, max_size=0 (no limit): build 250.6 ms, 40.85 MiB of heap ===
+acl context <ch18_big>@0x110306a00
+  socket_id=-1
+  alg=6
+  first_load_sz=4
+  max_rules=2008
+  rule_size=96
+  num_rules=2000
+  num_categories=1
+  num_tries=3
+
+=== 3c. classify 65536 packets (1 category), bursts of 64; max SIMD bitwidth 256 ===
+  algorithm  rc     cycles/pkt  (min, max of 5)   same results?
+  SCALAR     0           329.2  (324.8, 477.2)   yes
+  SSE        0           260.4  (256.7, 282.1)   yes
+  AVX2       0           319.7  (258.0, 327.7)   yes
+  AVX512X16  0           153.1  (152.4, 154.5)   yes
+  AVX512X32  -95  not usable here
+  NEON       -95  not usable here
+  DEFAULT    0           155.5  (153.3, 156.6)   yes
+  22350 of 65536 packets matched a rule
+
+--- 3b. the timings again with --force-max-simd-bitwidth=512 ---
+
+$ ./acl_5tuple -l 0 --no-pci --no-huge -m 256 --file-prefix=ch18-acl --force-max-simd-bitwidth=512 -- perf
+
+=== 3b. 2000 rules, max_size=0 (no limit): build 221.0 ms, 40.85 MiB of heap ===
+
+=== 3c. classify 65536 packets (1 category), bursts of 64; max SIMD bitwidth 512 ===
+  algorithm  rc     cycles/pkt  (min, max of 5)   same results?
+  SCALAR     0           326.8  (324.2, 656.0)   yes
+  SSE        0           257.6  (257.2, 264.6)   yes
+  AVX2       0           255.0  (252.2, 260.9)   yes
+  AVX512X16  0           126.8  (124.5, 128.3)   yes
+  AVX512X32  0            97.3  (95.5, 113.2)   yes
+  NEON       -95  not usable here
+  DEFAULT    0            97.0  (95.1, 98.2)   yes
+  22350 of 65536 packets matched a rule
+
+=== 4. Route updates during lookups: no RCU vs RCU (defer queue / sync) ===
+
+$ ./route_update_rcu -l 0-1 --no-pci --no-huge -m 256 --file-prefix=ch18-rcu -- none
+mode=none: 4 tbl8 groups, 64 /24 routes, reader pauses 64 x rte_pause() between its two reads, 2 s
+  writer: 3613413 add+delete pairs (1494 cycles per pair), 0 adds refused with -ENOSPC
+  reader: 52253888 lookups: 52083126 via /24, 232 via /25, 41143 WRONG next hop, 129387 false MISS
+  verdict: readers saw a recycled tbl8 group
+
+$ ./route_update_rcu -l 0-1 --no-pci --no-huge -m 256 --file-prefix=ch18-rcu -- none-real
+mode=none-real: 4 tbl8 groups, 64 /24 routes, reader uses rte_lpm_lookup(), 2 s
+  writer: 3718703 add+delete pairs (1452 cycles per pair), 0 adds refused with -ENOSPC
+  reader: 67839168 lookups: 67836981 via /24, 577 via /25, 27 WRONG next hop, 1583 false MISS
+  verdict: readers saw a recycled tbl8 group
+
+$ ./route_update_rcu -l 0-1 --no-pci --no-huge -m 256 --file-prefix=ch18-rcu -- dq
+mode=dq: 4 tbl8 groups, 64 /24 routes, reader pauses 64 x rte_pause() between its two reads, 2 s
+  writer: 1012174 add+delete pairs (5335 cycles per pair), 23006531 adds refused with -ENOSPC
+  reader: 81055488 lookups: 81044376 via /24, 11112 via /25, 0 WRONG next hop, 0 false MISS
+  verdict: every answer was correct
+
+$ ./route_update_rcu -l 0-1 --no-pci --no-huge -m 256 --file-prefix=ch18-rcu -- sync
+mode=sync: 4 tbl8 groups, 64 /24 routes, reader pauses 64 x rte_pause() between its two reads, 2 s
+  writer: 653053 add+delete pairs (8269 cycles per pair), 0 adds refused with -ENOSPC
+  reader: 203340864 lookups: 203297855 via /24, 43009 via /25, 0 WRONG next hop, 0 false MISS
+  verdict: every answer was correct
+
+=== 5. Prebuilt l3fwd on two net_pcap ports: lpm, fib, acl, em ===
+in.pcap: 1000 UDP packets, dst 198.18.{0..3}.x, sport 1000-1049, dport 2000-2006, ttl 64
+
+--- why the vdev flags: lpm WITHOUT --relax-rx-offload and --parse-ptype ---
+$ $E/dpdk-l3fwd ...same EAL args... -- -p 0x3 --config='(0,0,1),(1,0,1)' --lookup=lpm --disable-rss
+ETHDEV: Ethdev port_id=0 does not support Rx offloads IPV4_CKSUM,UDP_CKSUM,TCP_CKSUM
+EAL: Error - exiting with code: 1
+Cannot configure device: err=-22, port=0
+Port 0 requested Rx offloads 0xe does not match Rx offloads capabilities 0x6001
+[exit status 1]
+$ $E/dpdk-l3fwd ...same EAL args... -- -p 0x3 --config='(0,0,1),(1,0,1)' --lookup=lpm --disable-rss --relax-rx-offload
+Port 0 requested Rx offloads 0xe does not match Rx offloads capabilities 0x6001
+Warning: modified Rx offload to 0x0 based on device capability
+Warning: modified Rx offload to 0x0 based on device capability
+Initializing rx queues on lcore 1 ... rxq=0,0,0 rxq=1,0,0 EAL: Error - exiting with code: 1
+ptype check fails
+port 0 cannot parse packet type, please add --parse-ptype
+[exit status 1]
+
+--- the four lookup modes, all with --parse-ptype --disable-rss --relax-rx-offload ---
+
+$ $E/dpdk-l3fwd -l 1 --no-pci --no-huge -m 256 --file-prefix=ch18-l3 \
+    --vdev=net_pcap0,rx_pcap=in.pcap,tx_pcap=out0_lpm.pcap \
+    --vdev=net_pcap1,rx_pcap=in.pcap,tx_pcap=out1_lpm.pcap \
+    -- -p 0x3 --config='(0,0,1),(1,0,1)' --lookup=lpm  \
+       --parse-ptype --disable-rss --relax-rx-offload
+L3FWD: Missing 1 or more rule files, using default instead
+LPM: Adding route 198.18.0.0 / 24 (0) [net_pcap0]
+LPM: Adding route 198.18.1.0 / 24 (1) [net_pcap1]
+LPM: Adding route 2001:200:: / 64 (0) [net_pcap0]
+LPM: Adding route 2001:200:0:1:: / 64 (1) [net_pcap1]
+--- packets written per TX port (dst MAC, dst /24, TTL): count
+out0_lpm.pcap 1000 pkts
+    ('02:00:00:00:00:00', '198.18.0.x', 'ttl=63') 500
+    ('02:00:00:00:00:00', '198.18.2.x', 'ttl=63') 250
+    ('02:00:00:00:00:00', '198.18.3.x', 'ttl=63') 250
+out1_lpm.pcap 1000 pkts
+    ('02:00:00:00:00:01', '198.18.1.x', 'ttl=63') 500
+    ('02:00:00:00:00:01', '198.18.2.x', 'ttl=63') 250
+    ('02:00:00:00:00:01', '198.18.3.x', 'ttl=63') 250
+
+$ $E/dpdk-l3fwd -l 1 --no-pci --no-huge -m 256 --file-prefix=ch18-l3 \
+    --vdev=net_pcap0,rx_pcap=in.pcap,tx_pcap=out0_fib.pcap \
+    --vdev=net_pcap1,rx_pcap=in.pcap,tx_pcap=out1_fib.pcap \
+    -- -p 0x3 --config='(0,0,1),(1,0,1)' --lookup=fib  \
+       --parse-ptype --disable-rss --relax-rx-offload
+L3FWD: Missing 1 or more rule files, using default instead
+FIB: Adding route 198.18.0.0 / 24 (0) [net_pcap0]
+FIB: Adding route 198.18.1.0 / 24 (1) [net_pcap1]
+FIB: Adding route 2001:200:: / 64 (0) [net_pcap0]
+FIB: Adding route 2001:200:0:1:: / 64 (1) [net_pcap1]
+--- packets written per TX port (dst MAC, dst /24, TTL): count
+out0_fib.pcap 1000 pkts
+    ('02:00:00:00:00:00', '198.18.0.x', 'ttl=63') 500
+    ('02:00:00:00:00:00', '198.18.2.x', 'ttl=63') 250
+    ('02:00:00:00:00:00', '198.18.3.x', 'ttl=63') 250
+out1_fib.pcap 1000 pkts
+    ('02:00:00:00:00:01', '198.18.1.x', 'ttl=63') 500
+    ('02:00:00:00:00:01', '198.18.2.x', 'ttl=63') 250
+    ('02:00:00:00:00:01', '198.18.3.x', 'ttl=63') 250
+
+$ $E/dpdk-l3fwd -l 1 --no-pci --no-huge -m 256 --file-prefix=ch18-l3 \
+    --vdev=net_pcap0,rx_pcap=in.pcap,tx_pcap=out0_acl.pcap \
+    --vdev=net_pcap1,rx_pcap=in.pcap,tx_pcap=out1_acl.pcap \
+    -- -p 0x3 --config='(0,0,1),(1,0,1)' --lookup=acl --rule_ipv4=acl_rules_v4.txt --rule_ipv6=acl_rules_v6.txt \
+       --parse-ptype --disable-rss --relax-rx-offload
+Initializing port 0 ... L3FWDACL: IPv4 Route entries 4:
+L3FWDACL: IPv4 ACL entries 1:
+L3FWDACL: IPv6 Route entries 1:
+L3FWDACL: IPv6 ACL entries 0:
+	1:0.0.0.0/0 198.18.0.0/24 0 : 65535 0 : 65535 0x0/0x0 0xffffffff-0x1ffffffe-0x1 
+	2:0.0.0.0/0 198.18.1.0/24 0 : 65535 0 : 65535 0x0/0x0 0xffffffff-0x1ffffffd-0x2 
+	3:0.0.0.0/0 198.18.2.0/24 0 : 65535 0 : 65535 0x0/0x0 0xffffffff-0x1ffffffc-0x1 
+	4:0.0.0.0/0 198.18.3.0/24 0 : 65535 0 : 65535 0x0/0x0 0xffffffff-0x1ffffffb-0x2 
+	1:0.0.0.0/0 198.18.3.0/24 0 : 65535 2000 : 2002 0x11/0xff 0xffffffff-0x1fffffff-0xf0000000 
+	1:0000:0000:0000:0000:0000:0000:0000:0000/0 0000:0000:0000:0000:0000:0000:0000:0000/0 0 : 65535 0 : 65535 0x0/0x0 0xffffffff-0x1fffffff-0x1 
+  alg=6
+  num_tries=1
+  alg=6
+  num_tries=1
+--- packets written per TX port (dst MAC, dst /24, TTL): count
+out0_acl.pcap 1000 pkts
+    ('02:00:00:00:00:00', '198.18.0.x', 'ttl=63') 500
+    ('02:00:00:00:00:00', '198.18.2.x', 'ttl=63') 500
+out1_acl.pcap 786 pkts
+    ('02:00:00:00:00:01', '198.18.1.x', 'ttl=63') 500
+    ('02:00:00:00:00:01', '198.18.3.x', 'ttl=63') 286
+
+$ $E/dpdk-l3fwd -l 1 --no-pci --no-huge -m 1024 --file-prefix=ch18-l3 \
+    --vdev=net_pcap0,rx_pcap=in.pcap,tx_pcap=out0_em.pcap \
+    --vdev=net_pcap1,rx_pcap=in.pcap,tx_pcap=out1_em.pcap \
+    -- -p 0x3 --config='(0,0,1),(1,0,1)' --lookup=em  \
+       --parse-ptype --disable-rss --relax-rx-offload
+L3FWD: Missing 1 or more rule files, using default instead
+EM: Adding route 198.18.0.0, 198.18.0.1, 9, 9, 17 (0) [net_pcap0]
+EM: Adding route 198.18.1.0, 198.18.1.1, 9, 9, 17 (1) [net_pcap1]
+--- packets written per TX port (dst MAC, dst /24, TTL): count
+out0_em.pcap 1000 pkts
+    ('02:00:00:00:00:00', '198.18.0.x', 'ttl=63') 250
+    ('02:00:00:00:00:00', '198.18.1.x', 'ttl=63') 250
+    ('02:00:00:00:00:00', '198.18.2.x', 'ttl=63') 250
+    ('02:00:00:00:00:00', '198.18.3.x', 'ttl=63') 250
+out1_em.pcap 1000 pkts
+    ('02:00:00:00:00:01', '198.18.0.x', 'ttl=63') 250
+    ('02:00:00:00:00:01', '198.18.1.x', 'ttl=63') 250
+    ('02:00:00:00:00:01', '198.18.2.x', 'ttl=63') 250
+    ('02:00:00:00:00:01', '198.18.3.x', 'ttl=63') 250
+
+$ $E/dpdk-l3fwd -l 1 --no-pci --no-huge -m 1024 --file-prefix=ch18-l3 \
+    --vdev=net_pcap0,rx_pcap=em.pcap,tx_pcap=out0_em-hit.pcap \
+    --vdev=net_pcap1,rx_pcap=em.pcap,tx_pcap=out1_em-hit.pcap \
+    -- -p 0x3 --config='(0,0,1),(1,0,1)' --lookup=em  \
+       --parse-ptype --disable-rss --relax-rx-offload
+L3FWD: Missing 1 or more rule files, using default instead
+EM: Adding route 198.18.0.0, 198.18.0.1, 9, 9, 17 (0) [net_pcap0]
+EM: Adding route 198.18.1.0, 198.18.1.1, 9, 9, 17 (1) [net_pcap1]
+--- packets written per TX port (dst MAC, dst /24, TTL): count
+out0_em-hit.pcap 1000 pkts
+    ('02:00:00:00:00:00', '198.18.0.x', 'ttl=63') 500
+    ('02:00:00:00:00:00', '198.18.2.x', 'ttl=63') 250
+    ('02:00:00:00:00:00', '198.18.3.x', 'ttl=63') 250
+out1_em-hit.pcap 1000 pkts
+    ('02:00:00:00:00:01', '198.18.1.x', 'ttl=63') 500
+    ('02:00:00:00:00:01', '198.18.2.x', 'ttl=63') 250
+    ('02:00:00:00:00:01', '198.18.3.x', 'ttl=63') 250
+
+--- l3fwd with -m 256 in em mode (the 4M-entry hash does not fit) ---
+Initializing port 0 ... RING: Cannot reserve memory
+HASH: ring creation failed: Cannot allocate memory
+EAL: Error - exiting with code: 1
+
+=== 6. dpdk-test-fib and dpdk-test-acl, built from $DPDK_SRC/app ===
+
+$ ./dpdk-test-fib -l 0 --no-pci --no-huge -m 256 --file-prefix=ch18-tf -- -n 10000 -l 100000 -g 8192 -c -d 0:0
+Routes total: 10000
+Routes distribution:
+Lookup tuples: 100000
+Configured ratios of random ips for lookup: 0
+Random lookup ips: 0
+AVG FIB add (cycles, per 10% of the routes): 139942 7433 1938 943 944 902 1491 3123 3258 3330
+AVG LPM add (cycles, per 10% of the routes): 896569 48768 6575 1838 869 628 952 3513 7327 47954
+AVG FIB lookup 32.2
+AVG LPM lookup 28.3
+FIB and LPM lookup returns same values
+AVG FIB delete (cycles, per 10% of the routes): 13490 11792 2919 1106 818 585 586 1139 992 941
+AVG LPM delete (cycles, per 10% of the routes): 385803 23486 4503 1288 604 528 560 967 1010 930
+
+acl_big_rule: 2000 random IPv4 5-tuple rules; acl_big_trace: 65536 packets
+$ ./dpdk-test-acl -l 0 --no-pci --no-huge -m 256 --file-prefix=ch18-ta -- --rulesf=acl_big_rule --tracef=acl_big_trace --iter=5 --verbose=0 --alg=scalar
+search_ip5tuples  @lcore 0: 5 iterations, 327680 pkts, 1 categories, 125208416 cycles (0.05 sec), 382.11 cycles/pkt, 7066106.48 pkt/sec
+$ ./dpdk-test-acl -l 0 --no-pci --no-huge -m 256 --file-prefix=ch18-ta -- --rulesf=acl_big_rule --tracef=acl_big_trace --iter=5 --verbose=0 --alg=sse
+search_ip5tuples  @lcore 0: 5 iterations, 327680 pkts, 1 categories, 99617288 cycles (0.04 sec), 304.01 cycles/pkt, 8881349.99 pkt/sec
+$ ./dpdk-test-acl -l 0 --no-pci --no-huge -m 256 --file-prefix=ch18-ta -- --rulesf=acl_big_rule --tracef=acl_big_trace --iter=5 --verbose=0 --alg=avx2
+search_ip5tuples  @lcore 0: 5 iterations, 327680 pkts, 1 categories, 97500650 cycles (0.04 sec), 297.55 cycles/pkt, 9074154.89 pkt/sec
+$ ./dpdk-test-acl -l 0 --no-pci --no-huge -m 256 --file-prefix=ch18-ta -- --rulesf=acl_big_rule --tracef=acl_big_trace --iter=5 --verbose=0 --alg=avx512x16
+search_ip5tuples  @lcore 0: 5 iterations, 327680 pkts, 1 categories, 51081670 cycles (0.02 sec), 155.89 cycles/pkt, 17320028.89 pkt/sec
+$ ./dpdk-test-acl -l 0 --no-pci --no-huge -m 256 --file-prefix=ch18-ta --force-max-simd-bitwidth=512 -- --rulesf=acl_big_rule --tracef=acl_big_trace --iter=5 --verbose=0 --alg=avx512x32
+search_ip5tuples  @lcore 0: 5 iterations, 327680 pkts, 1 categories, 36313882 cycles (0.01 sec), 110.82 cycles/pkt, 24363575.34 pkt/sec
+$ ./dpdk-test-acl -l 0 --no-pci --no-huge -m 256 --file-prefix=ch18-ta -- --rulesf=acl_big_rule --tracef=acl_big_trace --iter=5 --verbose=0 --alg=avx512x32
+EAL: Error - exiting with code: -95
+[exit status 161]
+
+=== 7. Exercise solutions ===
+
+$ ./routes100k -l 0 --no-pci --no-huge -m 256 --file-prefix=ch18-r100k
+LPM  (8192 tbl8 groups)      add  17946 cyc/route  heap   72.8 MiB  lookup  12.8 cyc (min 12.6, max 20.8)
+FIB  DIR24_8 4B (8192 tbl8)  add   1217 cyc/route  heap   86.2 MiB  lookup  12.5 cyc (min 12.1, max 24.7)
+lookups that differ between LPM and FIB: 0 of 1048576
+
+$ ./dns_acl -l 0 --no-pci --no-huge -m 64 --file-prefix=ch18-dns
+build: 0
+  udp 203.0.113.5 -> :53     -> DROP
+  udp 10.9.8.7    -> :53     -> ALLOW (exception)
+  tcp 203.0.113.5 -> :53     -> no match (forward)
+  udp 203.0.113.5 -> :123    -> no match (forward)
+
+$ ./rib_walk -l 0 --no-pci --no-huge -m 64 --file-prefix=ch18-rib
+RTE_RIB_GET_NXT_ALL under 10.0.0.0/8:
+  10.1.1.128/25 nh=4 metric=40
+  10.1.1.0/24 nh=3 metric=30
+  10.1.0.0/16 nh=2 metric=20
+  10.2.0.0/16 nh=5 metric=50
+  10.200.3.0/24 nh=6 metric=60
+RTE_RIB_GET_NXT_COVER under 10.0.0.0/8 (first level only):
+  10.1.0.0/16 nh=2 metric=20
+  10.2.0.0/16 nh=5 metric=50
+  10.200.3.0/24 nh=6 metric=60
+lookup 10.1.1.200 and its parents:
+  10.1.1.128/25 nh=4 metric=40
+  10.1.1.0/24 nh=3 metric=30
+  10.1.0.0/16 nh=2 metric=20
+  10.0.0.0/8 nh=1 metric=10
+  0.0.0.0/0 nh=8 metric=80

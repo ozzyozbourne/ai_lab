@@ -1,0 +1,308 @@
+########## 1. desc_ring_sim: live ring on 2 lcores + deterministic model
+
+$ ./desc_ring_sim -l 0-1 --no-pci --no-huge -m 128 --file-prefix=ch23-sim
+EAL: Detected CPU lcores: 4
+EAL: Detected NUMA nodes: 1
+EAL: Detected static linkage of DPDK
+EAL: Multi-process socket /var/run/dpdk/ch23-sim/mp_socket
+EAL: Selected IOVA mode 'VA'
+Part 1: live ring, NIC on lcore 1, PMD on lcore 0, ring=256, burst=32, 200 ms per run
+  rx_free_thresh=0   received=339884    doorbells=10622    pkts/doorbell=32.0   nic_imissed(attempts)=6901101    torn/out-of-order=0
+  rx_free_thresh=32  received=2028222   doorbells=31691    pkts/doorbell=64.0   nic_imissed(attempts)=5501305    torn/out-of-order=0
+  rx_free_thresh=128 received=2478781   doorbells=15493    pkts/doorbell=160.0  nic_imissed(attempts)=5288648    torn/out-of-order=0
+  (the NIC lcore retries as fast as it can, so 'imissed'
+   counts every attempt that found no free descriptor)
+
+Part 2: deterministic model (ring=256, burst=32, 50 ns/pkt, 150 ns/doorbell, trains of 1..63 pkts, 2000000 pkts per cell)
+  load  rx_free_thresh  doorbells/1k imissed        pmd_busy  
+   50%  0               62.8         0        0.00%   60.7%
+   50%  4               55.3         0        0.00%   59.8%
+   50%  8               52.4         0        0.00%   59.4%
+   50%  16              33.4         0        0.00%   56.6%
+   50%  32              22.6         0        0.00%   55.0%
+   50%  64              13.3         0        0.00%   53.6%
+   50%  128             7.2          0        0.00%   52.7%
+   50%  192             4.9          38       0.00%   52.4%
+   50%  224             4.3          30413    1.52%   51.5%
+   80%  0               47.4         0        0.00%   92.9%
+   80%  4               44.0         0        0.00%   92.3%
+   80%  8               42.1         0        0.00%   91.8%
+   80%  16              32.1         0        0.00%   89.5%
+   80%  32              21.4         0        0.00%   87.0%
+   80%  64              12.9         0        0.00%   85.0%
+   80%  128             7.1          0        0.00%   83.7%
+   80%  192             4.9          1405     0.07%   83.1%
+   80%  224             4.2          60303    3.02%   80.6%
+   95%  0               31.3         96759    4.84%  100.0%
+   95%  4               31.3         96754    4.84%  100.0%
+   95%  8               31.3         96754    4.84%  100.0%
+   95%  16              31.3         96758    4.84%  100.0%
+   95%  32              15.6         12599    0.63%  100.0%
+   95%  64              11.8         0        0.00%   99.8%
+   95%  128             7.0          0        0.00%   98.6%
+   95%  192             4.8          9171     0.46%   97.7%
+   95%  224             4.2          117414   5.87%   92.5%
+
+########## 2. my_pmd: the net_toy PMD and an app that drives it
+
+$ ./my_pmd -l 0 --no-pci --no-huge -m 128 --file-prefix=ch23-toy --vdev=net_toy0,pattern=0xab
+[app] callback_register before rte_eal_init() = -12
+EAL: Detected CPU lcores: 4
+EAL: Detected NUMA nodes: 1
+EAL: Detected static linkage of DPDK
+EAL: Multi-process socket /var/run/dpdk/ch23-toy/mp_socket
+EAL: Selected IOVA mode 'VA'
+[net_toy] probe(net_toy0, "pattern=0xab")
+[net_toy] port 0 ready: pattern=0xab rate=8 pkts/poll
+[net_toy] probe(net_toy1, "pattern=0xcd,rate=2")
+[app] RTE_ETH_EVENT_NEW for port 1
+[net_toy] port 1 ready: pattern=0xcd rate=2 pkts/poll
+[app] hot-unplug net_toy1: 0
+[app] port 0 driver=net_toy rx_desc_lim=[32..4096 align 8] default rx_free_thresh=32
+[app] rx_queue_setup(64 desc, rx_free_thresh=32) = -22
+[app] rx burst mode: Scalar (toy, 1 desc/iter)
+[app] rxq0: nb_desc=64 rx_free_thresh=16 buf=2048 B
+
+phase A: rx_burst(4) per poll; the toy NIC delivers rate= packets per poll
+poll got count  ring (offset 0 = next to receive; D=done .=avail u=sw-held)
+   1   4     4  DDDD.......................................................uuuuu
+   2   4     8  DDDDDDDD...............................................uuuuuuuuu
+   3   4    12  DDDDDDDDDDDD.......................................uuuuuuuuuuuuu
+   ...
+   8   4    32  DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD...................uuuuuuuuuuuuu
+  14   4    47  DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDuuuuuuuuuuuuuuuuu
+  15   4    43  DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD....................u
+  16   4    47  DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD............uuuuu
+  17   4    51  DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD....uuuuuuuuu
+  18   4    51  DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDuuuuuuuuuuuuu
+first packet: len=64 byte0=0xab
+stats: ipackets=72 imissed=21 rx_nombuf=0 opackets=0
+
+phase B: rx_burst(32) until the queue is empty
+   1  32    19  DDDDDDDDDDDDDDDDDDD............................................u
+   2  27     0  ...............................................................u
+   3   8     0  .......................................................uuuuuuuuu
+
+phase C: tx_burst 60 packets, 5 per call (tx ring 64, tx_rs_thresh=8, tx_free_thresh=16)
+mbufs in use before TX: 124 (64 armed in the RX ring + 60 held)
+  after call  3: sent=15  mbufs in use=124
+  after call  6: sent=30  mbufs in use=124
+  after call  9: sent=45  mbufs in use=124
+  after call 12: sent=60  mbufs in use=76
+tx descriptor status at offsets 0,8,16,24,32,40,48,56: DONE DONE DONE DONE DONE DONE DONE FULL 
+rte_eth_tx_done_cleanup(port, 0, 0) freed 8 mbufs
+mbufs in use after cleanup: 68 (64 armed in the RX ring, the rest wait for an RS bit)
+stats: ipackets=199 imissed=29 rx_nombuf=0 opackets=60
+
+mbufs in use after stop+close: 0
+
+########## 3. my_pmd with a devarg net_toy does not know
+
+$ ./my_pmd -l 0 --no-pci --no-huge -m 128 --file-prefix=ch23-toybad --vdev=net_toy0,colour=red
+[app] callback_register before rte_eal_init() = -12
+EAL: Detected CPU lcores: 4
+EAL: Detected NUMA nodes: 1
+EAL: Detected static linkage of DPDK
+EAL: Multi-process socket /var/run/dpdk/ch23-toybad/mp_socket
+EAL: Selected IOVA mode 'VA'
+[net_toy] probe(net_toy0, "colour=red")
+EAL: Failed to probe device net_toy0
+EAL: Bus (vdev) probe failed.
+EAL: Error - exiting with code: 1
+no net_toy0: pass --vdev=net_toy0
+[exit status 1]
+
+########## 4. is net_toy visible to dpdk-pmdinfo.py?
+$ nm my_pmd | grep -E 'this_pmd_namenet_(toy|null)|net_toy_param'
+00000000003aba30 R __net_toy_param_string_export
+00000000003aeb40 R this_pmd_namenet_null
+00000000003aba50 R this_pmd_namenet_toy
+$ dpdk-pmdinfo.py my_pmd | (names only)
+23 PMDs: baseband_null compress_zlib crypto_null crypto_openssl crypto_scheduler dma_skeleton event_skeleton event_skeleton_pci event_sw net_af_packet net_af_xdp net_bonding net_failsafe net_memif net_null net_pcap net_ring net_tap net_tun net_vhost net_virtio net_virtio_user rawdev_skeleton
+
+########## 5. knobs_probe: physical-port knobs on three virtual PMDs
+
+$ ./knobs_probe -l 0 --no-pci --no-huge -m 128 --file-prefix=ch23-knob --vdev=net_null0 --vdev=net_tap0,iface=ch23tap1 --vdev=net_ring0
+EAL: Detected CPU lcores: 4
+EAL: Detected NUMA nodes: 1
+EAL: Detected static linkage of DPDK
+EAL: Multi-process socket /var/run/dpdk/ch23-knob/mp_socket
+EAL: Selected IOVA mode 'VA'
+ETHDEV: Function not implemented
+ETHDEV: Function not implemented
+ETHDEV: Function not implemented
+
+knob (rte_eth_* call)             | net_null0             | net_tap0              | net_ring0             
+----------------------------------------------------------------------------------------------------------
+dev_info.speed_capa               | speed_capa=0x0        | speed_capa=0x1f4      | speed_capa=0x0        
+configure(link_speeds=FIXED|25G)  | ok                    | ok                    | ok                    
+dev_conf_get                      | link_speeds=0x401     | link_speeds=0x401     | link_speeds=0x401     
+link_get_nowait                   | 10000 Mb/s fixed      | 10000 Mb/s fixed      | 10000 Mb/s fixed      
+speed_lanes_get                   | -ENOTSUP              | -ENOTSUP              | -ENOTSUP              
+flow_ctrl_get (802.3x)            | -ENOTSUP              | ok                    | -ENOTSUP              
+flow_ctrl_set(FULL)               | -ENOTSUP              | -ENOTSUP              | -ENOTSUP              
+pfc_queue_info_get                | -ENOTSUP              | -ENOTSUP              | -ENOTSUP              
+fec_get_capability                | -ENOTSUP              | -ENOTSUP              | -ENOTSUP              
+fec_get                           | -ENOTSUP              | -ENOTSUP              | -ENOTSUP              
+cman_info_get                     | -ENOTSUP              | -ENOTSUP              | -ENOTSUP              
+rx_avail_thresh_set(q0,50%)       | -ENOTSUP              | -ENOTSUP              | -ENOTSUP              
+get_module_info                   | -ENOTSUP              | -ENOTSUP              | -ENOTSUP              
+get_reg_info_ext(size)            | -ENOTSUP              | -ENOTSUP              | -ENOTSUP              
+fw_version_get                    | -ENOTSUP              | -ENOTSUP              | -ENOTSUP              
+rx_descriptor_dump(q0,0,4)        | -ENOTSUP              | -ENOTSUP              | -ENOTSUP              
+rx_queue_count(q0)                | returns 0             | returns 0             | returns 0             
+rx_descriptor_status(q0,0)        | -ENOTSUP              | -ENOTSUP              | -ENOTSUP              
+tx_done_cleanup(q0)               | -ENOTSUP              | -ENOTSUP              | -ENOTSUP              
+rx_queue_info_get                 | -ENOTSUP              | -ENOTSUP              | -ENOTSUP              
+rx_burst_mode_get                 | -ENOTSUP              | -ENOTSUP              | -ENOTSUP              
+
+-ENOTSUP = -95: the PMD leaves that eth_dev_ops callback NULL.
+configure() does not check link_speeds against speed_capa; a
+real PMD applies (or rejects) it in dev_start.
+
+########## 6. nic_features.py: parse doc/guides/nics/features/*.ini
+$ python3 -I nic_features.py $DPDK_SRC/doc/guides/nics/features > features.json
+75 PMD .ini files, 71 features, 68 flow items, 66 flow actions
+
+Virtual PMDs built here and what they claim:
+  af_packet   3 features: MTU update, Promiscuous mode, Stats per queue
+  af_xdp      6 features: Power mgmt address monitor, MTU update, Promiscuous mode, Timestamp offload, Stats per queue, Multiprocess aware
+  tap        16 features, 6 flow items: Speed capabilities, Link status event, Rx interrupt, Queue start/stop, MTU update, Scattered Rx, Promiscuous mode, Allmulticast mode, Unicast MAC filter, Multicast MAC filter, RSS hash, Flow control, L3 checksum offload, L4 checksum offload, Packet type parsing, Multiprocess aware
+  vhost       4 features: Queue status event, Free Tx mbuf on demand, L4 checksum offload, Extended stats
+  virtio     16 features: Speed capabilities, Link status event, Rx interrupt, MTU update, Scattered Rx, Promiscuous mode, Allmulticast mode, Unicast MAC filter, Multicast MAC filter, RSS hash, RSS key update, RSS reta update, VLAN filter, Extended stats, Stats per queue, Multiprocess aware
+  memif       0 features: 
+  pcap        6 features: Link status event, Queue start/stop, VLAN offload, Timestamp offload, Stats per queue, Multiprocess aware
+  failsafe   16 features: Link status event, Rx interrupt, Fast mbuf free, Queue start/stop, Runtime queue setup, MTU update, Promiscuous mode, Allmulticast mode, Unicast MAC filter, Multicast MAC filter, RSS hash, VMDq, VLAN filter, Flow control, Packet type parsing, Stats per queue
+  null       (no features/null.ini in the tree)
+  ring       (no features/ring.ini in the tree)
+  bonding    (no features/bonding.ini in the tree)
+
+'Descriptor status' claimed by 26 PMDs: atlantic, bnxt, cnxk, cnxk_vec, cnxk_vf, e1000, fm10k, hns3, hns3_vf, i40e, iavf, ice, igb, igb_vf, igc, ionic, ipn3ke, ixgbe, ixgbe_vf, mlx5, ngbe, ngbe_vf, sfc, sxe2, txgbe, txgbe_vf
+features.json: 51744 bytes
+
+########## 7. dpdk-devbind.py --status (read-only), then the same from sysfs
+$ python3 $DPDK_SRC/usertools/dpdk-devbind.py --status
+'lspci' not found - please install relevant package, e.g. 'pciutils'
+[exit status 1]
+$ ./pci_status.sh
+PCI address   class    vendor device driver       notes
+0000:00:00.0  0x0600   0x8086 0x0d57 none         
+0000:00:01.0  0xffff   0x1af4 0x1045 virtio-pci   
+0000:00:02.0  0x0180   0x1af4 0x1042 virtio-pci   
+0000:00:03.0  0x0180   0x1af4 0x1042 virtio-pci   
+0000:00:04.0  0x0180   0x1af4 0x1042 virtio-pci   
+0000:00:05.0  0x0180   0x1af4 0x1042 virtio-pci   
+0000:00:06.0  0x0180   0x1af4 0x1042 virtio-pci   
+0000:00:07.0  0x0180   0x1af4 0x1042 virtio-pci   
+0000:00:08.0  0x0200   0x1af4 0x1041 virtio-pci   Ethernet controller, carries eth0 (*Active*: never bind it)
+0000:00:09.0  0xffff   0x1af4 0x1053 virtio-pci   
+0000:00:0a.0  0xffff   0x1af4 0x1044 virtio-pci   
+
+BARs of 0000:00:08.0 (start end flags, from /sys/devices/pci0000:00/0000:00:08.0/resource; zero lines omitted):
+  BAR/region 0: 0x0000004000380000 - 0x00000040003fffff flags 0x0000000000140204
+
+IOMMU groups: 0
+/dev/vfio: absent   /dev/iommu: absent
+vfio-pci driver loaded: no
+
+########## 8. solutions
+--- exercise 1: net_toy with driver xstats (my_pmd.c built with -DTOY_XSTATS)
+
+$ ./my_pmd_xstats -l 0 --no-pci --no-huge -m 128 --file-prefix=ch23-toyx --vdev=net_toy0,pattern=0x11,rate=6 --log-level=lib.eal:error
+[app] callback_register before rte_eal_init() = -12
+[net_toy] probe(net_toy0, "pattern=0x11,rate=6")
+[net_toy] port 0 ready: pattern=0x11 rate=6 pkts/poll
+[net_toy] probe(net_toy1, "pattern=0xcd,rate=2")
+[app] RTE_ETH_EVENT_NEW for port 1
+[net_toy] port 1 ready: pattern=0xcd rate=2 pkts/poll
+[app] hot-unplug net_toy1: 0
+[app] port 0 driver=net_toy rx_desc_lim=[32..4096 align 8] default rx_free_thresh=32
+[app] rx_queue_setup(64 desc, rx_free_thresh=32) = -22
+[app] rx burst mode: Scalar (toy, 1 desc/iter)
+[app] rxq0: nb_desc=64 rx_free_thresh=16 buf=2048 B
+
+phase A: rx_burst(4) per poll; the toy NIC delivers rate= packets per poll
+poll got count  ring (offset 0 = next to receive; D=done .=avail u=sw-held)
+   1   4     2  DD.........................................................uuuuu
+   2   4     4  DDDD...................................................uuuuuuuuu
+   3   4     6  DDDDDD.............................................uuuuuuuuuuuuu
+   ...
+   8   4    16  DDDDDDDDDDDDDDDD...................................uuuuuuuuuuuuu
+  14   4    28  DDDDDDDDDDDDDDDDDDDDDDDDDDDD...................uuuuuuuuuuuuuuuuu
+  15   4    30  DDDDDDDDDDDDDDDDDDDDDDDDDDDDDD.................................u
+  16   4    32  DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD...........................uuuuu
+  17   4    34  DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD.....................uuuuuuuuu
+  18   4    36  DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD...............uuuuuuuuuuuuu
+first packet: len=64 byte0=0x11
+stats: ipackets=72 imissed=0 rx_nombuf=0 opackets=0
+
+phase B: rx_burst(32) until the queue is empty
+   1  32    10  DDDDDDDDDD.....................................................u
+   2  16     0  ...............................................uuuuuuuuuuuuuuuuu
+   3   6     0  ...............................................................u
+
+phase C: tx_burst 60 packets, 5 per call (tx ring 64, tx_rs_thresh=8, tx_free_thresh=16)
+mbufs in use before TX: 124 (64 armed in the RX ring + 60 held)
+  after call  3: sent=15  mbufs in use=124
+  after call  6: sent=30  mbufs in use=124
+  after call  9: sent=45  mbufs in use=124
+  after call 12: sent=60  mbufs in use=76
+tx descriptor status at offsets 0,8,16,24,32,40,48,56: DONE DONE DONE DONE DONE DONE DONE FULL 
+rte_eth_tx_done_cleanup(port, 0, 0) freed 8 mbufs
+mbufs in use after cleanup: 68 (64 armed in the RX ring, the rest wait for an RS bit)
+stats: ipackets=186 imissed=0 rx_nombuf=0 opackets=60
+
+xstats (15):
+  rx_good_packets        186
+  tx_good_packets        60
+  rx_good_bytes          11904
+  tx_good_bytes          3840
+  rx_missed_errors       0
+  rx_errors              0
+  tx_errors              0
+  rx_mbuf_allocation_errors 0
+  rx_q0_packets          186
+  rx_q0_bytes            11904
+  tx_q0_packets          60
+  tx_q0_bytes            3840
+  rx_doorbells           8
+  tx_doorbells           12
+  rx_desc_done_now       0
+
+mbufs in use after stop+close: 0
+
+--- exercise 2: fewest doorbells at 80% load without extra imissed
+$ ./solutions/min_doorbells.sh
+Part 2: deterministic model (ring=256, burst=32, 50 ns/pkt, 150 ns/doorbell, trains of 1..63 pkts, 2000000 pkts per cell)
+  load  rx_free_thresh  doorbells/1k imissed        pmd_busy  
+   80%  0               47.4         0        0.00%   92.9%
+   80%  8               42.1         0        0.00%   91.8%
+   80%  16              32.1         0        0.00%   89.5%
+   80%  24              26.8         0        0.00%   88.3%
+   80%  32              21.4         0        0.00%   87.0%
+   80%  40              19.5         0        0.00%   86.6%
+   80%  48              16.4         0        0.00%   85.9%
+   80%  56              14.5         0        0.00%   85.4%
+   80%  64              12.9         0        0.00%   85.0%
+   80%  72              11.8         0        0.00%   84.8%
+   80%  80              10.8         0        0.00%   84.6%
+   80%  88              9.9          0        0.00%   84.4%
+   80%  96              9.2          0        0.00%   84.2%
+   80%  104             8.6          0        0.00%   84.0%
+   80%  112             8.0          0        0.00%   83.9%
+   80%  120             7.5          0        0.00%   83.8%
+   80%  128             7.1          0        0.00%   83.7%
+   80%  136             6.7          0        0.00%   83.6%
+   80%  144             6.4          0        0.00%   83.5%
+   80%  152             6.1          0        0.00%   83.5%
+   80%  160             5.8          0        0.00%   83.4%
+   80%  168             5.5          0        0.00%   83.3%
+   80%  176             5.3          11       0.00%   83.3%
+   80%  184             5.1          237      0.01%   83.2%
+   80%  192             4.9          1405     0.07%   83.1%
+   80%  200             4.7          5435     0.27%   82.9%
+   80%  208             4.5          14839    0.74%   82.5%
+   80%  216             4.4          34034    1.70%   81.7%
+   80%  224             4.2          60303    3.02%   80.6%
+
+best rx_free_thresh at 80% load: 168 (5.5 doorbells per 1000 packets, imissed 0)

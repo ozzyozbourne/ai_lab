@@ -1,0 +1,410 @@
+=== 1. meter_demo: srTCM, trTCM and RFC 4115 with synthetic time ===
+
+$ ./meter_demo -l 0 --no-pci --no-huge -m 64 --file-prefix=ch21-meter
+TSC 2700000000 Hz. Profile: srTCM cir_period=2700 cycles, cir_bytes_per_period=1
+Meters: srTCM CIR 1 MB/s CBS 15000 EBS 30000 | trTCM CIR 1 MB/s PIR 1.5 MB/s CBS 15000 PBS 15000 | RFC4115 CIR 1 MB/s EIR 0.5 MB/s CBS 15000 EBS 15000
+
+[1] first 24 packets, 1500 B every 0.75 ms (2x CIR); buckets in bytes after the packet
+  pkt  t(ms)  srTCM   C     E   | trTCM   C     P   | RFC4115  C     E
+    1   0.75    G  13500 30000 |   G  13500 13500 |    G  13500 15000
+    2   1.50    G  12750 30000 |   G  12750 13125 |    G  12750 15000
+    3   2.25    G  12000 30000 |   G  12000 12750 |    G  12000 15000
+    4   3.00    G  11250 30000 |   G  11250 12375 |    G  11250 15000
+    5   3.75    G  10500 30000 |   G  10500 12000 |    G  10500 15000
+    6   4.50    G   9750 30000 |   G   9750 11625 |    G   9750 15000
+    7   5.25    G   9000 30000 |   G   9000 11250 |    G   9000 15000
+    8   6.00    G   8250 30000 |   G   8250 10875 |    G   8250 15000
+    9   6.75    G   7500 30000 |   G   7500 10500 |    G   7500 15000
+   10   7.50    G   6750 30000 |   G   6750 10125 |    G   6750 15000
+   11   8.25    G   6000 30000 |   G   6000  9750 |    G   6000 15000
+   12   9.00    G   5250 30000 |   G   5250  9375 |    G   5250 15000
+   13   9.75    G   4500 30000 |   G   4500  9000 |    G   4500 15000
+   14  10.50    G   3750 30000 |   G   3750  8625 |    G   3750 15000
+   15  11.25    G   3000 30000 |   G   3000  8250 |    G   3000 15000
+   16  12.00    G   2250 30000 |   G   2250  7875 |    G   2250 15000
+   17  12.75    G   1500 30000 |   G   1500  7500 |    G   1500 15000
+   18  13.50    G    750 30000 |   G    750  7125 |    G    750 15000
+   19  14.25    G      0 30000 |   G      0  6750 |    G      0 15000
+   20  15.00    Y    750 28500 |   Y    750  6375 |    Y    750 13500
+   21  15.75    G      0 28500 |   G      0  6000 |    G      0 13875
+   22  16.50    Y    750 27000 |   Y    750  5625 |    Y    750 12750
+   23  17.25    G      0 27000 |   G      0  5250 |    G      0 13125
+   24  18.00    Y    750 25500 |   Y    750  4875 |    Y    750 12000
+
+[2] colour counts per 100 ms window at 2x CIR (133 packets per window)
+  t(ms)  srTCM[G Y R]   trTCM[G Y R]   RFC4115[G Y R]
+    100    76  20  37     76  33  24     76  38  19
+    200    66   0  67     66  33  34     66  33  34
+    300    67   0  66     67  33  33     67  33  33
+    400    66   0  67     66  34  33     66  34  33
+    500    67   0  66     67  33  33     67  33  33
+    600    66   0  67     66  33  34     66  33  34
+    700    67   0  66     67  33  33     67  33  33
+    800    66   0  67     66  34  33     66  34  33
+    900    67   0  66     67  33  33     67  33  33
+   1000    66   0  67     66  33  34     66  33  34
+
+[3] steady-state colour share in % (after 1 s warm-up, 4 s measured)
+  load    srTCM[G  Y  R]   trTCM[G  Y  R]  RFC4115[G  Y  R]
+  0.50x  100   0   0    100   0   0    100   0   0
+  0.90x  100   0   0    100   0   0    100   0   0
+  1.00x  100   0   0    100   0   0    100   0   0
+  1.25x   80   0  20     80  20   0     80  20   0
+  1.50x   67   0  33     67  33   0     67  33   0
+  2.00x   50   0  50     50  25  25     50  25  25
+  3.00x   33   0  67     33  17  50     33  17  50
+
+[4] srTCM colour-aware at 0.5x CIR, 100 packets of each input colour
+  input -> output  G   Y   R
+      G          100   0   0
+      Y            0 100   0
+      R            0   0 100
+
+[5] cycles per colour-blind check, 1M checks, median of 5 runs (min, max)
+  srTCM     14.6 (14.5, 14.7)
+  trTCM     15.3 (15.2, 15.3)
+  RFC4115   15.3 (15.2, 15.3)
+
+=== 2. policer: per-flow trTCM + policy table on a pcap trace ===
+traffic.pcap: 7500 packets, 4 flows, 1 s
+
+$ ./policer -l 0 --no-pci --no-huge -m 128 --file-prefix=ch21-pol --vdev=net_pcap0,rx_pcap=traffic.pcap,tx_pcap=policed.pcap
+trTCM per flow: CIR 1000000 B/s, PIR 2000000 B/s, CBS 10000 B, PBS 10000 B, mode: colour-blind
+policy: green -> pass | yellow -> pass, re-mark DSCP AF12 | red -> drop
+
+flow (src IP)   offered   green  yellow   red   passed  out rate
+10.21.0.1         500       500      0      0     500  0.50 MB/s
+10.21.0.2        1000      1000      0      0    1000  1.00 MB/s
+10.21.0.3        2000      1009    991      0    2000  2.00 MB/s
+10.21.0.4        4000      1009   1000   1991    2009  2.01 MB/s
+total 7500 packets, 1991 dropped by the policer
+policed.pcap: 5509 packets, 0 bad IPv4 checksums
+    src 10.21.0.1  DSCP AF11   500
+    src 10.21.0.2  DSCP AF11   750
+    src 10.21.0.2  DSCP AF12   250
+    src 10.21.0.3  DSCP AF11  1005
+    src 10.21.0.3  DSCP AF12   991
+    src 10.21.0.3  DSCP AF13     4
+    src 10.21.0.4  DSCP AF11  1009
+    src 10.21.0.4  DSCP AF12  1000
+
+=== 3. sched_mini: rte_sched port/subport/pipe/TC/queue ===
+
+$ ./sched_mini -l 0 --no-pci --no-huge -m 256 --file-prefix=ch21-sched
+hierarchy: port 1000000 B/s, 1 subport, 4 pipes, 13 TCs, 16 queues/pipe, qsize 64
+
+--- A: no pacing (dequeue as fast as the CPU can) ---
+  pipe 0 (limit 100 kB/s): 249440984 B/s
+  pipe 1 (limit 400 kB/s): 748127953 B/s
+  pipe 2 (limit 400 kB/s): 748101953 B/s
+  pipe 3 (limit 400 kB/s): 748731953 B/s
+  port total: 2494402843 B/s (port rate 1000000 B/s; payload only, the scheduler
+              also counts 24 B framing overhead per packet)
+  by class:   TC0 1668344895 B/s   TC12(BE) 826057948 B/s
+  pipe 1 BE queues (WRR 1:1:1:1): 63487000 63488000 63488000 63489000 bytes
+  subport stats: TC0 enq 1668407 drop 308297 | BE enq 827068 drop 1149636
+  queue pipe1/TC0: enq 494176 dropped 0, length now 0
+
+--- B: paced at 1 MB/s, TC0 may use 100% of the pipe ---
+  pipe 0 (limit 100 kB/s):    99000 B/s
+  pipe 1 (limit 400 kB/s):   293000 B/s
+  pipe 2 (limit 400 kB/s):   292000 B/s
+  pipe 3 (limit 400 kB/s):   292000 B/s
+  port total: 976000 B/s (port rate 1000000 B/s; payload only, the scheduler
+              also counts 24 B framing overhead per packet)
+  by class:   TC0 874000 B/s   TC12(BE) 102000 B/s
+  pipe 1 BE queues (WRR 1:1:1:1): 2000 3000 3000 3000 bytes
+  subport stats: TC0 enq 1130 drop 21898694 | BE enq 1126 drop 21898698
+  queue pipe1/TC0: enq 346 dropped 5474610, length now 64
+
+--- C: paced, TC0 capped at 25% of the pipe, BE WRR 1:2:4:8 ---
+  pipe 0 (limit 100 kB/s):    72000 B/s
+  pipe 1 (limit 400 kB/s):   313000 B/s
+  pipe 2 (limit 400 kB/s):   311000 B/s
+  pipe 3 (limit 400 kB/s):   264000 B/s
+  port total: 959999 B/s (port rate 1000000 B/s; payload only, the scheduler
+              also counts 24 B framing overhead per packet)
+  by class:   TC0 218000 B/s   TC12(BE) 741999 B/s
+  pipe 1 BE queues (WRR 1:2:4:8): 16000 32000 64000 127000 bytes
+  subport stats: TC0 enq 474 drop 20838438 | BE enq 1766 drop 20837146
+  queue pipe1/TC0: enq 138 dropped 5209590, length now 64
+
+=== 4. red_curve: RED drop curve, EWMA, PIE ===
+
+$ ./red_curve -l 0 --no-pci --no-huge -m 64 --file-prefix=ch21-red
+[1] RED wq_log2=9 min_th=32 max_th=128 maxp=1/10: drop probability
+  queue  avg seen   theory   measured  (prob. drops ret=2, forced ret=1)
+      0     0.00   0.0000    0.0000   (     0,      0)
+      8     8.00   0.0000    0.0000   (     0,      0)
+     16    16.00   0.0000    0.0000   (     0,      0)
+     24    24.00   0.0000    0.0000   (     0,      0)
+     32    32.00   0.0000    0.0000   (     0,      0)
+     40    40.00   0.0083    0.0084   (  1672,      0)
+     48    48.00   0.0167    0.0165   (  3291,      0)
+     56    56.00   0.0250    0.0250   (  5006,      0)
+     64    64.00   0.0333    0.0326   (  6525,      0)
+     72    72.00   0.0417    0.0407   (  8134,      0)
+     80    80.00   0.0500    0.0489   (  9785,      0)
+     88    88.00   0.0583    0.0560   ( 11199,      0)
+     96    96.00   0.0667    0.0643   ( 12866,      0)
+    104   104.00   0.0750    0.0723   ( 14453,      0)
+    112   112.00   0.0833    0.0800   ( 16003,      0)
+    120   120.00   0.0917    0.0878   ( 17568,      0)
+    128   128.00   1.0000    1.0000   (     0, 200000)
+    136   136.00   1.0000    1.0000   (     0, 200000)
+    144   144.00   1.0000    1.0000   (     0, 200000)
+    152   152.00   1.0000    1.0000   (     0, 200000)
+    160   160.00   1.0000    1.0000   (     0, 200000)
+
+[2] EWMA: the queue jumps to 100 packets for 300 arrivals, then to 10
+  arrival  queue  avg(wq_log2=9)  avg(wq_log2=2)
+      10    100           1.9           94.4
+      50    100           9.3          100.0
+     100    100          17.8          100.0
+     150    100          25.4          100.0
+     200    100          32.4          100.0
+     250    100          38.7          100.0
+     300    100          44.4          100.0
+     350     10          41.2           10.0
+     400     10          38.3           10.0
+     450     10          35.6           10.0
+     500     10          33.2           10.0
+     550     10          31.1           10.0
+     600     10          29.1           10.0
+     650     10          27.3           10.0
+     700     10          25.7           10.0
+     750     10          24.3           10.0
+     800     10          22.9           10.0
+     850     10          21.7           10.0
+     900     10          20.6           10.0
+     950    100          28.0          100.0
+    1000    100          34.7          100.0
+    1050    100          40.8          100.0
+    1100    100          46.3          100.0
+    1150    100          51.3          100.0
+    1200    100          55.9          100.0
+
+[3] PIE: qdelay_ref 15 ms, update 15 ms, max_burst 150 ms, tailq_th 1000;
+    arrivals 1.5 MB/s, service 1 MB/s (1000-byte packets), 3 s
+  t(ms)  queue  real delay(ms)  PIE delay est.(ms)  drop_prob  drops in last 250 ms
+    250    127           127.0               0.122     0.9992  0 (tail 0)
+    500    229           229.0               0.230     0.9939  23 (tail 0)
+    750    354           354.0               0.366     0.9899  0 (tail 0)
+   1000    479           479.0               0.493     0.9871  0 (tail 0)
+   1250    604           604.0               0.620     0.9852  0 (tail 0)
+   1500    729           729.0               0.748     0.9837  0 (tail 0)
+   1750    854           854.0               0.883     0.9827  0 (tail 0)
+   2000    979           979.0               1.010     0.9819  0 (tail 0)
+   2250   1000          1000.0               1.036     0.9814  104 (tail 104)
+   2500   1000          1000.0               1.036     0.9810  125 (tail 125)
+   2750   1000          1000.0               1.036     0.9807  125 (tail 125)
+   3000   1000          1000.0               1.036     0.9805  125 (tail 125)
+
+=== 5. qos_caps: rte_mtr and rte_tm on virtual ports ===
+
+$ ./qos_caps -l 0 --no-pci --no-huge -m 128 --file-prefix=ch21-qos --vdev=net_null0 --vdev=net_tap0,iface=ch21tap3
+pitfall: ENOSYS "Function not implemented" | ENOTSUP "Function not implemented"
+ENOSYS=38 "Function not implemented" | ENOTSUP=95 "Operation not supported"
+
+port 0 (net_null0)
+  rte_mtr_capabilities_get           ret=-38 (ENOSYS) type=1 msg="Function not implemented"
+  rte_mtr_meter_profile_add(id 1)    ret=-38 (ENOSYS) type=1 msg="Function not implemented"
+  rte_mtr_create(mtr 7)              ret=-38 (ENOSYS) type=1 msg="Function not implemented"
+  rte_tm_capabilities_get            ret=-38 (ENOSYS) type=1 msg="Function not implemented"
+  rte_tm_shaper_profile_add(id 1)    ret=-38 (ENOSYS) type=1 msg="Function not implemented"
+  rte_tm_node_add(root 1000000)      ret=-38 (ENOSYS) type=1 msg="Function not implemented"
+  rte_tm_hierarchy_commit            ret=-38 (ENOSYS) type=1 msg="Function not implemented"
+  => metering: software fallback (lib/meter), driver says: not supported
+  => scheduling: software fallback (lib/sched), driver says: not supported
+
+port 1 (net_tap0)
+  rte_mtr_capabilities_get           ret=-38 (ENOSYS) type=1 msg="Function not implemented"
+  rte_mtr_meter_profile_add(id 1)    ret=-38 (ENOSYS) type=1 msg="Function not implemented"
+  rte_mtr_create(mtr 7)              ret=-38 (ENOSYS) type=1 msg="Function not implemented"
+  rte_tm_capabilities_get            ret=-38 (ENOSYS) type=1 msg="Function not implemented"
+  rte_tm_shaper_profile_add(id 1)    ret=-38 (ENOSYS) type=1 msg="Function not implemented"
+  rte_tm_node_add(root 1000000)      ret=-38 (ENOSYS) type=1 msg="Function not implemented"
+  rte_tm_hierarchy_commit            ret=-38 (ENOSYS) type=1 msg="Function not implemented"
+  => metering: software fallback (lib/meter), driver says: not supported
+  => scheduling: software fallback (lib/sched), driver says: not supported
+
+
+=== 6a. prebuilt dpdk-qos_meter on net_ring: the Rx offload check ===
+
+$ $E/dpdk-qos_meter -l 1 --no-pci --no-huge -m 256 --file-prefix=ch21-qm --vdev=net_ring0 --vdev=net_ring1 -- -p 0x3
+Port 0 modified RSS hash function based on hardware support,requested:0xa38c configured:0
+ETHDEV: Ethdev port_id=0 does not support Rx offloads IPV4_CKSUM,UDP_CKSUM,TCP_CKSUM
+EAL: Error - exiting with code: 1
+Port 0 configuration error (-22)
+[exit status 1]
+
+=== 6b. prebuilt dpdk-qos_meter on two net_tap ports (srTCM colour-blind, CIR 46 MB/s) ===
+$ $E/dpdk-qos_meter -l 1 --no-pci --no-huge -m 256 --file-prefix=ch21-qm \
+    --vdev=net_tap0,iface=ch21tap0 --vdev=net_tap1,iface=ch21tap1 -- -p 0x3 &
+$ python3 -I qm_inject.py ch21tap0 ch21tap1 20000 23
+sent 20000 frames of 1514 B in 1.304 s = 23.0 MB/s offered (qos_meter CIR = 46 MB/s)
+received on ch21tap1: 20000 frames; colour byte: green 19941, red 59
+$ python3 -I qm_inject.py ch21tap0 ch21tap1 20000 46
+sent 20000 frames of 1514 B in 0.652 s = 46.0 MB/s offered (qos_meter CIR = 46 MB/s)
+received on ch21tap1: 20000 frames; colour byte: green 19575, red 425
+$ python3 -I qm_inject.py ch21tap0 ch21tap1 20000 92
+sent 20000 frames of 1514 B in 0.326 s = 92.0 MB/s offered (qos_meter CIR = 46 MB/s)
+received on ch21tap1: 20000 frames; colour byte: green 9656, red 10344
+$ python3 -I qm_inject.py ch21tap0 ch21tap1 20000 184
+sent 20000 frames of 1514 B in 0.163 s = 184.0 MB/s offered (qos_meter CIR = 46 MB/s)
+received on ch21tap1: 15625 frames; colour byte: green 490, red 15135
+Core 1: port RX = 0, port TX = 1
+
+=== 6c. prebuilt dpdk-qos_sched on two net_null ports (profile.cfg, 4096 pipes) ===
+$ $E/dpdk-qos_sched -l 1-3 --no-pci --no-huge -m 256 --file-prefix=ch21-qs \
+    --vdev=net_null0 --vdev=net_null1 -- --pfc "0,1,2,3" --cfg profile.cfg --msz 16384
+[exit status 124 (124 = stopped by timeout)]
+APP: Initializing port 0... done: Link up at 10 Gbps FDX Fixed None
+APP: Initializing port 1... done: Link up at 10 Gbps FDX Fixed None
+APP: time stamp clock running at 2700000000 Hz
+APP: Ring sizes: NIC RX = 1024, Mempool = 16384 SW queue = 8192,NIC TX = 1024
+APP: Burst sizes: RX read = 64, RX write = 64,
+             Worker read/QoS enqueue = 64,
+             QoS dequeue = 63, Worker write = 64
+APP: NIC thresholds RX (p = 8, h = 8, w = 4),TX (p = 36, h = 0, w = 0)
+APP: entering main loop on lcore 2
+APP: flow0 lcoreid2 reading port0
+APP: entering main loop on lcore 3
+APP: flow 0 lcoreid 3 sched+write port 1
+
+RX port 0: rx: 25049280 err: 0 no_mbuf: 0
+TX port 1: tx: 3588 err: 0
+-------+------------+------------+
+       |  received  |   dropped  |
+-------+------------+------------+
+  RX   |   25050688 |          0 |
+QOS+TX |   25050048 |   25046396 |   pps: 3652 
+-------+------------+------------+
+
+RX port 0: rx: 25219008 err: 0 no_mbuf: 0
+TX port 1: tx: 3450 err: 0
+-------+------------+------------+
+       |  received  |   dropped  |
+-------+------------+------------+
+  RX   |   25218176 |          0 |
+QOS+TX |   25218112 |   25214662 |   pps: 3450 
+-------+------------+------------+
+--- default mempool size instead of --msz 16384:
+EAL: Error - exiting with code: 1
+Cannot init mbuf pool for socket 0
+
+=== 7. exercise solutions ===
+
+$ ./policer_aware -l 0 --no-pci --no-huge -m 128 --file-prefix=ch21-pol --vdev=net_pcap0,rx_pcap=traffic.pcap,tx_pcap=policed.pcap
+trTCM per flow: CIR 1000000 B/s, PIR 2000000 B/s, CBS 10000 B, PBS 10000 B, mode: colour-aware (input colour from DSCP)
+policy: green -> pass | yellow -> pass, re-mark DSCP AF12 | red -> drop
+
+flow (src IP)   offered   green  yellow   red   passed  out rate
+10.21.0.1         500       500      0      0     500  0.50 MB/s
+10.21.0.2        1000       750    250      0    1000  1.00 MB/s
+10.21.0.3        2000      1009    491    500    1500  1.50 MB/s
+10.21.0.4        4000      1009   1000   1991    2009  2.01 MB/s
+total 7500 packets, 2491 dropped by the policer
+policed.pcap: 5009 packets, 0 bad IPv4 checksums
+    src 10.21.0.1  DSCP AF11   500
+    src 10.21.0.2  DSCP AF11   750
+    src 10.21.0.2  DSCP AF12   250
+    src 10.21.0.3  DSCP AF11  1009
+    src 10.21.0.3  DSCP AF12   491
+    src 10.21.0.4  DSCP AF11  1009
+    src 10.21.0.4  DSCP AF12  1000
+
+$ ./sched_pipe0x2 -l 0 --no-pci --no-huge -m 256 --file-prefix=ch21-sched
+hierarchy: port 1000000 B/s, 1 subport, 4 pipes, 13 TCs, 16 queues/pipe, qsize 64
+
+--- A: no pacing (dequeue as fast as the CPU can) ---
+  pipe 0 (limit 800 kB/s): 742703958 B/s
+  pipe 1 (limit 400 kB/s): 742204961 B/s
+  pipe 2 (limit 400 kB/s): 738507981 B/s
+  pipe 3 (limit 400 kB/s): 673907332 B/s
+  port total: 2897324232 B/s (port rate 1000000 B/s; payload only, the scheduler
+              also counts 24 B framing overhead per packet)
+  by class:   TC0 1934933470 B/s   TC12(BE) 962390762 B/s
+  pipe 1 BE queues (WRR 1:1:1:1): 64617000 64618000 64619000 64619000 bytes
+  subport stats: TC0 enq 1934944 drop 0 | BE enq 963415 drop 971529
+  queue pipe1/TC0: enq 483736 dropped 0, length now 0
+
+--- B: paced at 1 MB/s, TC0 may use 100% of the pipe ---
+  pipe 0 (limit 800 kB/s):   244000 B/s
+  pipe 1 (limit 400 kB/s):   244000 B/s
+  pipe 2 (limit 400 kB/s):   244000 B/s
+  pipe 3 (limit 400 kB/s):   244000 B/s
+  port total: 975999 B/s (port rate 1000000 B/s; payload only, the scheduler
+              also counts 24 B framing overhead per packet)
+  by class:   TC0 878999 B/s   TC12(BE) 97000 B/s
+  pipe 1 BE queues (WRR 1:1:1:1): 6000 6000 6000 6000 bytes
+  subport stats: TC0 enq 1135 drop 19763777 | BE enq 1121 drop 19763791
+  queue pipe1/TC0: enq 284 dropped 4940944, length now 64
+
+--- C: paced, TC0 capped at 25% of the pipe, BE WRR 1:2:4:8 ---
+  pipe 0 (limit 800 kB/s):   245000 B/s
+  pipe 1 (limit 400 kB/s):   244000 B/s
+  pipe 2 (limit 400 kB/s):   244000 B/s
+  pipe 3 (limit 400 kB/s):   243000 B/s
+  port total: 975999 B/s (port rate 1000000 B/s; payload only, the scheduler
+              also counts 24 B framing overhead per packet)
+  by class:   TC0 398000 B/s   TC12(BE) 578000 B/s
+  pipe 1 BE queues (WRR 1:2:4:8): 12000 23000 45000 89000 bytes
+  subport stats: TC0 enq 654 drop 20342418 | BE enq 1602 drop 20341470
+  queue pipe1/TC0: enq 139 dropped 5085629, length now 64
+
+$ ./wred_colors -l 0 --no-pci --no-huge -m 64 --file-prefix=ch21-wred
+WRED (min_th G/Y/R = 48/40/32, max_th 64, maxp 1/10): measured drop rate
+  queue   green   yellow     red
+     28  0.0000  0.0000  0.0000
+     32  0.0000  0.0000  0.0000
+     36  0.0000  0.0000  0.0130
+     40  0.0000  0.0000  0.0248
+     44  0.0000  0.0165  0.0362
+     48  0.0000  0.0328  0.0486
+     52  0.0248  0.0490  0.0605
+     56  0.0492  0.0647  0.0717
+     60  0.0720  0.0791  0.0835
+     64  1.0000  1.0000  1.0000
+     68  1.0000  1.0000  1.0000
+
+=== 8. band 3 project: acceptance check and throughput ===
+in.pcap: 4195 packets; over-rate flow model: green 1009 yellow 10 red 1981
+$ ./l3fwd_qos -l 0-1 --no-pci --no-huge -m 256 --file-prefix=ch21-b3 --log-level=lib.eal:error \
+    --vdev=net_pcap0,rx_pcap=in.pcap,tx_pcap=out0.pcap --vdev=net_pcap1,rx_pcap=empty.pcap,tx_pcap=out1.pcap
+[exit status 0]
+route churn: 2000 add+delete of 10.21.9.0/25 with 8 tbl8 groups, failures 0
+flows metered: 41; ACL hits by rule: src 10.21.66/24 60, dport 23 40, host 10.21.2.99 30
+RESULT rx=4195 not_ipv4=5 ttl=10 acl=130 no_route=50 meter_red=1981 fwd_port0=1369 fwd_port1=650 tx_fail=0 yellow=10
+buckets add up: yes (4195 of 4195)
+--- expected (from gen_band3.py): rx=4195 not_ipv4=5 ttl=10 acl=130 no_route=50 meter_red=1981 yellow=10 fwd_port0=1369 fwd_port1=650
+  [PASS] count rx                           got 4195, expected 4195
+  [PASS] count not_ipv4                     got 5, expected 5
+  [PASS] count ttl                          got 10, expected 10
+  [PASS] count acl                          got 130, expected 130
+  [PASS] count no_route                     got 50, expected 50
+  [PASS] count meter_red (+-2)              got 1981, expected 1981
+  [PASS] count yellow (+-2)                 got 10, expected 10
+  [PASS] count fwd_port0 (+-2)              got 1369, expected 1369
+  [PASS] count fwd_port1                    got 650, expected 650
+  [PASS] no tx failures                     tx_fail=0
+  [PASS] every packet in one bucket         sum of buckets vs rx
+  [PASS] out0.pcap packet count             1369 packets
+  [PASS] out0: TTL 64 -> 63                 0 wrong
+  [PASS] out0: IPv4 checksums valid         0 bad
+  [PASS] out0: next-hop MAC per route       0 wrong
+  [PASS] out0: no ACL-blocked packet        0 leaked
+  [PASS] out1.pcap packet count             650 packets
+  [PASS] out1: TTL 64 -> 63                 0 wrong
+  [PASS] out1: IPv4 checksums valid         0 bad
+  [PASS] out1: next-hop MAC per route       0 wrong
+  [PASS] out1: no ACL-blocked packet        0 leaked
+BAND 3 PROJECT: PASS
+in.pcap: 4195 packets; over-rate flow model: green 1009 yellow 10 red 1981
+$ ./l3fwd_qos -l 0-1 --no-pci --no-huge -m 256 --file-prefix=ch21-b3 --log-level=lib.eal:error --vdev=net_pcap0,rx_pcap=in.pcap,infinite_rx=1 --vdev=net_pcap1,rx_pcap=empty.pcap -- --perf 2   (x5)
+PERF rx=11466464 secs=2.00 rate=5.733 Mpps (fwd 373611, meter_red 10559847, acl 355341)
+PERF rx=10862144 secs=2.00 rate=5.431 Mpps (fwd 371492, meter_red 9985738, acl 336612)
+PERF rx=12482592 secs=2.00 rate=6.241 Mpps (fwd 376424, meter_red 11525923, acl 386832)
+PERF rx=12568992 secs=2.00 rate=6.284 Mpps (fwd 377690, meter_red 11607044, acl 389507)
+PERF rx=12198144 secs=2.00 rate=6.099 Mpps (fwd 376656, meter_red 11254465, acl 378019)
+median 6.099 Mpps (min 5.431, max 6.284), 5 runs, 1 data-path lcore

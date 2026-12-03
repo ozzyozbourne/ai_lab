@@ -1,0 +1,1432 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>21 QoS: Metering, Policing and Scheduling | DPDK from Zero to Expert</title>
+<meta name="description" content="Token buckets, srTCM/trTCM meters, policers, the rte_sched hierarchical scheduler, RED/WRED/PIE, the rte_mtr/rte_tm hardware APIs, and the band 3 review and project.">
+<link rel="stylesheet" href="../../assets/course.css">
+<style>
+  /* ---- chapter 21 specific ---- */
+  :root { --qg: var(--c2); --qy: #c99700; --qr: var(--c4); --qy-soft: #fbf1cc; }
+  @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --qy: #f2c94c; --qy-soft: #3a3214; } }
+  html[data-theme="dark"] { --qy: #f2c94c; --qy-soft: #3a3214; }
+  .qg { fill: var(--qg); } .qy { fill: var(--qy); } .qr { fill: var(--qr); }
+  .sg { stroke: var(--qg); } .sy { stroke: var(--qy); } .sr { stroke: var(--qr); }
+  .chip { display: inline-block; min-width: 1.4em; text-align: center; padding: 0 .35rem; border-radius: 4px; font-family: var(--font-mono); font-size: .8rem; font-weight: 700; color: var(--surface); }
+  .chip.g { background: var(--qg); } .chip.y { background: var(--qy); } .chip.r { background: var(--qr); }
+  .ctl-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(13.5rem, 1fr)); gap: .35rem 1rem; padding: .5rem .8rem; font-size: .86rem; }
+  .ctl-grid label { display: flex; align-items: center; gap: .45rem; }
+  .ctl-grid input[type=range] { flex: 1; min-width: 5rem; }
+  .ctl-grid output { font-family: var(--font-mono); font-size: .8rem; min-width: 4.6rem; text-align: right; }
+  .ctl-grid select { font: inherit; padding: .1rem .3rem; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); }
+  .w-note { font-size: .84rem; color: var(--text-muted); padding: .2rem .8rem .6rem; }
+  .bucket-water { transition: none; }
+  .tank { fill: none; stroke: var(--svg-stroke); stroke-width: 2; }
+  .grid-line { stroke: var(--svg-grid); stroke-width: 1; }
+  .axis { stroke: var(--svg-stroke); stroke-width: 1.2; }
+  .curve { fill: none; stroke-width: 2.5; }
+  .svg-stroke-c7 { stroke: var(--c7); }
+  .measured { fill: var(--c3); stroke: var(--surface); stroke-width: 1; }
+  .policy-tbl td, .policy-tbl th { text-align: center; }
+  .review-map td:first-child { white-space: nowrap; font-weight: 600; }
+  .mini-steps { font-size: .86rem; }
+  .bigbar { height: .9rem; border-radius: 3px; display: inline-block; vertical-align: middle; }
+</style>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <button class="btn small toc-toggle" type="button" aria-label="Table of contents">&#9776;</button>
+  <a class="brand" href="../../index.html"><span>DPDK</span> Zero to Expert</a>
+  <span class="crumb">Chapter 21 &middot; QoS: Metering, Policing, Scheduling</span>
+  <button class="btn small theme-toggle" type="button">Theme</button>
+  <div class="progress-bar"></div>
+</header>
+
+<div class="page">
+  <nav class="sidebar" data-auto-toc aria-label="On this page"></nav>
+
+  <main id="main" class="content">
+    <nav class="chapter-nav" aria-label="Chapter navigation">
+      <a class="prev" href="../20-rte-flow-steering/index.html"><span class="dir">&larr; Previous</span><span class="ttl">20 &middot; rte_flow: Classifying and Steering Traffic in Hardware</span></a>
+      <a class="index" href="../../index.html">Course index</a>
+      <a class="next" href="../22-performance-engineering/index.html"><span class="dir">Next &rarr;</span><span class="ttl">22 &middot; Performance Engineering</span></a>
+    </nav>
+
+    <header class="chapter-header">
+      <div class="chapter-kicker">Chapter 21 &middot; end of band 3</div>
+      <h1>QoS: Metering, Policing, Hierarchical Scheduling and Their Hardware Offloads</h1>
+      <p class="chapter-subtitle">Enforce rates and priorities in software with token buckets, three-colour meters, a policer and the <code>rte_sched</code> hierarchical scheduler, drop early with RED and PIE, ask the NIC to do the same through <code>rte_mtr</code> and <code>rte_tm</code>, and finish band 3 with a tested L3 forwarder.</p>
+      <ul class="meta-row">
+        <li><span class="badge level-advanced">Advanced</span></li>
+        <li><span class="badge">~120 min</span></li>
+        <li><span class="badge">Prerequisites: ch10, ch18, ch20</span></li>
+        <li><span class="tag api">rte_meter</span></li>
+        <li><span class="tag api">rte_sched</span></li>
+        <li><span class="tag api">rte_red</span></li>
+        <li><span class="tag api">rte_mtr / rte_tm</span></li>
+      </ul>
+    </header>
+
+    <section class="objectives">
+      <div class="box-title">Learning objectives</div>
+      <ul>
+        <li>Explain a token bucket (rate, burst size, refill, conformance) and predict how srTCM (RFC 2697), trTCM (RFC 2698) and the RFC 4115 variant colour a stream.</li>
+        <li>Use <code>lib/meter</code> correctly: shared profiles, per-flow run-time state, rates in bytes per second and time in TSC cycles, colour-blind and colour-aware checks.</li>
+        <li>Build a policer from a meter plus a policy table, and run it on real packets with trace timestamps.</li>
+        <li>Configure an <code>rte_sched</code> hierarchy (port, subport, pipe, 13 traffic classes, queues), drive it with <code>rte_sched_port_enqueue/dequeue</code>, and explain why dequeue must be paced by the real link.</li>
+        <li>Read a RED/WRED curve and the EWMA behind it, measure it with <code>rte_red_enqueue</code>, and explain what PIE tries to do.</li>
+        <li>Query <code>rte_mtr</code> and <code>rte_tm</code>, interpret <code>-ENOSYS</code>/<code>-ENOTSUP</code>, and fall back to software.</li>
+        <li>Pass the band 3 project: an L3 forwarder with LPM, an ACL drop list and per-flow meters, checked by an automatic PASS/FAIL test.</li>
+      </ul>
+    </section>
+
+    <section class="tools-box">
+      <div class="box-title">Tools for this chapter</div>
+      <ul>
+        <li><code>code/run.sh</code>: builds and runs everything below; its real output is <code>code/expected_output.txt</code>.</li>
+        <li><code>net_pcap</code> with <code>RTE_ETH_RX_OFFLOAD_TIMESTAMP</code>: replays a trace and hands the capture time to the meter (ch9, ch19).</li>
+        <li><code>net_tap</code> plus a Python raw-socket sender (<code>qm_inject.py</code>): live traffic for the prebuilt <code>dpdk-qos_meter</code>.</li>
+        <li><code>net_null</code>: the traffic source for the prebuilt <code>dpdk-qos_sched</code>, and a port that implements no QoS offload.</li>
+        <li><code>$DPDK_SRC/build/examples/dpdk-qos_meter</code> and <code>dpdk-qos_sched</code> (prebuilt samples, not on PATH; <code>E=$DPDK_SRC/build/examples</code>).</li>
+      </ul>
+    </section>
+
+    <!-- ============================================================ -->
+    <h2 id="why-qos"><span class="sec-num">1</span>Four jobs called "QoS"</h2>
+    <p>A link has a fixed capacity. When more traffic arrives than it can carry, something has to give, and <span class="key-term">quality of service</span> (QoS) is the set of rules that decides <em>what</em> gives. In a packet processor those rules break down into four separate jobs, and DPDK has a library for each:</p>
+    <ul>
+      <li><strong>Metering</strong> measures a flow against a contract ("1 MB/s, bursts up to 15 kB") and gives each packet a colour: green (within the contract), yellow (over it, but tolerated), red (out of contract). Library: <code>lib/meter</code>.</li>
+      <li><strong>Policing</strong> acts on the colour immediately: pass, re-mark, or drop. A policer never delays a packet. It is a meter plus a small table, written by you (the <code>qos_meter</code> sample has one).</li>
+      <li><strong>Scheduling and shaping</strong> hold packets in queues and decide which queue may send next and how fast. Shaping delays packets instead of dropping them. Library: <code>lib/sched</code> (<code>rte_sched</code>).</li>
+      <li><strong>Active queue management</strong> (AQM) drops <em>some</em> packets before a queue is full, so that TCP senders slow down early instead of all at once. Libraries: <code>rte_red</code> (RED/WRED) and <code>rte_pie</code> (PIE), also in <code>lib/sched</code>.</li>
+    </ul>
+
+    <figure class="diagram">
+      <div class="scroll-x">
+      <svg viewBox="0 0 760 230" role="img" aria-labelledby="f-path-t">
+        <title id="f-path-t">Where each QoS job sits on the packet path: classify, meter and policer at ingress; AQM and the hierarchical scheduler with shapers before transmit</title>
+        <rect class="svg-box c4" x="10" y="80" width="70" height="60"/>
+        <text class="svg-label center bold" x="45" y="105">RX</text>
+        <text class="svg-label center small" x="45" y="123">port</text>
+        <rect class="svg-box c1" x="100" y="80" width="90" height="60"/>
+        <text class="svg-label center bold" x="145" y="105">classify</text>
+        <text class="svg-label center small" x="145" y="123">flow, class</text>
+        <rect class="svg-box c3" x="210" y="80" width="90" height="60"/>
+        <text class="svg-label center bold" x="255" y="105">meter</text>
+        <text class="svg-label center small" x="255" y="123">G / Y / R</text>
+        <rect class="svg-box c3" x="320" y="80" width="90" height="60"/>
+        <text class="svg-label center bold" x="365" y="105">policer</text>
+        <text class="svg-label center small" x="365" y="123">pass/mark/drop</text>
+        <rect class="svg-box c5" x="440" y="62" width="160" height="96"/>
+        <text class="svg-label center bold" x="520" y="84">scheduler</text>
+        <text class="svg-label center small" x="520" y="102">AQM at enqueue</text>
+        <text class="svg-label center small" x="520" y="118">queues, priorities</text>
+        <text class="svg-label center small" x="520" y="134">shapers at dequeue</text>
+        <rect class="svg-box c4" x="630" y="80" width="70" height="60"/>
+        <text class="svg-label center bold" x="665" y="105">TX</text>
+        <text class="svg-label center small" x="665" y="123">port</text>
+        <path class="svg-arrow" d="M80,110 L96,110"/>
+        <path class="svg-arrow" d="M190,110 L206,110"/>
+        <path class="svg-arrow" d="M300,110 L316,110"/>
+        <path class="svg-arrow" d="M410,110 L436,110"/>
+        <path class="svg-arrow c5 flow" d="M600,110 L626,110"/>
+        <path class="svg-arrow c4 dashed" d="M365,140 L365,186"/>
+        <text class="svg-label center small" x="365" y="202">red: dropped now</text>
+        <path class="svg-arrow c4 dashed" d="M480,158 L480,186"/>
+        <text class="svg-label center small" x="500" y="202">early drop (RED/PIE), tail drop</text>
+        <text class="svg-label small muted" x="210" y="40">lib/meter: rte_meter_*_check()</text>
+        <text class="svg-label small muted" x="440" y="40">lib/sched: rte_sched_port_enqueue/dequeue</text>
+        <text class="svg-label small muted" x="100" y="225">ingress: decides per packet, no queue</text>
+        <text class="svg-label small muted" x="470" y="225">egress: queues, delays, decides order</text>
+      </svg>
+      </div>
+      <figcaption><span class="fig-num"></span>Policing works at ingress and never queues; scheduling works at egress and decides order and timing. Both can drop, for different reasons.</figcaption>
+    </figure>
+
+    <p>All four exist in two forms. The software libraries above run on your lcores. Many NICs can do the same in silicon, exposed through two generic ethdev APIs: <code>rte_mtr</code> (metering and policing) and <code>rte_tm</code> (traffic management: hierarchies, shapers, WRED). Section 8 shows how to ask for them and what happens on the virtual ports here: they are not implemented, and the error says so.</p>
+
+    <!-- ============================================================ -->
+    <h2 id="token-bucket"><span class="sec-num">2</span>The token bucket</h2>
+    <p>Every rate limiter in this chapter, in software or hardware, is built from one idea. Imagine a bucket that holds <span class="key-term">tokens</span>, where one token is the right to send one byte.</p>
+    <ul>
+      <li>Tokens are added at a constant <strong>rate</strong> <em>r</em> (bytes per second). In the RFCs this is the CIR, the Committed Information Rate.</li>
+      <li>The bucket holds at most <strong>B</strong> tokens, the <strong>burst size</strong> (CBS, Committed Burst Size). Tokens that arrive when it is full are lost (or, in srTCM, spill into a second bucket).</li>
+      <li>A packet of <em>L</em> bytes <strong>conforms</strong> if the bucket holds at least <em>L</em> tokens. A conforming packet takes its <em>L</em> tokens; a non-conforming one takes none.</li>
+    </ul>
+    <p>Over any interval of length <em>T</em>, at most <em>B + r&middot;T</em> bytes can conform. So the bucket allows a burst of <em>B</em> bytes after a quiet period, and a long-run average of <em>r</em>. Nothing in this rule needs a timer: when a packet arrives you compute how many tokens were earned since the last packet, add them (capped at <em>B</em>), and then test. That is exactly what <code>rte_meter_srtcm_color_blind_check()</code> does, in about 15 cycles.</p>
+
+    <div class="widget" id="w-bucket">
+      <div class="widget-head"><span class="widget-title">Token bucket droplets: meter a stream live</span><span class="badge">interactive</span></div>
+      <div class="widget-body">
+        <svg viewBox="0 0 640 300" role="img" aria-label="Packets arrive from the left, the meter compares them with the token buckets and colours them green, yellow or red"></svg>
+      </div>
+      <div class="ctl-grid">
+        <label>meter <select id="tb-mode"><option value="sr">srTCM (RFC 2697)</option><option value="tr">trTCM (RFC 2698)</option></select></label>
+        <label>offered <input type="range" id="tb-load" min="0.25" max="4" step="0.25" value="2"><output id="tb-load-o"></output></label>
+        <label>CIR <input type="range" id="tb-cir" min="250" max="2000" step="50" value="1000"><output id="tb-cir-o"></output></label>
+        <label>CBS <input type="range" id="tb-cbs" min="1500" max="30000" step="500" value="15000"><output id="tb-cbs-o"></output></label>
+        <label id="tb-e-lab">EBS <input type="range" id="tb-e" min="0" max="30000" step="500" value="15000"><output id="tb-e-o"></output></label>
+        <label id="tb-pir-lab">PIR <input type="range" id="tb-pir" min="250" max="3000" step="50" value="1500"><output id="tb-pir-o"></output></label>
+        <label>packet <input type="range" id="tb-len" min="200" max="1500" step="100" value="1500"><output id="tb-len-o"></output></label>
+      </div>
+      <div class="stat-row">
+        <div class="stat"><div class="stat-label">green</div><div class="stat-value" id="tb-g">0</div></div>
+        <div class="stat"><div class="stat-label">yellow</div><div class="stat-value" id="tb-y">0</div></div>
+        <div class="stat"><div class="stat-label">red</div><div class="stat-value" id="tb-r">0</div></div>
+        <div class="stat"><div class="stat-label">sim time</div><div class="stat-value" id="tb-t">0</div><div class="stat-unit">ms</div></div>
+      </div>
+      <p class="w-note">Rates in kB/s, sizes in bytes. Time runs 200 times slower than real time. The tanks show the token count; each droplet is 500 bytes of tokens. Try: srTCM at 2x CIR (yellow stops once E is empty), then switch to trTCM; then shrink CBS below the packet size.</p>
+      <div class="controls"></div>
+    </div>
+
+    <h3 id="colours">Two buckets, three colours</h3>
+    <p>One bucket gives two answers (conforms or not). The three-colour markers add a second bucket so that the meter can say "over the contract, but only a little". There are three standard ways to wire the second bucket, and lib/meter implements all three:</p>
+
+    <figure class="diagram">
+      <div class="scroll-x">
+      <svg viewBox="0 0 760 270" role="img" aria-labelledby="f-3m-t">
+        <title id="f-3m-t">srTCM: C overflows into E; trTCM: C at CIR and P at PIR, a packet must fit P first; RFC 4115: C at CIR and E at EIR, independent</title>
+        <text class="svg-label center bold" x="125" y="22">srTCM (RFC 2697)</text>
+        <text class="svg-label center bold" x="380" y="22">trTCM (RFC 2698)</text>
+        <text class="svg-label center bold" x="635" y="22">trTCM (RFC 4115)</text>
+        <!-- srTCM -->
+        <path class="svg-arrow c2" d="M60,38 L60,62"/><text class="svg-label small" x="66" y="50">CIR</text>
+        <rect class="svg-box c2" x="30" y="66" width="60" height="110"/>
+        <rect class="svg-fill-c2" x="31" y="110" width="58" height="65" opacity=".55"/>
+        <text class="svg-label center bold" x="60" y="196">C</text><text class="svg-label center small" x="60" y="212">max CBS</text>
+        <path class="svg-arrow c2 dashed" d="M92,72 C120,60 140,60 160,80"/>
+        <text class="svg-label small" x="112" y="56">overflow</text>
+        <rect class="svg-box c7" x="160" y="86" width="60" height="90"/>
+        <rect class="qy" x="161" y="130" width="58" height="45" opacity=".55"/>
+        <text class="svg-label center bold" x="190" y="196">E</text><text class="svg-label center small" x="190" y="212">max EBS</text>
+        <text class="svg-label small" x="20" y="236">L &le; C: <tspan class="qg" font-weight="700">green</tspan> (take from C)</text>
+        <text class="svg-label small" x="20" y="252">else L &le; E: <tspan class="qy" font-weight="700">yellow</tspan>; else <tspan class="qr" font-weight="700">red</tspan></text>
+        <!-- trTCM -->
+        <path class="svg-arrow c2" d="M320,38 L320,62"/><text class="svg-label small" x="326" y="50">CIR</text>
+        <rect class="svg-box c2" x="290" y="66" width="60" height="110"/>
+        <rect class="svg-fill-c2" x="291" y="120" width="58" height="55" opacity=".55"/>
+        <text class="svg-label center bold" x="320" y="196">C</text><text class="svg-label center small" x="320" y="212">max CBS</text>
+        <path class="svg-arrow c4" d="M440,38 L440,62"/><text class="svg-label small" x="446" y="50">PIR</text>
+        <rect class="svg-box c4" x="410" y="66" width="60" height="110"/>
+        <rect class="svg-fill-c4" x="411" y="100" width="58" height="75" opacity=".4"/>
+        <text class="svg-label center bold" x="440" y="196">P</text><text class="svg-label center small" x="440" y="212">max PBS</text>
+        <text class="svg-label small" x="280" y="236">L &gt; P: <tspan class="qr" font-weight="700">red</tspan>; else L &gt; C: <tspan class="qy" font-weight="700">yellow</tspan></text>
+        <text class="svg-label small" x="280" y="252">(take from P); else <tspan class="qg" font-weight="700">green</tspan> (take from both)</text>
+        <!-- RFC 4115 -->
+        <path class="svg-arrow c2" d="M575,38 L575,62"/><text class="svg-label small" x="581" y="50">CIR</text>
+        <rect class="svg-box c2" x="545" y="66" width="60" height="110"/>
+        <rect class="svg-fill-c2" x="546" y="120" width="58" height="55" opacity=".55"/>
+        <text class="svg-label center bold" x="575" y="196">C</text><text class="svg-label center small" x="575" y="212">max CBS</text>
+        <path class="svg-arrow c7" d="M695,38 L695,62"/><text class="svg-label small" x="701" y="50">EIR</text>
+        <rect class="svg-box c7" x="665" y="66" width="60" height="110"/>
+        <rect class="qy" x="666" y="110" width="58" height="65" opacity=".55"/>
+        <text class="svg-label center bold" x="695" y="196">E</text><text class="svg-label center small" x="695" y="212">max EBS</text>
+        <text class="svg-label small" x="540" y="236">L &le; C: <tspan class="qg" font-weight="700">green</tspan>; else L &le; E:</text>
+        <text class="svg-label small" x="540" y="252"><tspan class="qy" font-weight="700">yellow</tspan>; else <tspan class="qr" font-weight="700">red</tspan> (rates add up)</text>
+      </svg>
+      </div>
+      <figcaption><span class="fig-num"></span>The three meters of <code>lib/meter</code>. srTCM has one rate: E only fills with tokens that C could not hold. The two-rate markers refill their second bucket at its own rate. In RFC 2698 a green packet takes tokens from <em>both</em> buckets, so PIR is a ceiling on the total; in RFC 4115 the buckets are independent, so EIR is extra on top of CIR.</figcaption>
+    </figure>
+
+    <!-- ============================================================ -->
+    <h2 id="lib-meter"><span class="sec-num">3</span>lib/meter: profiles, per-flow state and time in cycles</h2>
+    <p>The API splits each meter into two structures, and the split matters for performance:</p>
+    <ul>
+      <li>A <strong>profile</strong> (<code>struct rte_meter_srtcm_profile</code>, <code>..._trtcm_profile</code>, <code>..._trtcm_rfc4115_profile</code>) is read-only. <code>rte_meter_srtcm_profile_config()</code> converts your rates into "add <em>N</em> bytes every <em>P</em> TSC cycles", so the fast path multiplies and never divides by a rate. One profile can serve millions of flows.</li>
+      <li>The <strong>run-time context</strong> (<code>struct rte_meter_srtcm</code> etc., 24 to 32 bytes) holds the bucket levels and the time of the last update. You need one per metered flow. <code>rte_meter_srtcm_config()</code> fills the buckets and stamps the context with the current TSC.</li>
+    </ul>
+    <p>Units are a classic trap: <strong>rates are bytes per second, bucket sizes are bytes, and time is TSC cycles</strong> (the same clock as <code>rte_get_tsc_cycles()</code>, ch3). Because the caller passes the time, you can drive a meter from any clock you can convert to cycles, including the timestamps of a recorded trace.</p>
+
+    <div class="code-block">
+  <div class="code-head"><span class="file">code/meter_demo.c</span><span class="lang">C</span></div>
+<pre data-lines data-start="38" data-hl="11,17"><code class="language-c">static struct rte_meter_srtcm_params srp = {
+	.cir = CIR, .cbs = 15000, .ebs = 30000 };
+static struct rte_meter_trtcm_params trp = {
+	.cir = CIR, .pir = 1500000, .cbs = 15000, .pbs = 15000 };
+static struct rte_meter_trtcm_rfc4115_params r4p = {
+	.cir = CIR, .eir = 500000, .cbs = 15000, .ebs = 15000 };
+
+/* Profiles: the read-only, shareable part (rates converted into
+ * "bytes per period of N cycles" once, so the fast path never divides by a
+ * rate). One profile can serve millions of flows. */
+static struct rte_meter_srtcm_profile sr_prof;
+static struct rte_meter_trtcm_profile tr_prof;
+static struct rte_meter_trtcm_rfc4115_profile r4_prof;
+
+/* Per-flow run-time state: bucket levels and last-update time (32 bytes). */
+struct meters {
+	struct rte_meter_srtcm sr;
+	struct rte_meter_trtcm tr;
+	struct rte_meter_trtcm_rfc4115 r4;
+};
+
+static const char cname[] = "GYR";</code></pre>
+</div>
+
+    <p>The check functions are <code>static inline</code> in <code>lib/meter/rte_meter.h</code>; read <code>rte_meter_srtcm_color_blind_check()</code> once, it is 30 lines. Every check: compute the periods elapsed since <code>m-&gt;time</code>, add tokens, move the overflow from C into E, compare with the packet length. The demo drives all three meters with a synthetic clock, packets of 1500 bytes at exactly twice the CIR:</p>
+
+    <div class="code-block">
+  <div class="code-head"><span class="file">code/meter_demo.c</span><span class="lang">C</span></div>
+<pre data-lines data-start="131" data-hl="6,14"><code class="language-c">	/* ---------- part 1: packet-by-packet timeline at 2x CIR ---------- */
+	struct meters m;
+	uint64_t gap = hz * PKT_LEN / (2 * CIR);       /* 2 MB/s offered */
+	meters_init(&amp;m);
+	uint64_t now = rte_get_tsc_cycles();
+	m.sr.time = m.tr.time_tc = m.tr.time_tp = now;
+	m.r4.time_tc = m.r4.time_te = now;
+
+	printf("\n[1] first 24 packets, 1500 B every %.2f ms (2x CIR); buckets in bytes after the packet\n",
+	       1000.0 * gap / hz);
+	printf("  pkt  t(ms)  srTCM   C     E   | trTCM   C     P   | RFC4115  C     E\n");
+	for (int i = 0; i &lt; 24; i++) {
+		now += gap;
+		enum rte_color a = rte_meter_srtcm_color_blind_check(&amp;m.sr, &amp;sr_prof, now, PKT_LEN);
+		enum rte_color b = rte_meter_trtcm_color_blind_check(&amp;m.tr, &amp;tr_prof, now, PKT_LEN);
+		enum rte_color c = rte_meter_trtcm_rfc4115_color_blind_check(&amp;m.r4, &amp;r4_prof,
+									      now, PKT_LEN);
+		/* the bucket fields are in the public header (struct rte_meter_srtcm
+		 * etc.); we only READ them here, to show what the meter thinks. */
+		printf("  %3d  %5.2f    %c  %5" PRIu64 " %5" PRIu64 " |   %c  %5" PRIu64 " %5" PRIu64
+		       " |    %c  %5" PRIu64 " %5" PRIu64 "\n",
+		       i + 1, 1000.0 * (i + 1) * gap / hz,
+		       cname[a], m.sr.tc, m.sr.te, cname[b], m.tr.tc, m.tr.tp,
+		       cname[c], m.r4.tc, m.r4.te);</code></pre>
+</div>
+
+    <div class="terminal" data-copy>
+  <div class="term-bar"><span class="title">code/expected_output.txt</span></div>
+<pre><span class="prompt">$ </span><span class="cmd">./meter_demo -l 0 --no-pci --no-huge -m 64 --file-prefix=ch21-meter</span>
+TSC 2700000000 Hz. Profile: srTCM cir_period=2700 cycles, cir_bytes_per_period=1
+Meters: srTCM CIR 1 MB/s CBS 15000 EBS 30000 | trTCM CIR 1 MB/s PIR 1.5 MB/s CBS 15000 PBS 15000 | RFC4115 CIR 1 MB/s EIR 0.5 MB/s CBS 15000 EBS 15000
+
+[1] first 24 packets, 1500 B every 0.75 ms (2x CIR); buckets in bytes after the packet
+  pkt  t(ms)  srTCM   C     E   | trTCM   C     P   | RFC4115  C     E
+    1   0.75    G  13500 30000 |   G  13500 13500 |    G  13500 15000
+    2   1.50    G  12750 30000 |   G  12750 13125 |    G  12750 15000
+    3   2.25    G  12000 30000 |   G  12000 12750 |    G  12000 15000
+    4   3.00    G  11250 30000 |   G  11250 12375 |    G  11250 15000
+    5   3.75    G  10500 30000 |   G  10500 12000 |    G  10500 15000
+    6   4.50    G   9750 30000 |   G   9750 11625 |    G   9750 15000
+    7   5.25    G   9000 30000 |   G   9000 11250 |    G   9000 15000
+    8   6.00    G   8250 30000 |   G   8250 10875 |    G   8250 15000
+    9   6.75    G   7500 30000 |   G   7500 10500 |    G   7500 15000
+   10   7.50    G   6750 30000 |   G   6750 10125 |    G   6750 15000
+   11   8.25    G   6000 30000 |   G   6000  9750 |    G   6000 15000
+   12   9.00    G   5250 30000 |   G   5250  9375 |    G   5250 15000
+   13   9.75    G   4500 30000 |   G   4500  9000 |    G   4500 15000
+   14  10.50    G   3750 30000 |   G   3750  8625 |    G   3750 15000
+   15  11.25    G   3000 30000 |   G   3000  8250 |    G   3000 15000
+   16  12.00    G   2250 30000 |   G   2250  7875 |    G   2250 15000
+   17  12.75    G   1500 30000 |   G   1500  7500 |    G   1500 15000
+   18  13.50    G    750 30000 |   G    750  7125 |    G    750 15000
+<span class="hl">   19  14.25    G      0 30000 |   G      0  6750 |    G      0 15000</span>
+<span class="hl">   20  15.00    Y    750 28500 |   Y    750  6375 |    Y    750 13500</span>
+<span class="hl">   21  15.75    G      0 28500 |   G      0  6000 |    G      0 13875</span>
+   22  16.50    Y    750 27000 |   Y    750  5625 |    Y    750 12750
+   23  17.25    G      0 27000 |   G      0  5250 |    G      0 13125
+   24  18.00    Y    750 25500 |   Y    750  4875 |    Y    750 12000
+</pre>
+</div>
+    <p class="output-caption">The buckets start full (15000 bytes in C). At 2x CIR each 0.75 ms the meter earns 750 bytes and spends 1500, so C falls by 750 per packet and is empty after packet 19. From then on the meter alternates: one packet finds 750 + 750 = 1500 bytes (green), the next finds only 750 and needs the second bucket (yellow). Note <code>cir_period=2700 cycles, cir_bytes_per_period=1</code>: at 2.7 GHz and 1 MB/s the profile adds one byte every 2700 cycles.</p>
+
+    <div class="widget" id="w-meter-step">
+      <div class="widget-head"><span class="widget-title">srTCM step by step (the real numbers above)</span><span class="badge">predict, then step</span></div>
+      <div class="widget-body">
+        <svg viewBox="0 0 640 200" role="img" aria-label="srTCM bucket levels C and E for packets 1 to 24"></svg>
+      </div>
+    </div>
+
+    <h3 id="meter-shares">What each meter does under sustained overload</h3>
+    <div class="terminal" data-copy>
+  <div class="term-bar"><span class="title">code/expected_output.txt</span></div>
+<pre>[2] colour counts per 100 ms window at 2x CIR (133 packets per window)
+  t(ms)  srTCM[G Y R]   trTCM[G Y R]   RFC4115[G Y R]
+    100    76  20  37     76  33  24     76  38  19
+<span class="hl">    200    66   0  67     66  33  34     66  33  34</span>
+    300    67   0  66     67  33  33     67  33  33
+    400    66   0  67     66  34  33     66  34  33
+    500    67   0  66     67  33  33     67  33  33
+    600    66   0  67     66  33  34     66  33  34
+    700    67   0  66     67  33  33     67  33  33
+    800    66   0  67     66  34  33     66  34  33
+    900    67   0  66     67  33  33     67  33  33
+   1000    66   0  67     66  33  34     66  33  34
+
+[3] steady-state colour share in % (after 1 s warm-up, 4 s measured)
+  load    srTCM[G  Y  R]   trTCM[G  Y  R]  RFC4115[G  Y  R]
+  0.50x  100   0   0    100   0   0    100   0   0
+  0.90x  100   0   0    100   0   0    100   0   0
+  1.00x  100   0   0    100   0   0    100   0   0
+  1.25x   80   0  20     80  20   0     80  20   0
+  1.50x   67   0  33     67  33   0     67  33   0
+<span class="hl">  2.00x   50   0  50     50  25  25     50  25  25</span>
+  3.00x   33   0  67     33  17  50     33  17  50
+</pre>
+</div>
+    <p class="output-caption">Two surprises, both explained by the bucket wiring. <strong>srTCM never produces yellow in steady state</strong>: E only fills from C's overflow, and under sustained overload C never overflows. srTCM's yellow means "a burst above CBS, within EBS", not "a rate between two limits". The two-rate meters give a steady yellow band: with trTCM, packets above PIR are red, between CIR and PIR yellow; with RFC 4115, yellow is up to CIR + EIR. At 1.25x and 1.5x the two-rate meters show no red at all, because the offered rate is below PIR (1.5 MB/s) or CIR + EIR.</p>
+
+    <figure class="diagram" id="f-shares">
+      <svg viewBox="0 0 640 250" role="img" aria-label="Stacked bars of green, yellow and red shares per offered load for srTCM, trTCM and RFC 4115"></svg>
+      <figcaption><span class="fig-num"></span>Colour shares from part [3] of the output, one stacked bar per meter and offered load (in units of CIR). Green is always min(1, CIR / load): every meter gives the committed rate the same treatment. Hover a bar for the numbers.</figcaption>
+    </figure>
+
+    <div class="terminal" data-copy>
+  <div class="term-bar"><span class="title">code/expected_output.txt</span></div>
+<pre>[4] srTCM colour-aware at 0.5x CIR, 100 packets of each input colour
+  input -&gt; output  G   Y   R
+      G          100   0   0
+      Y            0 100   0
+      R            0   0 100
+
+[5] cycles per colour-blind check, 1M checks, median of 5 runs (min, max)
+  srTCM     14.6 (14.5, 14.7)
+  trTCM     15.3 (15.2, 15.3)
+  RFC4115   15.3 (15.2, 15.3)</pre>
+</div>
+    <p class="output-caption">Part [4]: <strong>colour-aware</strong> mode (<code>rte_meter_srtcm_color_aware_check(m, p, time, len, pkt_color)</code>) never improves a colour. A packet that an upstream device already marked yellow stays yellow even at half the CIR. Part [5]: one check costs about 15 cycles (median of 5 runs of 1M checks, min and max in brackets) on this VM, a few nanoseconds.</p>
+
+    <!-- ============================================================ -->
+    <h2 id="policer"><span class="sec-num">4</span>A policer: meter plus policy table</h2>
+    <p>A meter only colours. A <span class="key-term">policer</span> turns the colour into an action with a lookup table. In DiffServ networks the usual actions are "forward", "forward but re-mark the DSCP so that downstream routers drop it first" (AF11 &rarr; AF12 &rarr; AF13 are the low, medium and high drop precedences of one class), and "drop".</p>
+
+    <div class="table-wrap">
+      <table class="compact policy-tbl">
+        <thead><tr><th>meter output</th><th>action in policer.c</th><th>what leaves the box</th></tr></thead>
+        <tbody>
+          <tr><td><span class="chip g">G</span></td><td>pass</td><td>packet unchanged</td></tr>
+          <tr><td><span class="chip y">Y</span></td><td>pass, re-mark</td><td>DSCP set to AF12 (12), IPv4 checksum fixed</td></tr>
+          <tr><td><span class="chip r">R</span></td><td>drop</td><td>nothing (<code>rte_pktmbuf_free</code>)</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p><code>policer.c</code> meters four UDP flows from a one-second pcap (one trTCM context per source address, CIR 1 MB/s, PIR 2 MB/s). The clock is the interesting part. <code>net_pcap</code> delivers that second of traffic in a few milliseconds, so <code>rte_get_tsc_cycles()</code> would make every flow look 100 times faster than it was. Instead the port is configured with <code>RTE_ETH_RX_OFFLOAD_TIMESTAMP</code>: the PMD writes each packet's capture time (ns) into the standard Rx timestamp dynamic field (ch19), and the policer converts it to cycles.</p>
+
+    <div class="code-block">
+  <div class="code-head"><span class="file">code/policer.c</span><span class="lang">C</span></div>
+<pre data-lines data-start="53" data-hl="5"><code class="language-c">enum action { ACT_PASS, ACT_REMARK, ACT_DROP };
+struct policy { enum action act; uint8_t dscp; const char *text; };
+static const struct policy policy_table[RTE_COLORS] = {
+	[RTE_COLOR_GREEN]  = { ACT_PASS,   0,         "pass" },
+	[RTE_COLOR_YELLOW] = { ACT_REMARK, DSCP_AF12, "pass, re-mark DSCP AF12" },
+	[RTE_COLOR_RED]    = { ACT_DROP,   0,         "drop" },
+};
+
+/* ---- meters: one shared profile, one run-time context per flow ---- */
+static struct rte_meter_trtcm_params params = {
+	.cir = 1000000, .pir = 2000000, .cbs = 10000, .pbs = 10000 };
+static struct rte_meter_trtcm_profile profile;
+static struct rte_meter_trtcm meters[NB_FLOWS];</code></pre>
+</div>
+    <div class="code-block">
+  <div class="code-head"><span class="file">code/policer.c</span><span class="lang">C</span></div>
+<pre data-lines data-start="149" data-hl="1,21"><code class="language-c">			uint64_t ns = *RTE_MBUF_DYNFIELD(m, ts_off, rte_mbuf_timestamp_t *);
+
+			/* trace time -&gt; meter time: cycles since the first packet,
+			 * added to a base taken after the meters were configured */
+			if (!have_base) {
+				base_ns = ns;
+				base_cyc = rte_get_tsc_cycles();
+				have_base = 1;
+			}
+			uint64_t now = base_cyc +
+				(uint64_t)((double)(ns - base_ns) * (double)hz / 1e9);
+
+#if COLOR_AWARE
+			enum rte_color in = dscp_to_color(ip-&gt;type_of_service &gt;&gt; 2);
+			enum rte_color c = rte_meter_trtcm_color_aware_check(&amp;meters[flow],
+						&amp;profile, now, len, in);
+#else
+			enum rte_color c = rte_meter_trtcm_color_blind_check(&amp;meters[flow],
+						&amp;profile, now, len);
+#endif
+			const struct policy *p = &amp;policy_table[c];
+			fst[flow].pkts++;
+			fst[flow].color[c]++;
+			total++;
+			if (p-&gt;act == ACT_DROP) {
+				rte_pktmbuf_free(m);
+				dropped++;
+				continue;
+			}
+			if (p-&gt;act == ACT_REMARK)
+				set_dscp(ip, p-&gt;dscp);
+			fst[flow].passed++;
+			fst[flow].bytes_out += len;
+			tx[ntx++] = m;</code></pre>
+</div>
+
+    <div class="terminal" data-copy>
+  <div class="term-bar"><span class="title">code/expected_output.txt</span></div>
+<pre>=== 2. policer: per-flow trTCM + policy table on a pcap trace ===
+traffic.pcap: 7500 packets, 4 flows, 1 s
+
+<span class="prompt">$ </span><span class="cmd">./policer -l 0 --no-pci --no-huge -m 128 --file-prefix=ch21-pol --vdev=net_pcap0,rx_pcap=traffic.pcap,tx_pcap=policed.pcap</span>
+trTCM per flow: CIR 1000000 B/s, PIR 2000000 B/s, CBS 10000 B, PBS 10000 B, mode: colour-blind
+policy: green -&gt; pass | yellow -&gt; pass, re-mark DSCP AF12 | red -&gt; drop
+
+flow (src IP)   offered   green  yellow   red   passed  out rate
+10.21.0.1         500       500      0      0     500  0.50 MB/s
+10.21.0.2        1000      1000      0      0    1000  1.00 MB/s
+10.21.0.3        2000      1009    991      0    2000  2.00 MB/s
+<span class="hl">10.21.0.4        4000      1009   1000   1991    2009  2.01 MB/s</span>
+total 7500 packets, 1991 dropped by the policer
+policed.pcap: 5509 packets, 0 bad IPv4 checksums
+    src 10.21.0.1  DSCP AF11   500
+    src 10.21.0.2  DSCP AF11   750
+    src 10.21.0.2  DSCP AF12   250
+    src 10.21.0.3  DSCP AF11  1005
+    src 10.21.0.3  DSCP AF12   991
+<span class="hl">    src 10.21.0.3  DSCP AF13     4</span>
+    src 10.21.0.4  DSCP AF11  1009
+    src 10.21.0.4  DSCP AF12  1000</pre>
+</div>
+    <p class="output-caption">Flows A and B (0.5 and 1 MB/s) are green. Flow C (2 MB/s = PIR) is half green, half yellow: 1009 green packets = 1 s at CIR plus the 10 kB in CBS, the rest re-marked AF12. Flow D (4 MB/s) is held to PIR: 2009 packets pass, 1991 are dropped. The pcap check confirms the re-marking and that every rewritten checksum is valid. Look at <code>src 10.21.0.3 DSCP AF13 4</code>: the generator pre-marked every 4th packet of flow C as AF13 (high drop precedence), and the colour-blind policer let 4 of them through as green, keeping their AF13 mark. Exercise 1 makes the policer respect incoming colours.</p>
+
+    <h3 id="qos-meter-sample">The prebuilt sample: dpdk-qos_meter</h3>
+    <p><code>examples/qos_meter</code> is the shipped version of the same idea: one srTCM or trTCM per flow (flow = byte 33 of the frame, the last byte of the destination IP), compile-time <code>APP_MODE</code> selecting the meter, and a 3x3 policy table indexed by input colour (read from byte 5, the last byte of the destination MAC) and output colour. It writes the resulting action back into byte 5, so you can read the colour of each forwarded packet with any sniffer. Its meter is srTCM colour-blind with CIR 46 MB/s, CBS 2048 and EBS 2048.</p>
+    <p>First attempt: two <code>net_ring</code> ports. It fails before forwarding a packet, because the sample hard-codes <code>RTE_ETH_RX_OFFLOAD_CHECKSUM</code>:</p>
+    <div class="terminal" data-copy>
+  <div class="term-bar"><span class="title">code/expected_output.txt</span></div>
+<pre>=== 6a. prebuilt dpdk-qos_meter on net_ring: the Rx offload check ===
+
+<span class="prompt">$ </span><span class="cmd">$E/dpdk-qos_meter -l 1 --no-pci --no-huge -m 256 --file-prefix=ch21-qm --vdev=net_ring0 --vdev=net_ring1 -- -p 0x3</span>
+Port 0 modified RSS hash function based on hardware support,requested:0xa38c configured:0
+ETHDEV: Ethdev port_id=0 does not support Rx offloads IPV4_CKSUM,UDP_CKSUM,TCP_CKSUM
+<span class="err">EAL: Error - exiting with code: 1</span>
+<span class="err">Port 0 configuration error (-22)</span>
+[exit status 1]</pre>
+</div>
+    <p>Second attempt: two <code>net_tap</code> ports. <code>qm_inject.py</code> writes 20000 frames of 1514 bytes into <code>ch21tap0</code> at a paced rate, and counts the colour byte of what DPDK sends out of <code>ch21tap1</code>:</p>
+    <div class="terminal" data-copy>
+  <div class="term-bar"><span class="title">code/expected_output.txt</span></div>
+<pre>=== 6b. prebuilt dpdk-qos_meter on two net_tap ports (srTCM colour-blind, CIR 46 MB/s) ===
+<span class="prompt">$ </span><span class="cmd">$E/dpdk-qos_meter -l 1 --no-pci --no-huge -m 256 --file-prefix=ch21-qm \</span>
+    --vdev=net_tap0,iface=ch21tap0 --vdev=net_tap1,iface=ch21tap1 -- -p 0x3 &amp;
+<span class="prompt">$ </span><span class="cmd">python3 -I qm_inject.py ch21tap0 ch21tap1 20000 23</span>
+sent 20000 frames of 1514 B in 1.304 s = 23.0 MB/s offered (qos_meter CIR = 46 MB/s)
+received on ch21tap1: 20000 frames; colour byte: green 19941, red 59
+<span class="prompt">$ </span><span class="cmd">python3 -I qm_inject.py ch21tap0 ch21tap1 20000 46</span>
+sent 20000 frames of 1514 B in 0.652 s = 46.0 MB/s offered (qos_meter CIR = 46 MB/s)
+received on ch21tap1: 20000 frames; colour byte: green 19575, red 425
+<span class="prompt">$ </span><span class="cmd">python3 -I qm_inject.py ch21tap0 ch21tap1 20000 92</span>
+<span class="hl">sent 20000 frames of 1514 B in 0.326 s = 92.0 MB/s offered (qos_meter CIR = 46 MB/s)</span>
+<span class="hl">received on ch21tap1: 20000 frames; colour byte: green 9656, red 10344</span>
+<span class="prompt">$ </span><span class="cmd">python3 -I qm_inject.py ch21tap0 ch21tap1 20000 184</span>
+sent 20000 frames of 1514 B in 0.163 s = 184.0 MB/s offered (qos_meter CIR = 46 MB/s)
+received on ch21tap1: 15625 frames; colour byte: green 490, red 15135
+Core 1: port RX = 0, port TX = 1</pre>
+</div>
+    <p class="output-caption">At 2x CIR (92 MB/s) about half the packets are green, as theory says. But even at half the CIR 59 packets are red (425 at the CIR), and at 4x only 3% of the received frames are green instead of 25% (at 184 MB/s the kernel side also lost 4375 frames before DPDK saw them). Two details of the sample cause this. It meters a whole burst with <strong>one</strong> timestamp (<code>current_time = rte_rdtsc()</code> once per loop), and its CBS of 2048 bytes holds just one 1500-byte packet. So when the tap delivers several frames in one <code>rte_eth_rx_burst()</code>, all but the first find an empty bucket. <strong>CBS must be at least the largest burst you expect to see at once</strong>, in bytes. Also note: no packet was dropped. With green input, the table row <code>{GREEN, RED, RED}</code> only re-colours; drops happen only for packets that arrive yellow or red.</p>
+
+    <!-- ============================================================ -->
+    <h2 id="rte-sched"><span class="sec-num">5</span>The hierarchical scheduler: rte_sched</h2>
+    <p>Policing is cheap, but it throws traffic away. An operator who sells "100 Mbit/s with voice priority" to 10000 subscribers on one 10 GbE port wants something else: per-subscriber queues, strict priority for voice inside each subscriber, fair sharing of the rest, and the whole port shaped so that the next box upstream never overflows. That is <span class="key-term">hierarchical QoS</span> (HQoS), and <code>lib/sched</code> implements a fixed five-level version of it in software.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x">
+      <svg viewBox="0 0 760 330" role="img" aria-labelledby="f-hier-t">
+        <title id="f-hier-t">rte_sched hierarchy: port, subports, pipes, 13 traffic classes per pipe (TC0 to TC11 strict priority with one queue each, TC12 best effort with four WRR queues)</title>
+        <rect class="svg-box c4" x="320" y="10" width="120" height="40"/>
+        <text class="svg-label center bold" x="380" y="30">port</text>
+        <text class="svg-label small muted" x="455" y="26">rate, MTU, frame overhead</text>
+        <text class="svg-label small muted" x="455" y="42">1 per output port</text>
+        <rect class="svg-box c1" x="150" y="80" width="120" height="40"/>
+        <text class="svg-label center bold" x="210" y="100">subport 0</text>
+        <rect class="svg-box c1 ghost" x="490" y="80" width="120" height="40"/>
+        <text class="svg-label center" x="550" y="100">subport 1..</text>
+        <text class="svg-label small muted" x="620" y="96">token bucket +</text>
+        <text class="svg-label small muted" x="620" y="112">13 TC rates</text>
+        <path class="svg-line" d="M380,50 L210,80 M380,50 L550,80"/>
+        <rect class="svg-box c5" x="20" y="150" width="110" height="40"/>
+        <text class="svg-label center bold" x="75" y="170">pipe 0</text>
+        <rect class="svg-box c5" x="150" y="150" width="110" height="40"/>
+        <text class="svg-label center bold" x="205" y="170">pipe 1</text>
+        <rect class="svg-box c5 ghost" x="280" y="150" width="110" height="40"/>
+        <text class="svg-label center" x="335" y="170">pipe N-1</text>
+        <text class="svg-label small muted" x="400" y="160">a subscriber: token bucket,</text>
+        <text class="svg-label small muted" x="400" y="176">13 TC rates, WRR weights</text>
+        <path class="svg-line" d="M210,120 L75,150 M210,120 L205,150 M210,120 L335,150"/>
+        <!-- TCs of pipe 0 -->
+        <rect class="svg-box c3" x="20" y="225" width="34" height="34"/><text class="svg-label center small" x="37" y="243">TC0</text>
+        <rect class="svg-box c3" x="58" y="225" width="34" height="34"/><text class="svg-label center small" x="75" y="243">TC1</text>
+        <text class="svg-label center" x="112" y="243">...</text>
+        <rect class="svg-box c3" x="130" y="225" width="40" height="34"/><text class="svg-label center small" x="150" y="243">TC11</text>
+        <rect class="svg-box c2" x="190" y="225" width="170" height="34"/><text class="svg-label center small" x="275" y="243">TC12 best effort</text>
+        <path class="svg-line" d="M75,190 L37,225 M75,190 L75,225 M75,190 L150,225 M75,190 L275,225"/>
+        <text class="svg-label small" x="20" y="214">strict priority: TC0 first, TC12 last</text>
+        <!-- queues -->
+        <rect class="svg-slot full" x="27" y="280" width="20" height="30"/>
+        <rect class="svg-slot full" x="65" y="280" width="20" height="30"/>
+        <rect class="svg-slot full" x="140" y="280" width="20" height="30"/>
+        <rect class="svg-slot full" x="200" y="280" width="30" height="30"/>
+        <rect class="svg-slot full" x="240" y="280" width="30" height="30"/>
+        <rect class="svg-slot full" x="280" y="280" width="30" height="30"/>
+        <rect class="svg-slot full" x="320" y="280" width="30" height="30"/>
+        <path class="svg-line" d="M37,259 L37,280 M75,259 L75,280 M150,259 L150,280 M275,259 L215,280 M275,259 L255,280 M275,259 L295,280 M275,259 L335,280"/>
+        <text class="svg-label small" x="200" y="326">4 queues, WRR weights w0..w3</text>
+        <text class="svg-label small" x="20" y="326">1 queue each</text>
+        <text class="svg-label small muted" x="400" y="230">16 queues per pipe:</text>
+        <text class="svg-label small muted" x="400" y="246">RTE_SCHED_QUEUES_PER_PIPE = 16</text>
+        <text class="svg-label small muted" x="400" y="262">RTE_SCHED_TRAFFIC_CLASSES_PER_PIPE = 13</text>
+        <text class="svg-label small muted" x="400" y="278">RTE_SCHED_TRAFFIC_CLASS_BE = 12</text>
+        <text class="svg-label small muted" x="400" y="294">RTE_SCHED_BE_QUEUES_PER_PIPE = 4</text>
+      </svg>
+      </div>
+      <figcaption><span class="fig-num"></span>The five levels of <code>rte_sched</code> (<code>lib/sched/rte_sched.h</code>). Subports and pipes are shaped by token buckets; traffic classes are served in strict priority, each with its own rate limit per period; only the best-effort class has several queues, served by weighted round robin.</figcaption>
+    </figure>
+
+    <h3 id="sched-config">Configuring the hierarchy</h3>
+    <p>Configuration goes top-down, and every rate is in bytes per second. "Credits" in the docs are bytes too: one credit is the right to send one byte, so these are token buckets again.</p>
+    <ol>
+      <li><code>rte_sched_port_config(&amp;struct rte_sched_port_params)</code>: port rate, MTU, <code>frame_overhead</code> (<code>RTE_SCHED_FRAME_OVERHEAD_DEFAULT</code> = 24: preamble, SFD, FCS and inter-frame gap, which the wire carries but your mbuf does not), number of subports and the maximum pipes per subport (both powers of 2), and the table of subport profiles.</li>
+      <li><code>rte_sched_subport_config(port, id, &amp;params, profile_id)</code>: how many pipes are enabled, the queue size of each TC (packets, power of 2), the table of pipe profiles, and optional congestion management (<code>cman_params</code>: RED or PIE, section 6).</li>
+      <li><code>rte_sched_pipe_config(port, subport, pipe, pipe_profile)</code>: attach each pipe to a profile. More profiles can be added at run time with <code>rte_sched_subport_pipe_profile_add()</code>.</li>
+    </ol>
+    <div class="code-block">
+  <div class="code-head"><span class="file">code/sched_mini.c</span><span class="lang">C</span></div>
+<pre data-lines data-start="58" data-hl="4,10,12,24,40"><code class="language-c">	struct rte_sched_pipe_params pp[2];
+	memset(pp, 0, sizeof(pp));
+	for (int p = 0; p &lt; 2; p++) {
+		pp[p].tb_rate = p == 0 ? PIPE0_RATE : PIPEN_RATE;   /* bytes/s */
+		pp[p].tb_size = 3000;          /* bucket depth in bytes (credits) */
+		pp[p].tc_period = 40;          /* TC credits refilled every 40 ms */
+		pp[p].tc_ov_weight = 1;
+		for (int t = 0; t &lt; NTC; t++)
+			pp[p].tc_rate[t] = pp[p].tb_rate;
+		pp[p].tc_rate[0] = pp[p].tb_rate * ph-&gt;tc0_pct / 100;
+		for (int q = 0; q &lt; RTE_SCHED_BE_QUEUES_PER_PIPE; q++)
+			pp[p].wrr_weights[q] = ph-&gt;wrr[q];
+	}
+
+	/* --- subport profile: may use the whole port --- */
+	struct rte_sched_subport_profile_params spp = {
+		.tb_rate = PORT_BPS, .tb_size = 1000000, .tc_period = 10 };
+	for (int t = 0; t &lt; NTC; t++)
+		spp.tc_rate[t] = PORT_BPS;
+
+	/* --- port --- */
+	struct rte_sched_port_params port_p = {
+		.name = "ch21_port", .socket = 0, .rate = PORT_BPS,
+		.mtu = 1522, .frame_overhead = RTE_SCHED_FRAME_OVERHEAD_DEFAULT,
+		.n_subports_per_port = 1, .subport_profiles = &amp;spp,
+		.n_subport_profiles = 1, .n_max_subport_profiles = 1,
+		.n_pipes_per_subport = NPIPES,        /* power of 2 */
+	};
+	struct rte_sched_port *port = rte_sched_port_config(&amp;port_p);
+	if (port == NULL)
+		rte_exit(EXIT_FAILURE, "rte_sched_port_config failed\n");
+
+	/* --- subport 0: queue sizes and the pipe profile table --- */
+	struct rte_sched_subport_params sp = {
+		.n_pipes_per_subport_enabled = NPIPES,
+		.pipe_profiles = pp, .n_pipe_profiles = 2, .n_max_pipe_profiles = 2,
+		.cman_params = NULL,                   /* tail drop only */
+	};
+	for (int t = 0; t &lt; NTC; t++)
+		sp.qsize[t] = 64;                      /* packets, power of 2 */
+	if (rte_sched_subport_config(port, 0, &amp;sp, 0) != 0)
+		rte_exit(EXIT_FAILURE, "rte_sched_subport_config failed\n");
+
+	/* --- pipes: pipe 0 gets profile 0, the others profile 1 --- */
+	for (int p = 0; p &lt; NPIPES; p++)
+		if (rte_sched_pipe_config(port, 0, p, p == 0 ? 0 : 1) != 0)
+			rte_exit(EXIT_FAILURE, "rte_sched_pipe_config failed\n");
+	return port;</code></pre>
+</div>
+
+    <h3 id="sched-datapath">The data path: write, enqueue, dequeue</h3>
+    <p>The scheduler does not parse packets. Your classifier decides the path and stores it in the mbuf with <code>rte_sched_port_pkt_write(port, m, subport, pipe, tc, queue, color)</code> (it lands in <code>m-&gt;hash.sched</code>). Then:</p>
+    <ul>
+      <li><code>rte_sched_port_enqueue(port, pkts, n)</code> puts each packet in its queue. If the queue is full, or RED/PIE says drop, the packet is <strong>freed for you</strong> and simply not counted in the return value.</li>
+      <li><code>rte_sched_port_dequeue(port, pkts, n)</code> returns up to <em>n</em> packets in the order the hierarchy allows: a pipe is eligible only with credits at the subport, subport-TC, pipe and pipe-TC levels; inside a pipe the highest-priority non-empty TC goes first; TC12 picks among its 4 queues by WRR.</li>
+    </ul>
+    <p>Internally, dequeue walks a bitmap of active queues and uses 8 <span class="key-term">grinders</span> (<code>RTE_SCHED_PORT_N_GRINDERS</code> in <code>rte_sched.c</code>): small state machines that each work on one pipe and issue prefetches for the next pipe's data while they serve the current one, so that cache misses overlap (<code>qos_framework.rst</code>, "Prefetch State Machine").</p>
+
+    <div class="callout warning"><div class="callout-title">The scheduler's clock is the bytes you dequeue</div>
+      <p><code>rte_sched</code> has no idea how fast your NIC really drains. Its notion of time, <code>port-&gt;time</code>, advances with every byte it hands out, and <code>rte_sched_port_time_resync()</code> only pulls it <em>forward</em> to wall-clock time. If you call <code>rte_sched_port_dequeue()</code> in a tight loop and throw the packets at a software port that never pushes back, the scheduler believes the link is infinitely fast: the <em>ratios</em> between pipes are respected, the absolute rates are not. A real application dequeues only as many packets as the TX ring can take; <code>sched_mini.c</code> emulates a 1 MB/s link with a byte budget.</p>
+    </div>
+
+    <div class="code-block">
+  <div class="code-head"><span class="file">code/sched_mini.c</span><span class="lang">C</span></div>
+<pre data-lines data-start="123" data-hl="9,12,18,26"><code class="language-c">	while (rte_get_tsc_cycles() &lt; end) {
+		/* classify + enqueue a burst; full queues tail-drop (and free) */
+		if (rte_pktmbuf_alloc_bulk(mp, in, 32) == 0) {
+			for (int i = 0; i &lt; 32; i++, seq++) {
+				rte_pktmbuf_append(in[i], PKT);
+				uint32_t pipe = seq % NPIPES;
+				uint32_t tc = (seq / NPIPES) % 2 ? 0 : BE;
+				uint32_t q = tc == BE ? (seq / 8) % 4 : 0;
+				rte_sched_port_pkt_write(port, in[i], 0, pipe, tc, q,
+							 RTE_COLOR_GREEN);
+			}
+			rte_sched_port_enqueue(port, in, 32);
+		}
+
+		int want = 32;
+		if (ph-&gt;pace) {
+			uint64_t now = rte_get_tsc_cycles();
+			link += (now - last) * bytes_per_cycle;
+			last = now;
+			if (link &gt; 3 * (PKT + RTE_SCHED_FRAME_OVERHEAD_DEFAULT))
+				link = 3 * (PKT + RTE_SCHED_FRAME_OVERHEAD_DEFAULT);
+			if (link &lt; PKT + RTE_SCHED_FRAME_OVERHEAD_DEFAULT)
+				continue;                       /* link busy */
+			want = 1;
+		}
+		int n = rte_sched_port_dequeue(port, out, want);
+		for (int i = 0; i &lt; n; i++) {
+			uint32_t s, p, tc, q;
+			rte_sched_port_pkt_read_tree_path(port, out[i], &amp;s, &amp;p, &amp;tc, &amp;q);
+			bytes[p] += out[i]-&gt;pkt_len;
+			tcb[tc] += out[i]-&gt;pkt_len;
+			if (tc == BE &amp;&amp; p == 1)
+				beq[q] += out[i]-&gt;pkt_len;
+			if (ph-&gt;pace)
+				link -= out[i]-&gt;pkt_len + RTE_SCHED_FRAME_OVERHEAD_DEFAULT;
+			rte_pktmbuf_free(out[i]);</code></pre>
+</div>
+
+    <div class="terminal" data-copy>
+  <div class="term-bar"><span class="title">code/expected_output.txt</span></div>
+<pre>=== 3. sched_mini: rte_sched port/subport/pipe/TC/queue ===
+
+<span class="prompt">$ </span><span class="cmd">./sched_mini -l 0 --no-pci --no-huge -m 256 --file-prefix=ch21-sched</span>
+hierarchy: port 1000000 B/s, 1 subport, 4 pipes, 13 TCs, 16 queues/pipe, qsize 64
+
+--- A: no pacing (dequeue as fast as the CPU can) ---
+  pipe 0 (limit 100 kB/s): 249440984 B/s
+  pipe 1 (limit 400 kB/s): 748127953 B/s
+  pipe 2 (limit 400 kB/s): 748101953 B/s
+  pipe 3 (limit 400 kB/s): 748731953 B/s
+<span class="hl">  port total: 2494402843 B/s (port rate 1000000 B/s; payload only, the scheduler</span>
+              also counts 24 B framing overhead per packet)
+  by class:   TC0 1668344895 B/s   TC12(BE) 826057948 B/s
+  pipe 1 BE queues (WRR 1:1:1:1): 63487000 63488000 63488000 63489000 bytes
+  subport stats: TC0 enq 1668407 drop 308297 | BE enq 827068 drop 1149636
+  queue pipe1/TC0: enq 494176 dropped 0, length now 0
+
+--- B: paced at 1 MB/s, TC0 may use 100% of the pipe ---
+<span class="hl">  pipe 0 (limit 100 kB/s):    99000 B/s</span>
+  pipe 1 (limit 400 kB/s):   293000 B/s
+  pipe 2 (limit 400 kB/s):   292000 B/s
+  pipe 3 (limit 400 kB/s):   292000 B/s
+<span class="hl">  port total: 976000 B/s (port rate 1000000 B/s; payload only, the scheduler</span>
+              also counts 24 B framing overhead per packet)
+<span class="hl">  by class:   TC0 874000 B/s   TC12(BE) 102000 B/s</span>
+  pipe 1 BE queues (WRR 1:1:1:1): 2000 3000 3000 3000 bytes
+  subport stats: TC0 enq 1130 drop 21898694 | BE enq 1126 drop 21898698
+  queue pipe1/TC0: enq 346 dropped 5474610, length now 64
+
+--- C: paced, TC0 capped at 25% of the pipe, BE WRR 1:2:4:8 ---
+  pipe 0 (limit 100 kB/s):    72000 B/s
+  pipe 1 (limit 400 kB/s):   313000 B/s
+  pipe 2 (limit 400 kB/s):   311000 B/s
+  pipe 3 (limit 400 kB/s):   264000 B/s
+<span class="hl">  port total: 959999 B/s (port rate 1000000 B/s; payload only, the scheduler</span>
+              also counts 24 B framing overhead per packet)
+  by class:   TC0 218000 B/s   TC12(BE) 741999 B/s
+<span class="hl">  pipe 1 BE queues (WRR 1:2:4:8): 16000 32000 64000 127000 bytes</span>
+  subport stats: TC0 enq 474 drop 20838438 | BE enq 1766 drop 20837146
+  queue pipe1/TC0: enq 138 dropped 5209590, length now 64</pre>
+</div>
+    <p class="output-caption"><strong>A</strong>: without pacing a "1 MB/s" port sends 2.5 GB/s; only the proportions survive (pipe 0 gets a third of what pipes 1-3 get). <strong>B</strong>: with the link emulated, the port total is 976 kB/s of payload, which is exactly 1 MB/s once the 24 bytes of framing overhead per 1000-byte packet are added. Pipe 0 is held at its 100 kB/s limit; pipes 1-3 ask for 1.2 MB/s together and share what is left (about 293 kB/s each). Strict priority gives TC0 874 kB/s and best effort only the crumbs. <strong>C</strong>: with TC0 capped at 25% of each pipe's rate, best effort gets most of the port, and inside pipe 1 the four BE queues receive 16, 32, 64 and 127 kB: the 1:2:4:8 WRR weights, exactly. Pipe 0 ends below its limit (72 kB/s): its best-effort share is held down by the subport's best-effort oversubscription control (enabled by default, <code>rte_sched_subport_tc_ov_config()</code>), which limits TC12 of every pipe while the subport is congested.</p>
+
+    <div class="widget" id="w-sched">
+      <div class="widget-head"><span class="widget-title">Scheduler hierarchy: strict priority, WRR and credits</span><span class="badge">interactive</span></div>
+      <div class="widget-body">
+        <svg viewBox="0 0 640 330" role="img" aria-label="Four pipes with TC0 and four best-effort queues, credit bars, and a port that dequeues one packet per slot"></svg>
+      </div>
+      <div class="ctl-grid">
+        <label>TC0 cap <input type="range" id="sc-tc0" min="10" max="100" step="5" value="100"><output id="sc-tc0-o"></output></label>
+        <label>BE WRR <select id="sc-wrr"><option value="1,1,1,1">1:1:1:1</option><option value="1,2,4,8" selected>1:2:4:8</option><option value="8,4,2,1">8:4:2:1</option></select></label>
+        <label>pipe 0 rate <select id="sc-p0"><option value="100" selected>100 kB/s</option><option value="400">400 kB/s</option><option value="800">800 kB/s</option></select></label>
+        <label>TC0 load <select id="sc-load"><option value="full" selected>always backlogged</option><option value="light">light (20 kB/s per pipe)</option></select></label>
+      </div>
+      <div class="stat-row" id="sc-stats"></div>
+      <p class="w-note">A simplified model of <code>rte_sched</code>: port 1 MB/s (1000-byte packets, time 20 times slower), pipe buckets 3000 B, TC0 credits refilled every 40 ms, best effort split by WRR, pipes visited round robin like grinders. Bars show queue fill (8 packets max), the thin bar under each pipe its token bucket. Compare the long-run rates with phases B and C above.</p>
+      <div class="controls"></div>
+    </div>
+
+    <h3 id="qos-sched-sample">The prebuilt sample: dpdk-qos_sched</h3>
+    <p><code>examples/qos_sched</code> is a full HQoS pipeline: an RX lcore classifies and writes the tree path, a worker lcore runs enqueue and dequeue, and a TX lcore (or the worker) transmits. The hierarchy comes from a config file parsed with <code>rte_cfgfile</code> (ch11); <code>profile.cfg</code> defines 1 subport with 4096 pipes of 305175 B/s. Its default pool of 2M mbufs does not fit in <code>-m 256</code>, hence <code>--msz 16384</code>:</p>
+    <div class="terminal" data-copy>
+  <div class="term-bar"><span class="title">code/expected_output.txt</span></div>
+<pre>=== 6c. prebuilt dpdk-qos_sched on two net_null ports (profile.cfg, 4096 pipes) ===
+<span class="prompt">$ </span><span class="cmd">$E/dpdk-qos_sched -l 1-3 --no-pci --no-huge -m 256 --file-prefix=ch21-qs \</span>
+    --vdev=net_null0 --vdev=net_null1 -- --pfc "0,1,2,3" --cfg profile.cfg --msz 16384
+[exit status 124 (124 = stopped by timeout)]
+<span class="dim">APP: Initializing port 0... done: Link up at 10 Gbps FDX Fixed None</span>
+<span class="dim">APP: Initializing port 1... done: Link up at 10 Gbps FDX Fixed None</span>
+<span class="dim">APP: time stamp clock running at 2700000000 Hz</span>
+<span class="dim">APP: Ring sizes: NIC RX = 1024, Mempool = 16384 SW queue = 8192,NIC TX = 1024</span>
+<span class="dim">APP: Burst sizes: RX read = 64, RX write = 64,</span>
+             Worker read/QoS enqueue = 64,
+             QoS dequeue = 63, Worker write = 64
+<span class="dim">APP: NIC thresholds RX (p = 8, h = 8, w = 4),TX (p = 36, h = 0, w = 0)</span>
+<span class="dim">APP: entering main loop on lcore 2</span>
+<span class="dim">APP: flow0 lcoreid2 reading port0</span>
+<span class="dim">APP: entering main loop on lcore 3</span>
+<span class="dim">APP: flow 0 lcoreid 3 sched+write port 1</span>
+
+RX port 0: rx: 25049280 err: 0 no_mbuf: 0
+TX port 1: tx: 3588 err: 0
+-------+------------+------------+
+       |  received  |   dropped  |
+-------+------------+------------+
+  RX   |   25050688 |          0 |
+QOS+TX |   25050048 |   25046396 |   pps: 3652 
+-------+------------+------------+
+
+RX port 0: rx: 25219008 err: 0 no_mbuf: 0
+<span class="hl">TX port 1: tx: 3450 err: 0</span>
+-------+------------+------------+
+       |  received  |   dropped  |
+-------+------------+------------+
+  RX   |   25218176 |          0 |
+<span class="hl">QOS+TX |   25218112 |   25214662 |   pps: 3450 </span>
+-------+------------+------------+
+--- default mempool size instead of --msz 16384:
+<span class="err">EAL: Error - exiting with code: 1</span>
+<span class="err">Cannot init mbuf pool for socket 0</span></pre>
+</div>
+    <p class="output-caption"><code>net_null</code> delivers 25 million packets per second, and the scheduler sends 3450 of them. Why so few? The sample's classifier reads the subport and pipe from VLAN tags and the TC from the destination IP. <code>net_null</code> packets are all zeros, so every packet maps to subport 0, pipe 0, TC0. One pipe shaped to 305175 B/s, with 64-byte packets plus 24 bytes of framing overhead, is 305175 / 88 = 3468 packets per second. The other 4095 pipes are idle. A scheduler is only as good as its classification.</p>
+
+    <!-- ============================================================ -->
+    <h2 id="aqm"><span class="sec-num">6</span>Dropping early: RED, WRED and PIE</h2>
+    <p>A queue that only drops when it is full (<span class="key-term">tail drop</span>) has two problems: it stays full, so every packet waits the maximum time, and when it overflows it drops packets of many TCP flows at once, so they all back off together and the link goes idle (global synchronisation). <span class="key-term">RED</span> (Random Early Detection, Floyd and Jacobson 1993) drops a few packets at random <em>before</em> the queue is full, with a probability that grows with the average queue length:</p>
+    <ul>
+      <li>avg &lt; min_th: never drop.</li>
+      <li>min_th &le; avg &lt; max_th: drop with probability p<sub>b</sub> = maxp &middot; (avg &minus; min_th) / (max_th &minus; min_th).</li>
+      <li>avg &ge; max_th: always drop.</li>
+    </ul>
+    <p>The <em>average</em> is an exponentially weighted moving average (EWMA), <code>avg = (1 &minus; wq) &middot; avg + wq &middot; q</code>, with wq = 2<sup>&minus;wq_log2</sup>. A small wq makes RED ignore short bursts and react to sustained congestion. <code>rte_red</code> does this in fixed point: <code>avg</code> is stored shifted left by <code>10 + wq_log2</code> bits, the EWMA is one shift and one add, and the random test uses <code>rte_rand()</code>. (In 26.11 the private <code>rte_fast_rand()</code> was removed; seed with <code>rte_srand()</code> if you want reproducible drops.)</p>
+    <p><span class="key-term">WRED</span> (weighted RED) is one RED curve per packet colour: red packets start being dropped at a lower threshold than green ones. That is where the meter and the scheduler meet: the colour you pass to <code>rte_sched_port_pkt_write()</code> selects <code>red_params[tc][color]</code>.</p>
+
+    <div class="widget" id="w-red">
+      <div class="widget-head"><span class="widget-title">RED curve and the EWMA behind it</span><span class="badge">interactive</span></div>
+      <div class="widget-body">
+        <svg viewBox="0 0 640 420" role="img" aria-label="Top: drop probability versus average queue length. Bottom: a bursty queue and its EWMA average over time"></svg>
+      </div>
+      <div class="ctl-grid">
+        <label>min_th <input type="range" id="rd-min" min="0" max="120" step="4" value="32"><output id="rd-min-o"></output></label>
+        <label>max_th <input type="range" id="rd-max" min="8" max="160" step="4" value="128"><output id="rd-max-o"></output></label>
+        <label>maxp = 1 / <input type="range" id="rd-maxp" min="1" max="50" step="1" value="10"><output id="rd-maxp-o"></output></label>
+        <label>wq_log2 <input type="range" id="rd-wq" min="1" max="12" step="1" value="9"><output id="rd-wq-o"></output></label>
+      </div>
+      <div class="stat-row" id="rd-stats"></div>
+      <p class="w-note">Orange dots: drop rates measured by <code>red_curve.c</code> (part [1]); they appear only for the settings it used (32 / 128 / 1/10). The lower plot replays part [2]'s queue (100, then 10, then 100 packets) through the EWMA of <code>rte_red_enqueue()</code> (here in floating point); the dots are the averages <code>red_curve</code> measured for wq_log2 9 and 2. Drag wq_log2 and watch how fast the average follows.</p>
+    </div>
+
+    <div class="code-block">
+  <div class="code-head"><span class="file">code/red_curve.c</span><span class="lang">C</span></div>
+<pre data-lines data-start="43" data-hl="2,13,18"><code class="language-c">	struct rte_red_config cfg;
+	int ret = rte_red_config_init(&amp;cfg, WQ_LOG2, MIN_TH, MAX_TH, MAXP_INV);
+	if (ret != 0)
+		rte_exit(EXIT_FAILURE, "rte_red_config_init: %d\n", ret);
+
+	printf("[1] RED wq_log2=%d min_th=%d max_th=%d maxp=1/%d: drop probability\n",
+	       WQ_LOG2, MIN_TH, MAX_TH, MAXP_INV);
+	printf("  queue  avg seen   theory   measured  (prob. drops ret=2, forced ret=1)\n");
+	for (unsigned int q = 0; q &lt;= 160; q += 8) {
+		struct rte_red red;
+		uint64_t drops = 0, p2 = 0, p1 = 0;
+		const unsigned int N = 200000;
+		rte_red_rt_data_init(&amp;red);
+		/* warm-up: let the EWMA converge to q (time ~ 10 / wq packets) */
+		for (int i = 0; i &lt; 20 &lt;&lt; WQ_LOG2; i++)
+			rte_red_enqueue(&amp;cfg, &amp;red, q, 0);
+		for (unsigned int i = 0; i &lt; N; i++) {
+			int r = rte_red_enqueue(&amp;cfg, &amp;red, q, 0);
+			drops += r != 0;
+			p2 += r == 2;
+			p1 += r == 1;</code></pre>
+</div>
+
+    <div class="terminal" data-copy>
+  <div class="term-bar"><span class="title">code/expected_output.txt</span></div>
+<pre>=== 4. red_curve: RED drop curve, EWMA, PIE ===
+
+<span class="prompt">$ </span><span class="cmd">./red_curve -l 0 --no-pci --no-huge -m 64 --file-prefix=ch21-red</span>
+[1] RED wq_log2=9 min_th=32 max_th=128 maxp=1/10: drop probability
+  queue  avg seen   theory   measured  (prob. drops ret=2, forced ret=1)
+      0     0.00   0.0000    0.0000   (     0,      0)
+      8     8.00   0.0000    0.0000   (     0,      0)
+     16    16.00   0.0000    0.0000   (     0,      0)
+     24    24.00   0.0000    0.0000   (     0,      0)
+     32    32.00   0.0000    0.0000   (     0,      0)
+     40    40.00   0.0083    0.0084   (  1672,      0)
+     48    48.00   0.0167    0.0165   (  3291,      0)
+     56    56.00   0.0250    0.0250   (  5006,      0)
+<span class="hl">     64    64.00   0.0333    0.0326   (  6525,      0)</span>
+     72    72.00   0.0417    0.0407   (  8134,      0)
+     80    80.00   0.0500    0.0489   (  9785,      0)
+     88    88.00   0.0583    0.0560   ( 11199,      0)
+     96    96.00   0.0667    0.0643   ( 12866,      0)
+    104   104.00   0.0750    0.0723   ( 14453,      0)
+    112   112.00   0.0833    0.0800   ( 16003,      0)
+    120   120.00   0.0917    0.0878   ( 17568,      0)
+<span class="hl">    128   128.00   1.0000    1.0000   (     0, 200000)</span>
+    136   136.00   1.0000    1.0000   (     0, 200000)
+    144   144.00   1.0000    1.0000   (     0, 200000)
+    152   152.00   1.0000    1.0000   (     0, 200000)
+    160   160.00   1.0000    1.0000   (     0, 200000)
+
+[2] EWMA: the queue jumps to 100 packets for 300 arrivals, then to 10
+  arrival  queue  avg(wq_log2=9)  avg(wq_log2=2)
+      10    100           1.9           94.4
+      50    100           9.3          100.0
+     100    100          17.8          100.0
+     150    100          25.4          100.0
+     200    100          32.4          100.0
+     250    100          38.7          100.0
+<span class="hl">     300    100          44.4          100.0</span>
+<span class="hl">     350     10          41.2           10.0</span>
+     400     10          38.3           10.0
+     450     10          35.6           10.0
+     500     10          33.2           10.0
+     550     10          31.1           10.0
+     600     10          29.1           10.0
+     650     10          27.3           10.0
+     700     10          25.7           10.0
+     750     10          24.3           10.0
+     800     10          22.9           10.0
+     850     10          21.7           10.0
+<span class="hl">     900     10          20.6           10.0</span>
+     950    100          28.0          100.0
+    1000    100          34.7          100.0
+    1050    100          40.8          100.0
+    1100    100          46.3          100.0
+    1150    100          51.3          100.0
+    1200    100          55.9          100.0</pre>
+</div>
+    <p class="output-caption">The measured curve follows the textbook line, slightly below it at the top end: <code>rte_red</code> spreads drops evenly with a packet counter (the drop probability grows with the packets since the last drop), which is Floyd's refinement. <code>rte_red_enqueue()</code> returns 0 (enqueue), 2 (random early drop) or 1 (forced drop above max_th). In part [2] the slow filter (wq_log2 = 9) takes about 300 arrivals to reach 44 and has not settled after 600 more; the fast filter (wq_log2 = 2) follows the queue almost immediately, which defeats the point of averaging.</p>
+
+    <h3 id="pie">PIE: controlling delay instead of length</h3>
+    <p><span class="key-term">PIE</span> (Proportional Integral controller Enhanced, RFC 8033) measures how long packets wait instead of how many are queued, because the same queue length means very different delays on a 1 Gbit/s and a 100 Gbit/s link. Every <code>dp_update_interval</code> it estimates the current queue delay from the departure rate and adjusts the drop probability: up when the delay is above <code>qdelay_ref</code> and growing, down when it falls. A burst allowance (<code>max_burst</code>) lets short bursts through untouched. In <code>rte_sched</code> you choose it per subport with <code>cman_mode = RTE_SCHED_CMAN_PIE</code> and <code>pie_params[tc]</code>; standalone, the API is <code>rte_pie_config_init()</code>, <code>rte_pie_enqueue()</code> and <code>rte_pie_dequeue()</code>.</p>
+    <p>Part [3] of <code>red_curve.c</code> simulates a queue that receives 1.5 MB/s and drains 1 MB/s, with the values from <code>profile_pie.cfg</code> (target 15 ms):</p>
+    <div class="terminal" data-copy>
+  <div class="term-bar"><span class="title">code/expected_output.txt</span></div>
+<pre>[3] PIE: qdelay_ref 15 ms, update 15 ms, max_burst 150 ms, tailq_th 1000;
+    arrivals 1.5 MB/s, service 1 MB/s (1000-byte packets), 3 s
+  t(ms)  queue  real delay(ms)  PIE delay est.(ms)  drop_prob  drops in last 250 ms
+    250    127           127.0               0.122     0.9992  0 (tail 0)
+<span class="hl">    500    229           229.0               0.230     0.9939  23 (tail 0)</span>
+    750    354           354.0               0.366     0.9899  0 (tail 0)
+   1000    479           479.0               0.493     0.9871  0 (tail 0)
+   1250    604           604.0               0.620     0.9852  0 (tail 0)
+   1500    729           729.0               0.748     0.9837  0 (tail 0)
+   1750    854           854.0               0.883     0.9827  0 (tail 0)
+   2000    979           979.0               1.010     0.9819  0 (tail 0)
+<span class="hl">   2250   1000          1000.0               1.036     0.9814  104 (tail 104)</span>
+   2500   1000          1000.0               1.036     0.9810  125 (tail 125)
+   2750   1000          1000.0               1.036     0.9807  125 (tail 125)
+   3000   1000          1000.0               1.036     0.9805  125 (tail 125)</pre>
+</div>
+    <p class="output-caption">This is not what PIE should do. The real delay grows to a full second, PIE drops 23 packets around t = 500 ms, and after that only the tail drops. Reading <code>lib/sched/rte_pie.h</code> explains it, and is a good habit: the delay estimate is <code>pie-&gt;qlen * (avg_dq_time &gt;&gt; 14)</code>, a queue length in <em>packets</em> times a time per <em>byte</em>, so it is about 1000 times too small for 1000-byte packets (column 4); <code>current_qdelay - qdelay_ref</code> is computed in unsigned 64-bit arithmetic, so a delay below the target wraps to a huge positive number and pins <code>drop_prob</code> near 1; and the burst-allowance counter also wraps, so the only window where it reaches 0 (and drops can happen) is the one at 150 ms after activation (10 updates of 15 ms). We measured this on 26.11 with synthetic time; check your release before relying on <code>rte_pie</code>, and prefer RED/WRED, which behaved exactly as designed above.</p>
+
+    <!-- ============================================================ -->
+    <h2 id="hw-qos"><span class="sec-num">7</span>Software or hardware?</h2>
+    <p>Everything so far ran on an lcore. A meter costs about 15 cycles per packet, cheap enough. A hierarchical scheduler is more expensive: the DPDK guide quotes a dedicated core for one 10 GbE port of HQoS, and the scheduler sits on the transmit side of a pipeline, so it adds a ring hop and latency. Many NICs implement both in hardware, and DPDK exposes them through two ethdev APIs that mirror the software ones:</p>
+
+    <figure class="diagram">
+      <div class="scroll-x">
+      <svg viewBox="0 0 760 250" role="img" aria-labelledby="f-swhw-t">
+        <title id="f-swhw-t">Software QoS on lcores with lib/meter and lib/sched, versus hardware QoS configured through rte_mtr, rte_flow METER actions and rte_tm</title>
+        <text class="svg-label bold" x="20" y="24">Software (this chapter so far)</text>
+        <rect class="svg-box c1" x="20" y="36" width="340" height="120"/>
+        <text class="svg-label small muted" x="30" y="54">lcores</text>
+        <rect class="svg-box c3" x="40" y="66" width="130" height="36"/>
+        <text class="svg-label center small" x="105" y="88">lib/meter + policy</text>
+        <rect class="svg-box c5" x="200" y="66" width="140" height="36"/>
+        <text class="svg-label center small" x="270" y="88">lib/sched (+RED/PIE)</text>
+        <path class="svg-arrow" d="M170,84 L196,84"/>
+        <text class="svg-label small" x="40" y="126">+ any algorithm, any field, any NIC</text>
+        <text class="svg-label small" x="40" y="144">&minus; CPU cycles, a ring hop, latency</text>
+        <rect class="svg-box c4" x="20" y="180" width="340" height="44"/>
+        <text class="svg-label center small" x="190" y="206">NIC: plain RX/TX queues</text>
+        <path class="svg-arrow c4" d="M105,180 L105,104"/>
+        <path class="svg-arrow c4" d="M270,104 L270,178"/>
+
+        <text class="svg-label bold" x="400" y="24">Hardware (rte_mtr, rte_tm)</text>
+        <rect class="svg-box c1" x="400" y="36" width="340" height="70"/>
+        <text class="svg-label small muted" x="410" y="54">control path only</text>
+        <text class="svg-label small" x="410" y="74">rte_mtr_meter_profile_add / policy_add / create</text>
+        <text class="svg-label small" x="410" y="92">rte_flow ... actions METER  |  rte_tm_node_add / commit</text>
+        <rect class="svg-box c4" x="400" y="130" width="340" height="94"/>
+        <text class="svg-label small muted" x="410" y="148">NIC</text>
+        <rect class="svg-box c3" x="420" y="158" width="130" height="36"/>
+        <text class="svg-label center small" x="485" y="180">meters + policies</text>
+        <rect class="svg-box c5" x="580" y="158" width="140" height="36"/>
+        <text class="svg-label center small" x="650" y="180">TM tree, shapers</text>
+        <text class="svg-label small" x="420" y="214">+ zero cycles per packet  &minus; fixed features, per NIC</text>
+        <path class="svg-arrow c1 dashed" d="M570,106 L570,128"/>
+      </svg>
+      </div>
+      <figcaption><span class="fig-num"></span>Same concepts, two places to run them. In hardware the CPU only configures; packets are metered and scheduled by the NIC.</figcaption>
+    </figure>
+
+    <h3 id="rte-mtr">rte_mtr: meters and policies in the NIC</h3>
+    <p>The <code>rte_mtr</code> API (<code>lib/ethdev/rte_mtr.h</code>, guide <code>traffic_metering_and_policing.rst</code>) has three objects:</p>
+    <ul>
+      <li>a <strong>meter profile</strong>: <code>struct rte_mtr_meter_profile</code> with <code>alg</code> = <code>RTE_MTR_SRTCM_RFC2697</code>, <code>RTE_MTR_TRTCM_RFC2698</code> or <code>RTE_MTR_TRTCM_RFC4115</code> and the same rates and sizes as lib/meter (plus <code>packet_mode</code> to count packets instead of bytes), added with <code>rte_mtr_meter_profile_add()</code>;</li>
+      <li>a <strong>meter policy</strong>: one list of rte_flow actions per colour (<code>struct rte_mtr_meter_policy_params { const struct rte_flow_action *actions[RTE_COLORS]; }</code>), so "yellow: set DSCP, green: queue 3, red: drop" is expressed with the ch20 action vocabulary, added with <code>rte_mtr_meter_policy_add()</code>;</li>
+      <li>a <strong>meter object</strong> (MTR), <code>rte_mtr_create(port, mtr_id, &amp;params, shared, &amp;error)</code>, which joins a profile and a policy. Traffic reaches it through an rte_flow rule with <code>RTE_FLOW_ACTION_TYPE_METER</code> (by MTR id) or, with the template API, <code>RTE_FLOW_ACTION_TYPE_METER_MARK</code>. Later rules can match the result with <code>RTE_FLOW_ITEM_TYPE_METER_COLOR</code>.</li>
+    </ul>
+
+    <h3 id="rte-tm">rte_tm: a scheduling tree in the NIC</h3>
+    <p><code>rte_tm</code> (<code>lib/ethdev/rte_tm.h</code>, guide <code>traffic_management.rst</code>) is more general than <code>rte_sched</code>: you build any tree the NIC supports, node by node. Leaf nodes are the TX queues (node ids 0 .. nb_txq-1); every other node has an id you choose. Each node has a parent, a <em>priority</em> (strict priority among siblings, 0 is highest) and a <em>weight</em> (WFQ among siblings of equal priority), an optional private <strong>shaper</strong> (a profile of two token buckets, committed and peak, made with <code>rte_tm_shaper_profile_add()</code>), optional shared shapers, and on leaves a WRED profile. Nothing takes effect until <code>rte_tm_hierarchy_commit()</code>, which the driver may reject as a whole.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x">
+      <svg viewBox="0 0 760 270" role="img" aria-labelledby="f-tm-t">
+        <title id="f-tm-t">An rte_tm hierarchy: root node for the port with a shaper, subport and pipe nodes with priorities and weights, traffic-class nodes and leaf nodes that are the TX queues</title>
+        <rect class="svg-box c4" x="300" y="10" width="160" height="40"/>
+        <text class="svg-label center bold" x="380" y="27">root 1000000</text>
+        <text class="svg-label center small" x="380" y="43">parent NULL, shaper 10G</text>
+        <rect class="svg-box c1" x="140" y="80" width="160" height="40"/>
+        <text class="svg-label center bold" x="220" y="97">node 900 "subport"</text>
+        <text class="svg-label center small" x="220" y="113">prio 0, weight 1, shaper 1G</text>
+        <rect class="svg-box c1 ghost" x="460" y="80" width="160" height="40"/>
+        <text class="svg-label center" x="540" y="104">node 901 ...</text>
+        <path class="svg-line" d="M380,50 L220,80 M380,50 L540,80"/>
+        <rect class="svg-box c5" x="40" y="150" width="150" height="40"/>
+        <text class="svg-label center bold" x="115" y="167">node 800 "pipe"</text>
+        <text class="svg-label center small" x="115" y="183">prio 0, weight 3</text>
+        <rect class="svg-box c5" x="250" y="150" width="150" height="40"/>
+        <text class="svg-label center bold" x="325" y="167">node 801 "pipe"</text>
+        <text class="svg-label center small" x="325" y="183">prio 0, weight 1</text>
+        <path class="svg-line" d="M220,120 L115,150 M220,120 L325,150"/>
+        <text class="svg-label small muted" x="410" y="168">equal priority: WFQ by weight (3:1)</text>
+        <rect class="svg-box c3" x="20" y="220" width="70" height="36"/>
+        <text class="svg-label center small" x="55" y="236">leaf 0</text><text class="svg-label center small" x="55" y="250">txq 0, prio 0</text>
+        <rect class="svg-box c3" x="110" y="220" width="70" height="36"/>
+        <text class="svg-label center small" x="145" y="236">leaf 1</text><text class="svg-label center small" x="145" y="250">txq 1, prio 1</text>
+        <rect class="svg-box c3" x="290" y="220" width="70" height="36"/>
+        <text class="svg-label center small" x="325" y="236">leaf 2</text><text class="svg-label center small" x="325" y="250">txq 2</text>
+        <path class="svg-line" d="M115,190 L55,220 M115,190 L145,220 M325,190 L325,220"/>
+        <text class="svg-label small muted" x="410" y="230">different priority: strict priority</text>
+        <text class="svg-label small muted" x="410" y="246">leaves = TX queues (ids 0..nb_txq-1)</text>
+      </svg>
+      </div>
+      <figcaption><span class="fig-num"></span>A hardware hierarchy built with <code>rte_tm_node_add(port, node_id, parent_id, priority, weight, level_id, &amp;params, &amp;error)</code>. The same port/subport/pipe/TC shape as <code>rte_sched</code> is possible, but the levels, priorities and limits are whatever <code>rte_tm_capabilities_get()</code> and <code>rte_tm_level_capabilities_get()</code> report for that NIC.</figcaption>
+    </figure>
+
+    <h3 id="qos-caps">Asking a port, and falling back</h3>
+    <p>Portable code asks first. <code>qos_caps.c</code> walks every port, queries both APIs and tries the first object of each, printing the return value and the <code>rte_mtr_error</code>/<code>rte_tm_error</code> details:</p>
+    <div class="code-block">
+  <div class="code-head"><span class="file">code/qos_caps.c</span><span class="lang">C</span></div>
+<pre data-lines data-start="60" data-hl="4,35,60"><code class="language-c">	struct rte_mtr_capabilities mcap;
+	memset(&amp;mcap, 0, sizeof(mcap));
+	memset(&amp;merr, 0, sizeof(merr));
+	ret = rte_mtr_capabilities_get(port, &amp;mcap, &amp;merr);
+	show("rte_mtr_capabilities_get", ret, merr.type, merr.message);
+	mtr_ret = ret;
+	hw_mtr = ret == 0 &amp;&amp; mcap.n_max &gt; 0;
+	if (ret == 0)
+		printf("    meters: n_max=%u srtcm=%d trtcm=%d\n", mcap.n_max,
+		       mcap.meter_srtcm_rfc2697_n_max &gt; 0, mcap.meter_trtcm_rfc2698_n_max &gt; 0);
+
+	/* the same profile we used in software: srTCM, CIR 1 MB/s */
+	struct rte_mtr_meter_profile prof = {
+		.alg = RTE_MTR_SRTCM_RFC2697,
+		.srtcm_rfc2697 = { .cir = 1000000, .cbs = 15000, .ebs = 30000 },
+		.packet_mode = 0,          /* rates in bytes/s, not packets/s */
+	};
+	memset(&amp;merr, 0, sizeof(merr));
+	ret = rte_mtr_meter_profile_add(port, 1, &amp;prof, &amp;merr);
+	show("rte_mtr_meter_profile_add(id 1)", ret, merr.type, merr.message);
+
+	struct rte_mtr_params mp;
+	memset(&amp;mp, 0, sizeof(mp));
+	mp.meter_profile_id = 1;
+	mp.meter_policy_id = 1;    /* would come from rte_mtr_meter_policy_add() */
+	mp.meter_enable = 1;
+	memset(&amp;merr, 0, sizeof(merr));
+	ret = rte_mtr_create(port, 7, &amp;mp, 0, &amp;merr);
+	show("rte_mtr_create(mtr 7)", ret, merr.type, merr.message);
+
+	/* ---------------- rte_tm: hierarchical scheduling ---------------- */
+	struct rte_tm_capabilities tcap;
+	memset(&amp;tcap, 0, sizeof(tcap));
+	memset(&amp;terr, 0, sizeof(terr));
+	ret = rte_tm_capabilities_get(port, &amp;tcap, &amp;terr);
+	show("rte_tm_capabilities_get", ret, terr.type, terr.message);
+	tm_ret = ret;
+	hw_tm = ret == 0 &amp;&amp; tcap.n_nodes_max &gt; 0;
+	if (ret == 0)
+		printf("    tm: n_levels_max=%u n_nodes_max=%u\n", tcap.n_levels_max,
+		       tcap.n_nodes_max);
+
+	/* a single-rate shaper: peak bucket 1 MB/s, 10 kB deep; committed
+	 * rate 0 = unused (struct rte_tm_token_bucket {rate, size}) */
+	struct rte_tm_shaper_params sh = {
+		.committed = { .rate = 0, .size = 0 },
+		.peak = { .rate = 1000000, .size = 10000 },
+		.pkt_length_adjust = RTE_TM_ETH_FRAMING_OVERHEAD_FCS,
+	};
+	memset(&amp;terr, 0, sizeof(terr));
+	ret = rte_tm_shaper_profile_add(port, 1, &amp;sh, &amp;terr);
+	show("rte_tm_shaper_profile_add(id 1)", ret, terr.type, terr.message);
+
+	/* the root node of a hierarchy: no parent, shaped by profile 1 */
+	struct rte_tm_node_params np;
+	memset(&amp;np, 0, sizeof(np));
+	np.shaper_profile_id = 1;
+	np.nonleaf.n_sp_priorities = 1;
+	memset(&amp;terr, 0, sizeof(terr));
+	ret = rte_tm_node_add(port, 1000000, RTE_TM_NODE_ID_NULL, 0, 1,
+			      RTE_TM_NODE_LEVEL_ID_ANY, &amp;np, &amp;terr);
+	show("rte_tm_node_add(root 1000000)", ret, terr.type, terr.message);
+
+	memset(&amp;terr, 0, sizeof(terr));
+	ret = rte_tm_hierarchy_commit(port, 1, &amp;terr);
+	show("rte_tm_hierarchy_commit", ret, terr.type, terr.message);</code></pre>
+</div>
+    <div class="terminal" data-copy>
+  <div class="term-bar"><span class="title">code/expected_output.txt</span></div>
+<pre>=== 5. qos_caps: rte_mtr and rte_tm on virtual ports ===
+
+<span class="prompt">$ </span><span class="cmd">./qos_caps -l 0 --no-pci --no-huge -m 128 --file-prefix=ch21-qos --vdev=net_null0 --vdev=net_tap0,iface=ch21tap3</span>
+<span class="hl">pitfall: ENOSYS "Function not implemented" | ENOTSUP "Function not implemented"</span>
+ENOSYS=38 "Function not implemented" | ENOTSUP=95 "Operation not supported"
+
+port 0 (net_null0)
+  rte_mtr_capabilities_get           ret=-38 (ENOSYS) type=1 msg="Function not implemented"
+  rte_mtr_meter_profile_add(id 1)    ret=-38 (ENOSYS) type=1 msg="Function not implemented"
+  rte_mtr_create(mtr 7)              ret=-38 (ENOSYS) type=1 msg="Function not implemented"
+  rte_tm_capabilities_get            ret=-38 (ENOSYS) type=1 msg="Function not implemented"
+  rte_tm_shaper_profile_add(id 1)    ret=-38 (ENOSYS) type=1 msg="Function not implemented"
+  rte_tm_node_add(root 1000000)      ret=-38 (ENOSYS) type=1 msg="Function not implemented"
+  rte_tm_hierarchy_commit            ret=-38 (ENOSYS) type=1 msg="Function not implemented"
+  =&gt; metering: software fallback (lib/meter), driver says: not supported
+  =&gt; scheduling: software fallback (lib/sched), driver says: not supported
+
+port 1 (net_tap0)
+  rte_mtr_capabilities_get           ret=-38 (ENOSYS) type=1 msg="Function not implemented"
+  rte_mtr_meter_profile_add(id 1)    ret=-38 (ENOSYS) type=1 msg="Function not implemented"
+  rte_mtr_create(mtr 7)              ret=-38 (ENOSYS) type=1 msg="Function not implemented"
+  rte_tm_capabilities_get            ret=-38 (ENOSYS) type=1 msg="Function not implemented"
+  rte_tm_shaper_profile_add(id 1)    ret=-38 (ENOSYS) type=1 msg="Function not implemented"
+  rte_tm_node_add(root 1000000)      ret=-38 (ENOSYS) type=1 msg="Function not implemented"
+  rte_tm_hierarchy_commit            ret=-38 (ENOSYS) type=1 msg="Function not implemented"
+  =&gt; metering: software fallback (lib/meter), driver says: not supported
+  =&gt; scheduling: software fallback (lib/sched), driver says: not supported</pre>
+</div>
+    <p class="output-caption">Every call returns <code>-ENOSYS</code> (38) with <code>RTE_MTR_ERROR_TYPE_UNSPECIFIED</code> (1): <code>lib/ethdev/rte_mtr.c</code> and <code>rte_tm.c</code> return it when the driver has no <code>mtr_ops_get</code>/<code>tm_ops_get</code> callback at all. A driver that has the ops but not a particular feature answers <code>-ENOTSUP</code> or <code>-EINVAL</code> instead, so treat ENOSYS and ENOTSUP as "not here, use software". In the 26.11 tree, <code>tm_ops_get</code> is implemented by cnxk, dpaa2, hns3, i40e, iavf, ice, ipn3ke, ixgbe, mvpp2, sxe2 and txgbe, and <code>mtr_ops_get</code> by bnxt, cnxk, mlx5, mvpp2, nfp, ntnic and zxdh; none of the virtual PMDs built here has either. The first line is a pitfall worth remembering: <code>rte_strerror()</code> returns a per-lcore buffer, so two calls in one <code>printf()</code> print the same text twice.</p>
+
+    <div class="callout tip"><div class="callout-title">When to prefer hardware</div>
+      <p>Use the NIC when the features it reports cover your policy and the rates are high (tens of Gbit/s, thousands of meters): you get line-rate QoS for free. Stay in software when you need algorithms or fields the NIC does not offer, the same behaviour on every NIC, exact statistics per flow, or when you meter traffic that never touches a NIC (between pipeline stages, on virtio/vhost ports). A common split: police in hardware with <code>rte_mtr</code> at ingress, and shape in software with <code>rte_sched</code> where the policy is complex.</p>
+    </div>
+
+    <!-- ============================================================ -->
+    <h2 id="band3-review"><span class="sec-num">8</span>Band 3 review (chapters 14 to 21)</h2>
+    <p>Band 3 took you from one forwarding loop to a multi-core packet processor with real lookups and policies. Each piece answers one question about the data path:</p>
+    <div class="table-wrap">
+      <table class="compact review-map">
+        <thead><tr><th>chapter</th><th>the question it answers</th><th>key tools</th></tr></thead>
+        <tbody>
+          <tr><td><a href="../14-concurrency-atomics-rcu/index.html">ch14</a></td><td>How do lcores share data without locks, and when may memory be freed?</td><td>C11 atomics, release/acquire, <code>rte_rcu_qsbr</code>, lcore variables</td></tr>
+          <tr><td><a href="../15-scale-out-rss-pipelines/index.html">ch15</a></td><td>How is work spread over cores, and in what order does it come back?</td><td>multi-queue, RSS/RETA, Toeplitz, pipelines, distributor, reorder</td></tr>
+          <tr><td><a href="../16-multi-process-capture/index.html">ch16</a></td><td>How do other processes look into a running app?</td><td>primary/secondary, IPC, dumpcap, pcapng, proc-info</td></tr>
+          <tr><td><a href="../17-hash-exact-match/index.html">ch17</a></td><td>Where is the state of this exact flow?</td><td><code>rte_hash</code>, EFD, member</td></tr>
+          <tr><td><a href="../18-lpm-fib-acl/index.html">ch18</a></td><td>Where does this destination go, and is this packet allowed?</td><td>LPM, RIB/FIB, ACL, l3fwd</td></tr>
+          <tr><td><a href="../19-offloads-gso-gro-frag/index.html">ch19</a></td><td>What can the NIC compute for me, and how are big packets cut and glued?</td><td>checksum/TSO offloads, timestamps, GSO, GRO, ip_frag</td></tr>
+          <tr><td><a href="../20-rte-flow-steering/index.html">ch20</a></td><td>Can the NIC classify and steer before the CPU sees the packet?</td><td><code>rte_flow</code>, actions, templates, representors</td></tr>
+          <tr><td>ch21</td><td>Who gets how much of the link?</td><td>lib/meter, lib/sched, RED/PIE, <code>rte_mtr</code>, <code>rte_tm</code></td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p>Predict first, then reveal. These questions mix the whole band; each one has a trap that one of the chapters disarmed.</p>
+    <div class="quiz" data-quiz>
+      <div class="quiz-head">Band 3: predict, then reveal</div>
+      <div class="q" data-answer="1" data-explain="ch14: the control plane may free a removed tbl8 group only after every reader has passed a quiescent state; the LPM defer queue (RTE_LPM_QSBR_MODE_DQ) does that for you. The band 3 project churns a /25 2000 times with 8 tbl8 groups and never fails.">
+        <div class="q-text">A data-path lcore does <code>rte_lpm_lookup()</code> while the main lcore deletes a /25 route. What prevents the lookup from reading a tbl8 group that was just freed and reused?</div>
+        <div class="q-opts"><button class="q-opt">Nothing is needed: rte_lpm is lock-free</button><button class="q-opt">RCU: the group is reused only after the reader reports a quiescent state</button><button class="q-opt">A spinlock around every lookup</button></div>
+      </div>
+      <div class="q" data-answer="2" data-explain="ch15: RSS hashes the 5-tuple, so all packets of one flow land on one queue (and core), but one elephant flow cannot be spread. That is the price of keeping order within a flow.">
+        <div class="q-text">With RSS over 4 queues, one single TCP flow carries 90% of the traffic. How many cores share its work?</div>
+        <div class="q-opts"><button class="q-opt">4, RSS spreads packets evenly</button><button class="q-opt">2, because of the RETA</button><button class="q-opt">1: RSS keeps a flow on one queue</button></div>
+      </div>
+      <div class="q" data-answer="0" data-explain="ch17: rte_hash_add_key() returns the slot position, which is stable while the key exists, so a parallel array indexed by it (meters here) needs no pointer in the table. The band 3 project does exactly this.">
+        <div class="q-text">You need one srTCM context per flow. Where is the cheapest place to keep it?</div>
+        <div class="q-opts"><button class="q-opt">In an array indexed by the position rte_hash_add_key() returns</button><button class="q-opt">In the mbuf, so it travels with the packet</button><button class="q-opt">In one global context shared by all flows</button></div>
+      </div>
+      <div class="q" data-answer="1" data-explain="ch18: rte_lpm keys are host byte order, while the packet holds the address in network order; forgetting rte_be_to_cpu_32 sends 10.21.1.5 to the route for 5.1.21.10.">
+        <div class="q-text">Your forwarder sends traffic for 10.21.1.0/24 to the wrong port, although the route is right. The likeliest bug?</div>
+        <div class="q-opts"><button class="q-opt">The LPM needs more tbl8 groups</button><button class="q-opt">The lookup key was passed in network byte order</button><button class="q-opt">ACL rules run after LPM</button></div>
+      </div>
+      <div class="q" data-answer="2" data-explain="ch19 + ch21: when you replay a trace, the right clock for a meter is the capture time. net_pcap supports RTE_ETH_RX_OFFLOAD_TIMESTAMP and fills the Rx timestamp dynfield with the pcap time.">
+        <div class="q-text">A policer replays a one-second pcap and every flow comes out red. What is wrong?</div>
+        <div class="q-opts"><button class="q-opt">The CIR is in bits, not bytes</button><button class="q-opt">The meter needs hugepages</button><button class="q-opt">It meters with rte_rdtsc(), and the pcap is read 100x faster than real time</button></div>
+      </div>
+      <div class="q" data-answer="0" data-explain="ch20 + ch21: rte_flow rules are how traffic reaches a hardware meter (METER action). On ports without mtr ops, rte_mtr_* return -ENOSYS, and rte_flow_create with a METER action fails too: software metering is the fallback.">
+        <div class="q-text">On a <code>net_tap</code> port you want hardware policing of one flow. What happens?</div>
+        <div class="q-opts"><button class="q-opt">rte_mtr_* return -ENOSYS: meter in software instead</button><button class="q-opt">It works, net_tap emulates rte_mtr in the kernel</button><button class="q-opt">The flow rule is accepted and ignored</button></div>
+      </div>
+      <div class="q" data-answer="1" data-explain="ch21: rte_sched's clock advances with the bytes it hands out. Without TX backpressure it believes the link is infinitely fast; only the ratios between pipes are kept (phase A of sched_mini: 2.5 GB/s on a 1 MB/s port).">
+        <div class="q-text">You dequeue from <code>rte_sched</code> in a tight loop into a ring that never fills. The port is configured at 1 MB/s. What rate do you see?</div>
+        <div class="q-opts"><button class="q-opt">1 MB/s, the shaper enforces it</button><button class="q-opt">Far more: absolute rates hold only if dequeue is paced by the real link</button><button class="q-opt">0: dequeue blocks until credits arrive</button></div>
+      </div>
+      <div class="q" data-answer="2" data-explain="ch16: secondary processes and dumpcap attach to the primary's shared memory, which needs hugepages and a matching --file-prefix; a --no-huge primary cannot be attached to.">
+        <div class="q-text">dumpcap cannot attach to your forwarder ("is primary process running?"). The forwarder was started with <code>--no-huge</code>. Why does that matter?</div>
+        <div class="q-opts"><button class="q-opt">dumpcap needs a hardware NIC</button><button class="q-opt">--no-huge disables the telemetry socket</button><button class="q-opt">Secondaries map the primary's hugepage memory; --no-huge memory cannot be shared</button></div>
+      </div>
+      <div class="controls"><button class="btn small quiz-reset" type="button">Reset</button></div>
+    </div>
+
+    <!-- ============================================================ -->
+    <h2 id="band3-project"><span class="sec-num">9</span>Band 3 project: an L3 forwarder with an ACL drop list and per-flow meters</h2>
+    <p>The project puts band 3 into one program, <code>code/band3_project/</code>. The full specification is in its <code>README.md</code>; in short:</p>
+
+    <figure class="diagram">
+      <div class="scroll-x">
+      <svg viewBox="0 0 760 230" role="img" aria-labelledby="f-b3-t">
+        <title id="f-b3-t">Band 3 project pipeline on lcore 1: parse, TTL, ACL, LPM, flow hash and meter, rewrite, TX; main lcore churns a route under RCU</title>
+        <rect class="svg-box c4" x="8" y="70" width="64" height="56"/>
+        <text class="svg-label center small bold" x="40" y="94">pcap0</text><text class="svg-label center small" x="40" y="110">in.pcap</text>
+        <rect class="svg-box c1" x="88" y="70" width="70" height="56"/>
+        <text class="svg-label center small bold" x="123" y="94">parse</text><text class="svg-label center small" x="123" y="110">TTL &gt; 1</text>
+        <rect class="svg-box c3" x="174" y="70" width="80" height="56"/>
+        <text class="svg-label center small bold" x="214" y="94">ACL</text><text class="svg-label center small" x="214" y="110">burst classify</text>
+        <rect class="svg-box c2" x="270" y="70" width="80" height="56"/>
+        <text class="svg-label center small bold" x="310" y="94">LPM</text><text class="svg-label center small" x="310" y="110">3 routes</text>
+        <rect class="svg-box c5" x="366" y="70" width="100" height="56"/>
+        <text class="svg-label center small bold" x="416" y="94">hash + srTCM</text><text class="svg-label center small" x="416" y="110">per 5-tuple</text>
+        <rect class="svg-box c1" x="482" y="70" width="90" height="56"/>
+        <text class="svg-label center small bold" x="527" y="94">rewrite</text><text class="svg-label center small" x="527" y="110">TTL, cksum, MAC</text>
+        <rect class="svg-box c4" x="600" y="40" width="72" height="44"/>
+        <text class="svg-label center small" x="636" y="66">out0.pcap</text>
+        <rect class="svg-box c4" x="600" y="112" width="72" height="44"/>
+        <text class="svg-label center small" x="636" y="138">out1.pcap</text>
+        <path class="svg-arrow" d="M72,98 L84,98"/><path class="svg-arrow" d="M158,98 L170,98"/>
+        <path class="svg-arrow" d="M254,98 L266,98"/><path class="svg-arrow" d="M350,98 L362,98"/>
+        <path class="svg-arrow" d="M466,98 L478,98"/>
+        <path class="svg-arrow c3" d="M572,90 L596,66"/><path class="svg-arrow c3" d="M572,106 L596,130"/>
+        <text class="svg-label small qr" x="96" y="150">not_ipv4, ttl</text>
+        <text class="svg-label small qr" x="196" y="150">acl</text>
+        <text class="svg-label small qr" x="282" y="150">no_route</text>
+        <text class="svg-label small qr" x="380" y="150">meter_red</text>
+        <rect class="svg-box c7 dashed" x="250" y="176" width="300" height="44"/>
+        <text class="svg-label center small" x="400" y="194">main lcore: delete/re-add 10.21.9.0/25 x2000</text>
+        <text class="svg-label center small" x="400" y="210">RCU QSBR defer queue, only 8 tbl8 groups</text>
+        <path class="svg-arrow c7 dashed" d="M310,176 L310,130"/>
+        <text class="svg-label small muted" x="88" y="30">lcore 1: every packet ends in exactly one bucket</text>
+      </svg>
+      </div>
+      <figcaption><span class="fig-num"></span>The band 3 forwarder. Drop counters below the stages; the first stage that rejects a packet wins.</figcaption>
+    </figure>
+
+    <ul>
+      <li><strong>Traffic</strong>: <code>gen_band3.py</code> writes one second of traffic with exact timestamps: 40 normal flows, one flow at 3 MB/s (3x CIR), packets the ACL must drop (source 10.21.66.0/24, UDP port 23, host 10.21.2.99), unroutable packets, TTL 1 packets and ARP frames. It also computes the expected count for every bucket, using its own model of srTCM.</li>
+      <li><strong>Acceptance</strong>: <code>check_band3.py</code> compares the program's <code>RESULT</code> line with the expected counts (exact, except &plusmn;2 for the meter numbers because the model counts in nanoseconds and <code>rte_meter</code> in TSC periods), then reads every packet of both output pcaps: TTL 63, valid checksum, the right next-hop MAC, no packet the ACL should have stopped.</li>
+      <li><strong>Your turn</strong>: write <code>my_l3fwd_qos.c</code> from the README, then <code>make mine &amp;&amp; BIN=./my_l3fwd_qos ./run.sh</code>.</li>
+    </ul>
+
+    <p>The heart of the reference solution is one function per burst. The ACL runs once for the whole burst; LPM, hash and meter run per packet:</p>
+    <div class="code-block">
+  <div class="code-head"><span class="file">code/band3_project/solution/l3fwd_qos.c</span><span class="lang">C</span></div>
+<pre data-lines data-start="235" data-hl="2,17,23"><code class="language-c">	/* stage 2: the ACL drop list, one call for the whole burst */
+	rte_acl_classify(acl, acl_in, acl_res, nok, 1);
+
+	for (uint16_t i = 0; i &lt; nok; i++) {
+		struct rte_mbuf *m = ok[i];
+		struct rte_ether_hdr *eth = rte_pktmbuf_mtod(m, struct rte_ether_hdr *);
+		struct rte_ipv4_hdr *ip = (struct rte_ipv4_hdr *)(eth + 1);
+		uint32_t nh;
+
+		if (acl_res[i] != 0) {
+			ws.b[B_ACL]++;
+			ws.acl_rule[acl_res[i] &amp; 3]++;
+			rte_pktmbuf_free(m);
+			continue;
+		}
+		/* stage 3: longest prefix match (keys in host byte order) */
+		if (rte_lpm_lookup(lpm, rte_be_to_cpu_32(ip-&gt;dst_addr), &amp;nh) != 0) {
+			ws.b[B_NO_ROUTE]++;
+			rte_pktmbuf_free(m);
+			continue;
+		}
+		/* stage 4: per-flow meter + policy (red drop, yellow re-mark) */
+		enum rte_color c = meter_packet(ip, m);
+		if (c == RTE_COLOR_RED) {
+			ws.b[B_METER_RED]++;
+			rte_pktmbuf_free(m);
+			continue;
+		}
+		if (c == RTE_COLOR_YELLOW) {
+			ws.yellow++;
+			ip-&gt;type_of_service = (uint8_t)((DSCP_AF12 &lt;&lt; 2) |
+						       (ip-&gt;type_of_service &amp; 3));
+		}
+		/* stage 5: rewrite and queue for the output port */
+		const struct next_hop *h = &amp;nh_table[nh];
+		ip-&gt;time_to_live--;
+		ip-&gt;hdr_checksum = 0;
+		ip-&gt;hdr_checksum = rte_ipv4_cksum(ip);
+		rte_ether_addr_copy(&amp;h-&gt;mac, &amp;eth-&gt;dst_addr);
+		rte_ether_addr_copy(&amp;port_mac[h-&gt;port], &amp;eth-&gt;src_addr);
+		out[h-&gt;port][nout[h-&gt;port]++] = m;</code></pre>
+</div>
+
+    <div class="terminal" data-copy>
+  <div class="term-bar"><span class="title">code/expected_output.txt</span></div>
+<pre>=== 8. band 3 project: acceptance check and throughput ===
+in.pcap: 4195 packets; over-rate flow model: green 1009 yellow 10 red 1981
+<span class="prompt">$ </span><span class="cmd">./l3fwd_qos -l 0-1 --no-pci --no-huge -m 256 --file-prefix=ch21-b3 --log-level=lib.eal:error \</span>
+    --vdev=net_pcap0,rx_pcap=in.pcap,tx_pcap=out0.pcap --vdev=net_pcap1,rx_pcap=empty.pcap,tx_pcap=out1.pcap
+[exit status 0]
+<span class="hl">route churn: 2000 add+delete of 10.21.9.0/25 with 8 tbl8 groups, failures 0</span>
+flows metered: 41; ACL hits by rule: src 10.21.66/24 60, dport 23 40, host 10.21.2.99 30
+<span class="hl">RESULT rx=4195 not_ipv4=5 ttl=10 acl=130 no_route=50 meter_red=1981 fwd_port0=1369 fwd_port1=650 tx_fail=0 yellow=10</span>
+buckets add up: yes (4195 of 4195)
+--- expected (from gen_band3.py): rx=4195 not_ipv4=5 ttl=10 acl=130 no_route=50 meter_red=1981 yellow=10 fwd_port0=1369 fwd_port1=650
+<span class="ok">  [PASS] count rx                           got 4195, expected 4195</span>
+<span class="ok">  [PASS] count not_ipv4                     got 5, expected 5</span>
+<span class="ok">  [PASS] count ttl                          got 10, expected 10</span>
+<span class="ok">  [PASS] count acl                          got 130, expected 130</span>
+<span class="ok">  [PASS] count no_route                     got 50, expected 50</span>
+<span class="ok">  [PASS] count meter_red (+-2)              got 1981, expected 1981</span>
+<span class="ok">  [PASS] count yellow (+-2)                 got 10, expected 10</span>
+<span class="ok">  [PASS] count fwd_port0 (+-2)              got 1369, expected 1369</span>
+<span class="ok">  [PASS] count fwd_port1                    got 650, expected 650</span>
+<span class="ok">  [PASS] no tx failures                     tx_fail=0</span>
+<span class="ok">  [PASS] every packet in one bucket         sum of buckets vs rx</span>
+<span class="ok">  [PASS] out0.pcap packet count             1369 packets</span>
+<span class="ok">  [PASS] out0: TTL 64 -&gt; 63                 0 wrong</span>
+<span class="ok">  [PASS] out0: IPv4 checksums valid         0 bad</span>
+<span class="ok">  [PASS] out0: next-hop MAC per route       0 wrong</span>
+<span class="ok">  [PASS] out0: no ACL-blocked packet        0 leaked</span>
+<span class="ok">  [PASS] out1.pcap packet count             650 packets</span>
+<span class="ok">  [PASS] out1: TTL 64 -&gt; 63                 0 wrong</span>
+<span class="ok">  [PASS] out1: IPv4 checksums valid         0 bad</span>
+<span class="ok">  [PASS] out1: next-hop MAC per route       0 wrong</span>
+<span class="ok">  [PASS] out1: no ACL-blocked packet        0 leaked</span>
+<span class="ok">BAND 3 PROJECT: PASS</span>
+in.pcap: 4195 packets; over-rate flow model: green 1009 yellow 10 red 1981
+<span class="prompt">$ </span><span class="cmd">./l3fwd_qos -l 0-1 --no-pci --no-huge -m 256 --file-prefix=ch21-b3 --log-level=lib.eal:error --vdev=net_pcap0,rx_pcap=in.pcap,infinite_rx=1 --vdev=net_pcap1,rx_pcap=empty.pcap -- --perf 2   (x5)</span>
+PERF rx=11466464 secs=2.00 rate=5.733 Mpps (fwd 373611, meter_red 10559847, acl 355341)
+PERF rx=10862144 secs=2.00 rate=5.431 Mpps (fwd 371492, meter_red 9985738, acl 336612)
+PERF rx=12482592 secs=2.00 rate=6.241 Mpps (fwd 376424, meter_red 11525923, acl 386832)
+PERF rx=12568992 secs=2.00 rate=6.284 Mpps (fwd 377690, meter_red 11607044, acl 389507)
+PERF rx=12198144 secs=2.00 rate=6.099 Mpps (fwd 376656, meter_red 11254465, acl 378019)
+<span class="hl">median 6.099 Mpps (min 5.431, max 6.284), 5 runs, 1 data-path lcore</span></pre>
+</div>
+    <p class="output-caption">All 21 checks pass, and the meter result matches the model exactly: the 3 MB/s flow gets 1009 green packets (1 s at 1 MB/s plus the 10 kB in CBS), 10 yellow ones (the 10 kB EBS, which never refills under sustained overload, the srTCM lesson of section 3) and 1981 red. The route churn completed 4000 updates with only 8 tbl8 groups, which is possible only because freed groups are recycled after the data-path lcore's quiescent states. In throughput mode (<code>./run.sh perf</code>) the pcap is replayed endlessly and the meters see wall-clock time, so almost everything is red; the number is the cost of the whole pipeline on one lcore of this shared VM (median of 5 runs, min and max), not a NIC benchmark.</p>
+
+    <!-- ============================================================ -->
+    <h2 id="pitfalls">Common pitfalls</h2>
+    <ul>
+      <li><strong>Every flow is red, or every flow is green.</strong> Units. Rates are <em>bytes</em> per second (not bits), bucket sizes bytes, time TSC cycles. A CIR of 100000000 meant as 100 Mbit/s is 800 Mbit/s.</li>
+      <li><strong>Replayed traffic is all red.</strong> The meter used <code>rte_rdtsc()</code> while the pcap was read much faster than it was captured. Use the Rx timestamp (<code>RTE_ETH_RX_OFFLOAD_TIMESTAMP</code>) or a clock you control.</li>
+      <li><strong>Red packets at half the CIR.</strong> CBS smaller than a burst: if a whole Rx burst is metered at one timestamp, CBS must hold the burst (dpdk-qos_meter's 2048-byte CBS holds one large frame).</li>
+      <li><strong>"srTCM gives no yellow".</strong> Correct under sustained overload: E only fills from C's overflow. If you want a rate band between two limits, use trTCM or RFC 4115.</li>
+      <li><strong>Meter time going backwards.</strong> <code>rte_meter_*_config()</code> stamps the context with the current TSC; passing an earlier time makes <code>time - m-&gt;time</code> wrap to a huge number and refills the buckets. Start your synthetic or trace clock at or after the config time.</li>
+      <li><strong>The scheduler ignores the configured port rate.</strong> Dequeue is not paced by the real TX capacity (section 5).</li>
+      <li><strong>"Lost" packets after <code>rte_sched_port_enqueue()</code>.</strong> They were dropped and freed by the scheduler (full queue or RED); the return value counts only the enqueued ones. Do not free them again; read <code>rte_sched_queue_read_stats()</code>.</li>
+      <li><strong>All traffic in one pipe.</strong> The classifier wrote the same path for every packet (dpdk-qos_sched on net_null: 3450 pps). Check your <code>rte_sched_port_pkt_write()</code> arguments.</li>
+      <li><strong><code>rte_red_config_init()</code> returns -2 or -3.</strong> <code>max_th</code> above <code>RTE_RED_MAX_TH_MAX</code> (1023), or <code>min_th &gt;= max_th</code>. Negative codes -1 to -7 each name one bad parameter (<code>lib/sched/rte_red.c</code>).</li>
+      <li><strong>Treating only ENOTSUP as "unsupported".</strong> Ports without mtr/tm ops return <code>-ENOSYS</code>. Test for both.</li>
+      <li><strong>Two <code>rte_strerror()</code> calls in one printf.</strong> Same per-lcore buffer, same text printed twice.</li>
+      <li><strong>26.11 API changes</strong> met in this chapter: <code>rte_fast_rand()</code> is gone (RED uses <code>rte_rand()</code>); <code>rte_eth_dev_get_name_by_port()</code> now takes a buffer size.</li>
+    </ul>
+
+    <!-- ============================================================ -->
+    <h2 id="check">Check your understanding</h2>
+    <div class="quiz" data-quiz>
+      <div class="quiz-head">Five questions</div>
+      <div class="q" data-answer="1" data-explain="Bucket starts at CBS = 10000 bytes; at 1500 bytes per packet and nothing earned in between, 6 packets (9000 B) fit, the 7th finds 1000 B.">
+        <div class="q-text">A token bucket with CBS 10000 bytes is full. Seven 1500-byte packets arrive at the same instant. How many conform?</div>
+        <div class="q-opts"><button class="q-opt">7</button><button class="q-opt">6</button><button class="q-opt">0, the rate is exceeded</button></div>
+      </div>
+      <div class="q" data-answer="2" data-explain="In RFC 2698 a packet above the P bucket is red; between C and P it is yellow. At 3x CIR with PIR = 1.5x CIR the stream is held to PIR: 1/3 green, 1/6 yellow, 1/2 red (meter_demo part [3]).">
+        <div class="q-text">trTCM with CIR 1 MB/s and PIR 1.5 MB/s, offered 3 MB/s. Roughly what share is red?</div>
+        <div class="q-opts"><button class="q-opt">0%</button><button class="q-opt">17%</button><button class="q-opt">50%</button></div>
+      </div>
+      <div class="q" data-answer="0" data-explain="The profile is read-only and shared; the run-time context holds bucket levels and the last update time, so each flow needs its own.">
+        <div class="q-text">What must you allocate once per metered flow?</div>
+        <div class="q-opts"><button class="q-opt">A run-time context (struct rte_meter_srtcm)</button><button class="q-opt">A profile (struct rte_meter_srtcm_profile)</button><button class="q-opt">Both</button></div>
+      </div>
+      <div class="q" data-answer="1" data-explain="TC0..TC11 are strict priority with one queue each; only TC12 (best effort) has 4 queues served by WRR.">
+        <div class="q-text">In an <code>rte_sched</code> pipe, where does weighted round robin apply?</div>
+        <div class="q-opts"><button class="q-opt">Between the 13 traffic classes</button><button class="q-opt">Between the 4 queues of the best-effort class</button><button class="q-opt">Between pipes of a subport</button></div>
+      </div>
+      <div class="q" data-answer="2" data-explain="Below min_th RED never drops; between thresholds the probability rises linearly to maxp; at or above max_th every packet is dropped.">
+        <div class="q-text">RED with min_th 32, max_th 128, maxp 1/10. The average queue is 80. What is the (textbook) drop probability?</div>
+        <div class="q-opts"><button class="q-opt">0</button><button class="q-opt">0.5</button><button class="q-opt">0.05</button></div>
+      </div>
+      <div class="controls"><button class="btn small quiz-reset" type="button">Reset</button></div>
+    </div>
+
+    <!-- ============================================================ -->
+    <h2 id="exercises">Exercises</h2>
+    <div class="exercise">
+      <div class="box-title">Exercise 1 <span class="tag easy">easy</span> Colour-aware policer</div>
+      <p>Make <code>policer.c</code> colour-aware: map the incoming DSCP (AF11 green, AF12 yellow, AF13 red) to an input colour and use <code>rte_meter_trtcm_color_aware_check()</code>. Predict, before running, what happens to flow B (1 MB/s, every 4th packet pre-marked AF12) and flow C (every 4th packet AF13).</p>
+      <details><summary>Hint</summary><p>The DSCP is the top 6 bits of <code>type_of_service</code>. A colour-aware meter never returns a colour better than the input, and a yellow input packet still consumes tokens from the P bucket only.</p></details>
+      <details><summary>Solution</summary><p><code>code/solutions/policer_aware.c</code> (it compiles <code>policer.c</code> with <code>COLOR_AWARE=1</code>). Its output is in section 7 of <code>expected_output.txt</code>: flow B now has 250 yellow packets (its pre-marked ones, which stay yellow although the flow is within CIR) and flow C has 500 red packets dropped, so only 1500 of its 2000 packets pass.</p></details>
+    </div>
+    <div class="exercise">
+      <div class="box-title">Exercise 2 <span class="tag medium">medium</span> Pipe 0 at double rate</div>
+      <p>Give pipe 0 of <code>sched_mini.c</code> twice the rate of the other pipes (800 kB/s against 400 kB/s) and check what it gets in phases B and C. Is a pipe rate a weight?</p>
+      <details><summary>Hint</summary><p>Only the pipe profile changes. Then compare the four pipes when the port (1 MB/s) is the bottleneck.</p></details>
+      <details><summary>Solution</summary><p><code>code/solutions/sched_pipe0x2.c</code> (it builds <code>sched_mini.c</code> with <code>-DPIPE0_X2</code>). All four pipes get about 244 kB/s: the pipes together ask for 2 MB/s on a 1 MB/s port, no pipe reaches its own limit, and the grinders serve eligible pipes in turn. A pipe rate is a <em>cap</em>, not a share. To give pipe 0 a larger share of a congested port you need the subport level (put it in its own subport) or a lower cap for the others.</p></details>
+    </div>
+    <div class="exercise">
+      <div class="box-title">Exercise 3 <span class="tag medium">medium</span> WRED per colour</div>
+      <p>Measure three RED curves with different thresholds per colour (green 48, yellow 40, red 32, all with max_th 64, maxp 1/10, wq_log2 9: the values of <code>examples/qos_sched/profile_red.cfg</code>) and plot them.</p>
+      <details><summary>Solution</summary><p><code>code/solutions/wred_colors.c</code>; output in section 7 of <code>expected_output.txt</code>. At a queue of 48, red packets are dropped at 4.9%, yellow at 3.3% and green not at all.</p></details>
+    </div>
+    <div class="exercise">
+      <div class="box-title">Exercise 4 <span class="tag stretch">stretch</span> Why pace the dequeue?</div>
+      <p>Explain, with phase A of <code>sched_mini</code> as evidence, why <code>rte_sched_port_dequeue()</code> must be paced by the real TX capacity, what goes wrong if it is not, and how a real application paces it (hint: what does <code>rte_eth_tx_burst()</code> return when the TX ring is full, and what should happen to the packets it did not take?). Then change <code>sched_mini.c</code> so the emulated link has a 32-packet TX ring and observe how the rates change.</p>
+    </div>
+
+    <!-- ============================================================ -->
+    <section class="summary-box">
+      <div class="box-title">Summary</div>
+      <ul>
+        <li>A token bucket (rate, burst size) is the building block of every meter and shaper; checking it needs only the elapsed time since the last packet.</li>
+        <li><code>lib/meter</code> offers srTCM, trTCM and RFC 4115: shared read-only profiles, one small run-time context per flow, rates in bytes/s, time in TSC cycles, ~15 cycles per check here. srTCM's yellow means "burst", the two-rate meters' yellow means "rate band".</li>
+        <li>A policer is a meter plus a table: pass, re-mark (DSCP), drop. Feed it the right clock: trace time for traces, and a CBS that fits your bursts.</li>
+        <li><code>rte_sched</code> is a five-level HQoS: port, subport, pipe, 13 TCs (12 strict priority + best effort with 4 WRR queues), queues; shaped by credits at subport and pipe level. Its clock is the bytes you dequeue, so pace dequeue by the real link.</li>
+        <li>RED/WRED drop early with a probability that rises with the EWMA queue length; per-colour curves tie meters to schedulers. Measure, as <code>red_curve.c</code> did, before trusting an AQM implementation.</li>
+        <li><code>rte_mtr</code> and <code>rte_tm</code> move the same ideas into the NIC; on ports without support they return <code>-ENOSYS</code> (or <code>-ENOTSUP</code>), and portable code falls back to software.</li>
+      </ul>
+    </section>
+
+    <section class="references">
+      <h2 id="references">References</h2>
+      <ol>
+        <li>Programmer's Guide, Quality of Service (QoS) Framework <span class="src-path">doc/guides/prog_guide/ethdev/qos_framework.rst</span></li>
+        <li>Traffic Metering and Policing API <span class="src-path">doc/guides/prog_guide/ethdev/traffic_metering_and_policing.rst</span></li>
+        <li>Traffic Management API <span class="src-path">doc/guides/prog_guide/ethdev/traffic_management.rst</span></li>
+        <li>QoS Metering and QoS Scheduler sample guides <span class="src-path">doc/guides/sample_app_ug/qos_metering.rst</span> <span class="src-path">doc/guides/sample_app_ug/qos_scheduler.rst</span></li>
+        <li><span class="src-path">lib/meter/rte_meter.h</span> (profiles, contexts, inline checks)</li>
+        <li><span class="src-path">lib/sched/rte_sched.h</span>, <span class="src-path">lib/sched/rte_sched.c</span> (grinders, <code>rte_sched_port_time_resync</code>, WRR cost)</li>
+        <li><span class="src-path">lib/sched/rte_red.h</span>, <span class="src-path">lib/sched/rte_red.c</span>, <span class="src-path">lib/sched/rte_pie.h</span>, <span class="src-path">lib/sched/rte_pie.c</span></li>
+        <li><span class="src-path">lib/ethdev/rte_mtr.h</span>, <span class="src-path">lib/ethdev/rte_mtr.c</span>, <span class="src-path">lib/ethdev/rte_tm.h</span>, <span class="src-path">lib/ethdev/rte_tm.c</span> (the ENOSYS path)</li>
+        <li><span class="src-path">examples/qos_meter/</span> (main.c, main.h, rte_policer.c) and <span class="src-path">examples/qos_sched/</span> (profile*.cfg, app_thread.c)</li>
+        <li><span class="src-path">drivers/net/pcap/pcap_ethdev.c</span> (Rx timestamps from the pcap header)</li>
+        <li>Release notes, sched: <code>rte_fast_rand()</code> removed <span class="src-path">doc/guides/rel_notes/release_26_11.rst</span></li>
+        <li>RFC 2697 (srTCM), RFC 2698 (trTCM), RFC 4115 (differentiated-service two-rate three-colour marker), RFC 2597 (AF PHB), RFC 8033 (PIE); S. Floyd and V. Jacobson, Random Early Detection Gateways for Congestion Avoidance, 1993.</li>
+      </ol>
+    </section>
+
+    <nav class="chapter-nav" aria-label="Chapter navigation">
+      <a class="prev" href="../20-rte-flow-steering/index.html"><span class="dir">&larr; Previous</span><span class="ttl">20 &middot; rte_flow: Classifying and Steering Traffic in Hardware</span></a>
+      <a class="index" href="../../index.html">Course index</a>
+      <a class="next" href="../22-performance-engineering/index.html"><span class="dir">Next &rarr;</span><span class="ttl">22 &middot; Performance Engineering</span></a>
+    </nav>
+  </main>
+</div>
+<footer class="site-footer">DPDK from Zero to Expert: Building Fast Packet Processing in User Space &middot; DPDK 26.11</footer>
+
+<script src="../../assets/course.js"></script>
+<script src="ch21.js"></script>
+</body>
+</html>

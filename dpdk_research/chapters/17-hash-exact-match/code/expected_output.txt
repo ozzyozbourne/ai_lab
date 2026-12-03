@@ -1,0 +1,148 @@
+=== 1. hash_fill: load factor and lookup cost ===
+$ ./hash_fill -l 0 --no-pci --no-huge -m 256 --file-prefix=ch17-fill
+TSC: 2700000000 Hz, key_len 16 bytes, bulk burst 64
+
+== A. load factor at the first failed insert ==
+  crc          entries=1048576  first failure after  1027289 keys -> load  98.0%  (-ENOSPC, 307 cycles/add)
+  rte_hash_count() = 1027289
+
+== B. lookup cost, crc table (1027289 keys, 5 runs each) ==
+    single      110.9 cycles/key   (min 107.7, max 115.7)
+    with_hash    88.6 cycles/key   (min 87.6, max 90.7)
+    bulk(64)     47.3 cycles/key   (min 45.3, max 52.6)
+    bulk_data    44.5 cycles/key   (min 44.2, max 45.0)
+    miss         59.5 cycles/key   (min 59.2, max 60.2)
+  jhash        entries=1048576  first failure after  1028347 keys -> load  98.1%  (-ENOSPC, 244 cycles/add)
+
+== B. lookup cost, jhash table (1028347 keys) ==
+    single      144.5 cycles/key   (min 138.3, max 148.2)
+    with_hash    88.9 cycles/key   (min 85.2, max 89.3)
+    bulk(64)     53.9 cycles/key   (min 52.8, max 55.1)
+    bulk_data    49.4 cycles/key   (min 49.1, max 50.3)
+    miss         74.6 cycles/key   (min 74.4, max 78.0)
+
+== A (cont.) extendable buckets and a non power-of-two size ==
+  crc+ext      entries=1048576  first failure after  1048576 keys -> load 100.0%  (-ENOSPC, 326 cycles/add)
+
+== B. lookup cost, crc+ext table (1048576 keys) ==
+    single      105.4 cycles/key   (min 102.0, max 110.8)
+    with_hash    86.2 cycles/key   (min 84.3, max 88.0)
+    bulk(64)     51.6 cycles/key   (min 47.7, max 53.0)
+    bulk_data    46.5 cycles/key   (min 46.2, max 46.7)
+    miss         62.8 cycles/key   (min 62.6, max 63.1)
+  crc 1000000  entries=1000000  first failure after  1000000 keys -> load 100.0%  (-ENOSPC, 210 cycles/add)
+
+=== 2. flow_table: per-flow counters from a pcap ===
+wrote flows.pcap: 3000 packets, 64 flows
+$ ./flow_table -l 0 --no-pci --no-huge -m 128 --file-prefix=ch17-flow --vdev=net_pcap0,rx_pcap=flows.pcap,tx_pcap=/dev/null
+packets 3000, not IPv4 TCP/UDP 30, bulk lookups 94, add calls 92
+flows in table: rte_hash_count() = 64
+
+top 10 flows (of 64)                       pos   packets     bytes
+  TCP 10.17.0.1:1024 -> 10.17.1.1:443           2      604    217348
+  UDP 10.17.0.2:1025 -> 10.17.1.8:53            3      308    113890
+  UDP 10.17.0.3:1026 -> 10.17.1.15:53           5      223     81962
+  TCP 10.17.0.4:1027 -> 10.17.1.22:443         19      156     59568
+  UDP 10.17.0.5:1028 -> 10.17.1.29:53          17      128     48702
+  UDP 10.17.0.6:1029 -> 10.17.1.36:53           7      116     47120
+  TCP 10.17.0.7:1030 -> 10.17.1.43:443          0       98     39528
+  UDP 10.17.0.9:1032 -> 10.17.1.57:53          23       74     27838
+  UDP 10.17.0.8:1031 -> 10.17.1.50:53          10       72     30346
+  TCP 10.17.0.10:1033 -> 10.17.1.64:443        26       66     22466
+
+=== 3. hash_rcu: lock-free table, 1 writer + 2 readers, RCU vs unsafe ===
+$ ./hash_rcu -l 0-2 --no-pci --no-huge -m 128 --file-prefix=ch17-rcu
+mode: RCU (rte_hash_rcu_qsbr_add, defer queue)
+writer: 2137890 adds, 2135027 updates, 2137708 deletes, 0 -ENOSPC, 694 keys left
+reader lcore 1: 7008128 lookups, 4665187 hits, 0 saw freed/reused data
+reader lcore 2: 7156352 lookups, 4764184 hits, 0 saw freed/reused data
+RCU: free_key_data_func ran 4272735 times (final drain freed 57, 0 still pending)
+result: 0 errors
+
+$ ./hash_rcu -l 0-2 --no-pci --no-huge -m 128 --file-prefix=ch17-rcu -- unsafe
+mode: UNSAFE (free immediately, no RCU)
+writer: 3005401 adds, 3006987 updates, 3005233 deletes, 0 -ENOSPC, 680 keys left
+reader lcore 1: 6408384 lookups, 4269518 hits, 4909 saw freed/reused data
+reader lcore 2: 6518304 lookups, 4342472 hits, 5062 saw freed/reused data
+result: USE-AFTER-FREE DETECTED
+
+=== 4. efd_member: memory and false positives for 100k flows ===
+$ ./efd_member -l 0 --no-pci --no-huge -m 256 --file-prefix=ch17-efd --log-level=lib.efd:debug --log-level=lib.member:debug
+100000 flows, 16-byte keys, values 0..3
+
+  structure    memory      per key   keys?    wrong(known)  false pos  notes
+  rte_hash          5.68 MiB    59.6 B/key  yes           0        0.000%   exact: misses say -ENOENT
+  fbk 4/bkt         2.00 MiB    21.0 B/key  yes        1775        0.002%   4-byte key; 1774 adds failed (bucket full), load 0.37
+  fbk 16/bkt        2.00 MiB    21.0 B/key  yes           9        0.002%   4-byte key; 8 adds failed (bucket full), load 0.38
+EFD: Allocated EFD table management structure on socket 0
+EFD: Creating an EFD table with 128 chunks, which potentially supports 229376 entries
+EFD: Allocated EFD online table of size 270592 bytes (0.26 MB) on socket 0
+EFD: Allocated EFD offline table of size 1409536 bytes  (1.34 MB) on socket 0
+  EFD (all)         7.10 MiB    74.5 B/key  offline       0      100.000%   unknown keys -> 0:48206 1:20777 2:20431 3:10586 other:0
+MEMBER: rte_member_create_ht(): Hash table based filter created, the table has 131072 entries, 8192 buckets
+MEMBER: rte_member_create(): Creating a setsummary table with mode 0
+  member HT         0.50 MiB     5.2 B/key  sigs         12        0.034%   16-bit signatures, 16/bucket
+MEMBER: rte_member_create_vbf(): vector bloom filter created, each bloom filter expects 25000 keys, needs 262144 bits, 3 hashes, with false positive rate set as 0.02600, The new calculated vBF false positive rate is 0.06021
+MEMBER: rte_member_create(): Creating a setsummary table with mode 1
+  vBF fp=0.1        0.13 MiB     1.3 B/key  no         2295        5.843%   262144 bits x 4 sets, 3 hashes
+MEMBER: rte_member_create_vbf(): vector bloom filter created, each bloom filter expects 25000 keys, needs 524288 bits, 3 hashes, with false positive rate set as 0.00251, The new calculated vBF false positive rate is 0.00944
+MEMBER: rte_member_create(): Creating a setsummary table with mode 1
+  vBF fp=0.01       0.25 MiB     2.6 B/key  no          355        0.935%   524288 bits x 4 sets, 3 hashes
+MEMBER: rte_member_create_vbf(): vector bloom filter created, each bloom filter expects 25000 keys, needs 524288 bits, 6 hashes, with false positive rate set as 0.00025, The new calculated vBF false positive rate is 0.00095
+MEMBER: rte_member_create(): Creating a setsummary table with mode 1
+  vBF fp=0.001      0.25 MiB     2.6 B/key  no           36        0.089%   524288 bits x 4 sets, 6 hashes
+
+wrong(known): inserted keys that came back with a wrong or no answer.
+false pos: never-inserted keys that came back as present (EFD always answers).
+
+=== 5. zero_key: the all-zero key with a zero CRC seed (26.11 pitfall) ===
+$ ./zero_key -l 0 --no-pci --no-huge -m 64 --file-prefix=ch17-zero
+seed0: hash_func_init_val=0x00000000  hash(key 0)=0x00000000  signature=0x0000
+  after add(other), add(0), del(other):   count=1
+  add_key_data(0, 0x222) returned 0:        count=2 <-- key 0 is now stored twice
+    iterate: key 0  position 2  data 0x222
+    iterate: key 0  position 1  data 0x111
+
+seed_nz: hash_func_init_val=0x9e3779b9  hash(key 0)=0x888097dd  signature=0x8880
+  after add(other), add(0), del(other):   count=1
+  add_key_data(0, 0x222) returned 0:        count=1 (correct)
+    iterate: key 0  position 1  data 0x222
+
+=== 6. solution, exercise 1: flow_aging ===
+$ ./flow_aging -l 0 --no-pci --no-huge -m 128 --file-prefix=ch17-age --vdev=net_pcap0,rx_pcap=flows.pcap,tx_pcap=/dev/null
+burst  16: aged out 1 flow(s), 56 left
+burst  32: aged out 6 flow(s), 58 left
+burst  40: aged out 9 flow(s), 53 left
+burst  48: aged out 4 flow(s), 56 left
+packets 3000, not IPv4 TCP/UDP 30, bulk lookups 94, add calls 129
+aged out 35 flows in total; still active: rte_hash_count() = 62
+
+top 10 active flows (of 62)                pos   packets     bytes
+  TCP 10.17.0.1:1024 -> 10.17.1.1:443           2      604    217348
+  UDP 10.17.0.2:1025 -> 10.17.1.8:53            3      308    113890
+  UDP 10.17.0.3:1026 -> 10.17.1.15:53           5      223     81962
+  TCP 10.17.0.4:1027 -> 10.17.1.22:443         19      156     59568
+  UDP 10.17.0.5:1028 -> 10.17.1.29:53          17      128     48702
+  UDP 10.17.0.6:1029 -> 10.17.1.36:53           7      116     47120
+  TCP 10.17.0.7:1030 -> 10.17.1.43:443          0       98     39528
+  UDP 10.17.0.9:1032 -> 10.17.1.57:53          23       74     27838
+  UDP 10.17.0.8:1031 -> 10.17.1.50:53          10       72     30346
+  TCP 10.17.0.10:1033 -> 10.17.1.64:443        26       66     22466
+
+=== 7. solution, exercise 2: cuckoo_xray (displacement chains, primary/secondary) ===
+$ ./cuckoo_xray -l 0 --no-pci --no-huge -m 128 --file-prefix=ch17-xray
+== forced displacement chains (1024 entries = 128 buckets of 8) ==
+  1 full bucket(s) in the chain (8 keys): insert X ok, 1 entry moved, X in bucket 5 (its primary)
+  2 full bucket(s) in the chain (16 keys): insert X ok, 2 entries moved, X in bucket 5 (its primary)
+  3 full bucket(s) in the chain (24 keys): insert X ok, 3 entries moved, X in bucket 5 (its primary)
+  4 full bucket(s) in the chain (32 keys): insert X ok, 3 entries moved, X in bucket 9 (its secondary)
+  5 full bucket(s) in the chain (40 keys): insert X -> -ENOSPC, table is only 3.9% full
+
+== where do entries live as the table fills? ==
+  % used   in primary   in secondary   (65536 entries, random keys)
+   25.0     100.0%          0.0%
+   50.0      99.2%          0.8%
+   75.0      94.2%          5.8%
+   90.0      87.1%         12.9%
+   95.0      83.1%         16.9%
+   98.6      78.7%         21.3%

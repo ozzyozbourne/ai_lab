@@ -1,0 +1,2384 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>23 Inside a Poll Mode Driver | DPDK from Zero to Expert</title>
+<meta name="description" content="Descriptor rings, doorbell ordering with rte_io_wmb, vector Rx paths, eth_dev_ops and PMD anatomy, buses and VFIO, NIC qualification and the physical-port knobs, and a runnable vdev PMD (net_toy) written from scratch.">
+<link rel="stylesheet" href="../../assets/course.css">
+<style>
+  /* ---- chapter 23 specific ---- */
+  .ctl-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); gap: .35rem 1rem; padding: .55rem .9rem; font-size: .86rem; border-top: 1px solid var(--border); }
+  .ctl-grid label { display: flex; align-items: center; gap: .45rem; color: var(--text-muted); }
+  .ctl-grid input[type=range] { flex: 1; min-width: 5rem; }
+  .ctl-grid output { font-family: var(--font-mono); font-size: .8rem; min-width: 3.2rem; text-align: right; color: var(--text); }
+  .ctl-grid select { font: inherit; padding: .1rem .3rem; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); }
+  .w-note { font-size: .84rem; color: var(--text-muted); padding: .3rem .9rem .6rem; margin: 0; }
+  .slot-avail { fill: var(--c2-soft); stroke: var(--c2); }
+  .slot-done  { fill: var(--c3); stroke: var(--c3); }
+  .slot-held  { fill: var(--c7-soft); stroke: var(--c7); stroke-dasharray: 3 2; }
+  .slot-gap   { fill: var(--surface); stroke: var(--border-strong); }
+  .slot-full  { fill: var(--c5-soft); stroke: var(--c5); }
+  .slot-txdone { fill: var(--c2-soft); stroke: var(--c2); }
+  .slot-free  { fill: var(--surface-2); stroke: var(--border-strong); }
+  .slot-flash { stroke: var(--accent); stroke-width: 3; }
+  .ptr-nic { fill: var(--c4); } .ptr-sw { fill: var(--c1); } .ptr-tail { fill: var(--c5); }
+  .txt-nic { fill: var(--c4); font-weight: 700; } .txt-sw { fill: var(--c1); font-weight: 700; } .txt-tail { fill: var(--c5); font-weight: 700; }
+  .rsmark { fill: var(--c4); font-weight: 700; font-size: 10px; font-family: var(--font-mono); }
+  .legend-row { display: flex; flex-wrap: wrap; gap: .4rem 1rem; padding: .35rem .9rem; font-size: .8rem; color: var(--text-muted); }
+  .legend-row .sw { display: inline-block; width: .9rem; height: .9rem; border-radius: 3px; vertical-align: -2px; margin-right: .3rem; border: 1.5px solid; }
+  .sw.avail { background: var(--c2-soft); border-color: var(--c2); }
+  .sw.done { background: var(--c3); border-color: var(--c3); }
+  .sw.held { background: var(--c7-soft); border-color: var(--c7); border-style: dashed; }
+  .sw.gap { background: var(--surface); border-color: var(--border-strong); }
+  .sw.full { background: var(--c5-soft); border-color: var(--c5); }
+  .sw.free { background: var(--surface-2); border-color: var(--border-strong); }
+  .order-list { list-style: none; margin: 0; padding: 0; display: grid; gap: .35rem; }
+  .order-list li { display: flex; align-items: center; gap: .5rem; padding: .35rem .55rem; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); font-family: var(--font-mono); font-size: .82rem; }
+  .order-list li.locked { border-color: var(--c5); }
+  .order-list li.vis { background: var(--c2-soft); border-color: var(--c2); }
+  .order-list li .n { color: var(--text-faint); min-width: 1.3rem; }
+  .order-list li .grow { flex: 1; }
+  .order-list button { padding: .05rem .4rem; font-size: .75rem; }
+  .db-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); gap: .8rem; padding: .7rem .9rem; }
+  @media (max-width: 640px) { .db-grid { grid-template-columns: 1fr; } }
+  .db-verdict { font-weight: 700; padding: .4rem .6rem; border-radius: var(--radius-sm); margin: .2rem 0 0; }
+  .db-verdict.ok { background: var(--tip-bg); color: var(--tip); }
+  .db-verdict.bad { background: var(--pitfall-bg); color: var(--pitfall); }
+  .db-predict { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; padding: .4rem 0; }
+  .chips { display: flex; flex-wrap: wrap; gap: .3rem; padding: .5rem .9rem; }
+  .chip { display: inline-block; padding: .1rem .5rem; border-radius: 999px; font-family: var(--font-mono); font-size: .78rem; border: 1px solid var(--border); background: var(--surface); color: var(--text); cursor: pointer; }
+  .chip.built { border-color: var(--c2); background: var(--c2-soft); }
+  .chip.on { outline: 2px solid var(--accent); }
+  .feat-box { display: grid; grid-template-columns: repeat(auto-fit, minmax(12.5rem, 1fr)); gap: .15rem .8rem; padding: .55rem .9rem; font-size: .83rem; max-height: 17rem; overflow: auto; border-top: 1px solid var(--border); }
+  .feat-box label { display: flex; gap: .35rem; align-items: baseline; color: var(--text); }
+  .feat-box .cnt { color: var(--text-faint); font-family: var(--font-mono); font-size: .72rem; }
+  .pmd-detail { padding: .4rem .9rem .7rem; font-size: .83rem; color: var(--text-muted); border-top: 1px dashed var(--border); }
+  .ops-grid { display: grid; grid-template-columns: minmax(0, 15rem) minmax(0, 1fr); gap: .8rem; padding: .7rem .9rem; }
+  @media (max-width: 640px) { .ops-grid { grid-template-columns: 1fr; } }
+  .api-list { display: flex; flex-direction: column; gap: .25rem; }
+  .api-list button { text-align: left; font-family: var(--font-mono); font-size: .78rem; padding: .25rem .5rem; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); cursor: pointer; overflow-wrap: anywhere; }
+  .api-list button.on { border-color: var(--accent); background: var(--accent-soft); }
+  .ops-path { display: flex; flex-direction: column; gap: .35rem; font-size: .85rem; }
+  .ops-step { border-left: 3px solid var(--border-strong); padding: .3rem .6rem; background: var(--surface-2); border-radius: 0 var(--radius-sm) var(--radius-sm) 0; }
+  .ops-step.api { border-color: var(--c1); } .ops-step.chk { border-color: var(--c7); } .ops-step.op { border-color: var(--c5); } .ops-step.res { border-color: var(--c2); }
+  .ops-step b { font-family: var(--font-mono); font-size: .8rem; }
+  .impl-tbl td, .impl-tbl th { text-align: center; }
+  .impl-tbl td:first-child, .impl-tbl th:first-child { text-align: left; }
+  .yes { color: var(--tip); font-weight: 700; } .no { color: var(--text-faint); }
+  .path-tbl tr.chosen td { background: var(--accent-soft); font-weight: 700; }
+  .path-tbl td.why { font-size: .78rem; color: var(--text-muted); text-align: left; }
+  .toggles { display: grid; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); gap: .3rem .9rem; padding: .55rem .9rem; font-size: .84rem; border-bottom: 1px solid var(--border); }
+  .toggles label { display: flex; gap: .4rem; align-items: center; color: var(--text); }
+  .toggles select { font: inherit; padding: .05rem .3rem; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); }
+  .burst-out { font-family: var(--font-mono); font-size: .9rem; padding: .5rem .9rem; }
+  .lane { stroke-width: 1.5; }
+  code.k { white-space: nowrap; }
+</style>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <button class="btn small toc-toggle" type="button" aria-label="Table of contents">&#9776;</button>
+  <a class="brand" href="../../index.html"><span>DPDK</span> Zero to Expert</a>
+  <span class="crumb">Chapter 23 &middot; Inside a Poll Mode Driver</span>
+  <button class="btn small theme-toggle" type="button">Theme</button>
+  <div class="progress-bar"></div>
+</header>
+
+<div class="page">
+  <nav class="sidebar" data-auto-toc aria-label="On this page"></nav>
+
+  <main id="main" class="content">
+    <nav class="chapter-nav" aria-label="Chapter navigation">
+      <a class="prev" href="../22-performance-engineering/index.html"><span class="dir">&larr; Previous</span><span class="ttl">22 &middot; Performance Engineering</span></a>
+      <a class="index" href="../../index.html">Course index</a>
+      <a class="next" href="../24-virtio-vhost-memif/index.html"><span class="dir">Next &rarr;</span><span class="ttl">24 &middot; Virtio, vhost-user and memif</span></a>
+    </nav>
+
+    <header class="chapter-header">
+      <div class="chapter-kicker">Chapter 23 &middot; expert band</div>
+      <h1>Inside a Poll Mode Driver: Descriptor Rings, Vector Paths, eth_dev_ops, Buses, VFIO and Writing Your Own vdev PMD</h1>
+      <p class="chapter-subtitle">Open the box behind <code>rte_eth_rx_burst()</code>: see how a NIC and a driver hand buffers back and forth through descriptor rings, why the order of three memory writes decides whether the NIC sends garbage, how vector paths process four or eight descriptors at once, how a PMD is wired into ethdev and the bus, how to qualify a real NIC, and finally write, register and run your own PMD.</p>
+      <ul class="meta-row">
+        <li><span class="badge level-advanced">Expert</span></li>
+        <li><span class="badge">~150 min</span></li>
+        <li><span class="badge">Prerequisites: ch8, ch9, ch12, ch22</span></li>
+        <li><span class="tag api">eth_dev_ops</span></li>
+        <li><span class="tag api">rte_io_wmb</span></li>
+        <li><span class="tag api">RTE_PMD_REGISTER_VDEV</span></li>
+        <li><span class="tag api">rte_eth_rx_queue_count</span></li>
+      </ul>
+    </header>
+
+    <section class="objectives">
+      <div class="box-title">Learning objectives</div>
+      <ul>
+        <li>Describe an RX and a TX descriptor ring precisely: who owns which descriptor, what the DD and RS bits mean, what the tail register does, and how <code>rx_free_thresh</code>, <code>tx_rs_thresh</code> and <code>tx_free_thresh</code> trade doorbells against drops.</li>
+        <li>Place the barrier correctly in a doorbell sequence (descriptors, <code>rte_io_wmb()</code>, tail write, or <code>rte_write32()</code>), and explain why CPU-to-CPU ordering needs <code>rte_atomic_thread_fence</code> or release/acquire instead.</li>
+        <li>Explain what a vector Rx path does with SIMD registers, which conditions silently push a queue back to the scalar path, and how to check which path you got.</li>
+        <li>Read a PMD: registration, probe, <code>rte_eth_vdev_allocate()</code>, <code>struct eth_dev_ops</code>, burst-function selection and <code>rte_eth_dev_probing_finish()</code>, using <code>drivers/net/null/rte_eth_null.c</code> as the guide.</li>
+        <li>Write, build and run <code>net_toy</code>, a vdev PMD with a software descriptor ring that implements the descriptor-status callbacks.</li>
+        <li>Explain how a PCI device reaches a PMD (buses, BARs, VFIO group mode vs the 26.11 cdev/IOMMUFD mode, UIO and no-IOMMU risks) without ever binding the NIC that carries your session.</li>
+        <li>Qualify a NIC: read the features matrix, know the vendor specifics, probe the physical-port knobs and read <code>-ENOTSUP</code> as data.</li>
+      </ul>
+    </section>
+
+    <section class="tools-box">
+      <div class="box-title">Tools for this chapter</div>
+      <ul>
+        <li><code>code/run.sh</code>: builds and runs everything; its real output is <code>code/expected_output.txt</code>.</li>
+        <li><code>desc_ring_sim</code>: a two-lcore model of an RX ring plus a deterministic simulator of thresholds versus load.</li>
+        <li><code>my_pmd</code>: the <code>net_toy</code> PMD compiled into a small app. It needs the internal driver headers from the DPDK source tree (<code>-DALLOW_INTERNAL_API</code>).</li>
+        <li><code>knobs_probe</code>: the physical-port capability table on <code>net_null</code>, <code>net_tap</code> and <code>net_ring</code>.</li>
+        <li><code>nic_features.py</code>: parses <code>doc/guides/nics/features/*.ini</code>. Its data drives the feature filter in section 13.</li>
+        <li><code>pci_status.sh</code>: a read-only sysfs view of the PCI devices. <code>dpdk-devbind.py --status</code> needs <code>lspci</code>, which this machine does not have.</li>
+      </ul>
+    </section>
+
+    <!-- ============================================================ -->
+    <h2 id="big-picture"><span class="sec-num">1</span>From rte_eth_rx_burst() to the wire</h2>
+    <p>In ch8 you called <code>rte_eth_rx_burst(port, queue, pkts, 32)</code> and packets came back. You also saw a simplified descriptor ring there. This chapter follows that call all the way down. There are four layers:</p>
+    <ol>
+      <li><strong>The inline wrapper</strong> in <code>rte_ethdev.h</code> looks up <code>rte_eth_fp_ops[port]</code>, a flat per-port array of fast-path function pointers, and the queue pointer <code>rxq.data[queue]</code>. Then it makes one indirect call. There are no locks and no checks in a release build.</li>
+      <li><strong>The PMD's burst function</strong>, for example <code>ice_recv_pkts()</code> or <code>eth_null_rx()</code>, does the real work. A PMD can have several of them (scalar, scattered, bulk-alloc, AVX2, AVX-512) and picks one when the port starts.</li>
+      <li><strong>The descriptor ring</strong> is an array in DMA-able memory. The driver and the NIC both read and write it. Next to it the driver keeps a <span class="key-term">sw_ring</span>, a plain array of <code>struct rte_mbuf *</code> that says which mbuf sits behind each descriptor.</li>
+      <li><strong>The NIC</strong> reads descriptors and writes packets by DMA over PCIe. The driver tells it about new buffers by writing a <span class="key-term">tail register</span> that lives in a PCI BAR (a memory-mapped I/O window). That write is the <span class="key-term">doorbell</span>.</li>
+    </ol>
+
+    <figure class="diagram">
+      <div class="scroll-x">
+      <svg viewBox="0 0 760 330" role="img" aria-labelledby="f-stack-t">
+        <title id="f-stack-t">The layers under rte_eth_rx_burst: application, inline wrapper and rte_eth_fp_ops, PMD burst function, descriptor ring and sw_ring in hugepage memory, and the NIC which DMAs into memory and owns a tail register in its PCI BAR</title>
+        <rect class="svg-box c1" x="20" y="16" width="250" height="44"/>
+        <text class="svg-label center bold" x="145" y="38">application lcore</text>
+        <rect class="svg-box c7" x="20" y="78" width="250" height="52"/>
+        <text class="svg-label center" x="145" y="96">rte_eth_rx_burst() (inline)</text>
+        <text class="svg-label center small mono" x="145" y="116">rte_eth_fp_ops[port].rx_pkt_burst</text>
+        <rect class="svg-box c1" x="20" y="148" width="250" height="52"/>
+        <text class="svg-label center bold" x="145" y="167">PMD burst function</text>
+        <text class="svg-label center small mono" x="145" y="186">ice_recv_pkts / ..._vec_avx2</text>
+        <path class="svg-arrow c1" d="M145,60 L145,76"/>
+        <path class="svg-arrow c1" d="M145,130 L145,146"/>
+
+        <rect class="svg-box c2" x="20" y="222" width="430" height="92"/>
+        <text class="svg-label bold" x="32" y="240">hugepage (DMA-able) memory</text>
+        <rect class="svg-box c5" x="32" y="252" width="190" height="50"/>
+        <text class="svg-label center small bold" x="127" y="268">descriptor ring</text>
+        <text class="svg-label center small mono" x="127" y="288">addr | len | status(DD)</text>
+        <rect class="svg-box c5 dashed" x="236" y="252" width="100" height="50"/>
+        <text class="svg-label center small bold" x="286" y="268">sw_ring</text>
+        <text class="svg-label center small mono" x="286" y="288">rte_mbuf *[]</text>
+        <rect class="svg-box c3" x="350" y="252" width="90" height="50"/>
+        <text class="svg-label center small bold" x="395" y="270">mbufs</text>
+        <text class="svg-label center small" x="395" y="288">(mempool)</text>
+        <path class="svg-arrow c1" d="M120,200 L120,250"/>
+        <text class="svg-label small" x="126" y="216">poll DD, refill</text>
+
+        <rect class="svg-box c4" x="560" y="120" width="180" height="194"/>
+        <text class="svg-label center bold" x="650" y="140">NIC</text>
+        <rect class="svg-box c4 dashed" x="576" y="156" width="148" height="44"/>
+        <text class="svg-label center small" x="650" y="172">PCI BAR (MMIO)</text>
+        <text class="svg-label center small mono" x="650" y="190">RX tail register</text>
+        <rect class="svg-box c4 dashed" x="576" y="214" width="148" height="44"/>
+        <text class="svg-label center small" x="650" y="230">DMA engine</text>
+        <text class="svg-label center small mono" x="650" y="248">head pointer</text>
+        <text class="svg-label center small" x="650" y="290">port / wire</text>
+
+        <path class="svg-arrow c5 dashed" d="M270,172 L574,172"/>
+        <text class="svg-label small" x="300" y="164">doorbell: rte_write32(tail) (MMIO store)</text>
+        <path class="svg-arrow c4 both" d="M574,240 L452,262"/>
+        <text class="svg-label small" x="470" y="236">DMA: read desc,</text>
+        <text class="svg-label small" x="470" y="250">write packet + DD</text>
+      </svg>
+      </div>
+      <figcaption><span class="fig-num"></span>Two very different channels connect driver and NIC. Normal memory (descriptor ring, packet buffers) is shared and both sides read and write it by DMA. The tail register is device memory reached by an uncached MMIO store. Ordering between those two channels is the subject of section 4.</figcaption>
+    </figure>
+
+    <p>A software PMD such as <code>net_null</code> or <code>net_ring</code> has only the top two layers. Its burst function allocates or dequeues mbufs and returns. A hardware PMD spends almost all of its fast-path code on layer 3. That is what the next three sections explain.</p>
+
+    <!-- ============================================================ -->
+    <h2 id="rx-ring"><span class="sec-num">2</span>The RX descriptor ring</h2>
+    <p>A <span class="key-term">descriptor</span> is a small fixed-size record, usually 16 or 32 bytes, that the NIC and the driver exchange. An RX descriptor has two layouts that share the same bytes (in C, a union):</p>
+    <ul>
+      <li>The <strong>read format</strong> is written by the driver. Its main field is <code>pkt_addr</code>, the IOVA (the device-visible address, see ch4) of an empty mbuf data buffer.</li>
+      <li>The <strong>write-back format</strong> is written by the NIC once the packet is in the buffer. It holds the length, the status bits (including <strong>DD</strong>, "descriptor done"), error bits, the RSS hash, the packet type and the stripped VLAN tag.</li>
+    </ul>
+
+    <figure class="diagram">
+      <div class="scroll-x">
+      <svg viewBox="0 0 720 200" role="img" aria-labelledby="f-desc-t">
+        <title id="f-desc-t">A 16-byte RX descriptor in read format (packet buffer address, header buffer address) and the same bytes in write-back format (RSS hash, packet type, length, status bits with DD)</title>
+        <text class="svg-label bold" x="10" y="22">read format (driver writes, NIC reads)</text>
+        <rect class="svg-box c1" x="10" y="32" width="340" height="40"/>
+        <text class="svg-label center mono" x="180" y="52">pkt_addr (IOVA of mbuf data)  8 B</text>
+        <rect class="svg-box c1" x="350" y="32" width="340" height="40"/>
+        <text class="svg-label center mono" x="520" y="52">hdr_addr (header split) 8 B</text>
+        <text class="svg-label bold" x="10" y="108">write-back format (NIC writes, driver reads)</text>
+        <rect class="svg-box c3" x="10" y="118" width="170" height="40"/>
+        <text class="svg-label center mono small" x="95" y="138">RSS hash / ptype</text>
+        <rect class="svg-box c3" x="180" y="118" width="170" height="40"/>
+        <text class="svg-label center mono small" x="265" y="138">filter / flow id</text>
+        <rect class="svg-box c3" x="350" y="118" width="130" height="40"/>
+        <text class="svg-label center mono small" x="415" y="138">length, VLAN</text>
+        <rect class="svg-box c4" x="480" y="118" width="210" height="40"/>
+        <text class="svg-label center mono small" x="585" y="132">status / error bits</text>
+        <text class="svg-label center mono small bold" x="585" y="149">bit 0 = DD</text>
+        <text class="svg-label small muted" x="10" y="186">Layout loosely follows union ci_rx_desc in drivers/net/intel/common/desc.h; exact bit positions differ per NIC family.</text>
+      </svg>
+      </div>
+      <figcaption><span class="fig-num"></span>The same 16 bytes mean different things depending on who wrote them last. The driver checks the DD bit to know which layout it is looking at.</figcaption>
+    </figure>
+
+    <h3 id="rx-ownership">Ownership: head, tail and the one-slot gap</h3>
+    <p>The ring is circular, and every descriptor belongs to exactly one side at a time. Three indexes describe the ownership:</p>
+    <ul>
+      <li><strong>NIC head</strong>: the next descriptor the NIC will fill. The NIC keeps it internally. Software can read it from a register, but no fast path does that.</li>
+      <li><strong>Tail register</strong>: written by the driver. The NIC may use descriptors from its head up to, but not including, the tail. When head reaches tail the NIC has no empty buffer left, and every further packet is dropped and counted in <code>imissed</code> (<code>rx_missed_errors</code> in xstats).</li>
+      <li><strong>rx_tail</strong> (driver side, the name used in Intel PMDs): the next descriptor the driver will look at for a DD bit.</li>
+    </ul>
+    <p>At start the driver arms every descriptor with an mbuf and writes <code>tail = nb_desc - 1</code> (see <code>ice_rxtx.c</code>: <code>ICE_PCI_REG_WRITE(rxq-&gt;qrx_tail, rxq-&gt;nb_rx_desc - 1)</code>). One descriptor always stays with software. Without that gap, "head equals tail" could mean either "ring full" or "ring empty".</p>
+
+    <h3 id="rx-loop">The receive loop, descriptor by descriptor</h3>
+    <p>Every scalar RX burst function in DPDK has the same skeleton (read <code>ice_recv_pkts()</code> in <code>drivers/net/intel/ice/ice_rxtx.c</code>, or <code>i40e_recv_pkts()</code>):</p>
+    <ol>
+      <li>Read the status word of the descriptor at <code>rx_tail</code>. If DD is clear, stop: there is nothing more.</li>
+      <li>Allocate a <em>replacement</em> mbuf (<code>rte_mbuf_raw_alloc()</code>). If the pool is empty, stop and count <code>rx_mbuf_alloc_failed</code>, which appears as <code>rx_nombuf</code> in the stats. The packet stays in the ring for the next call.</li>
+      <li>Take the filled mbuf from <code>sw_ring[rx_tail]</code>, put the new one in its place, and write the new buffer's IOVA into the descriptor (the <span class="key-term">refill</span> or <em>re-arm</em>).</li>
+      <li>Fill the old mbuf's fields from the write-back descriptor (lengths, <code>ol_flags</code>, <code>packet_type</code>, <code>hash.rss</code>) and add it to the burst.</li>
+      <li>After the loop, add the number of refilled descriptors to <code>nb_hold</code>. Only if <code>nb_hold &gt; rx_free_thresh</code> write the tail register, then reset <code>nb_hold</code>.</li>
+    </ol>
+    <p>Step 5 is the important design choice. A tail write is an MMIO store that crosses PCIe. It is far more expensive than a normal store, and doing one per packet would waste bandwidth and cycles. So the driver <em>holds</em> refilled descriptors and returns them in batches. The cost is that held descriptors are not usable by the NIC. A large <code>rx_free_thresh</code> shrinks the ring the NIC effectively sees.</p>
+
+    <div class="widget" id="w-rxstep">
+      <div class="widget-head"><span class="widget-title">RX ring, step by step (12 descriptors, rx_free_thresh = 3, burst = 4)</span><span class="badge">predict, then step</span></div>
+      <div class="widget-body">
+        <svg viewBox="0 0 640 300" role="img" aria-label="Circular RX descriptor ring with NIC head, tail register and driver rx_tail pointers, a mempool and counters"></svg>
+      </div>
+      <div class="legend-row">
+        <span><i class="sw avail"></i>NIC owns, empty buffer</span>
+        <span><i class="sw done"></i>DD set, packet waiting</span>
+        <span><i class="sw held"></i>refilled, held by driver (nb_hold)</span>
+        <span><i class="sw gap"></i>the one-slot gap</span>
+      </div>
+    </div>
+
+    <p>The stepper shows the mechanism. The next widget runs it continuously so you can see the balance: packets arrive at one rate and the driver polls at another. When polling falls behind, DD descriptors pile up, the NIC catches up with the tail, and <code>imissed</code> grows. Try a large <code>rx_free_thresh</code> with a small ring, then switch on vector mode.</p>
+
+    <div class="widget" id="w-rxlive">
+      <div class="widget-head"><span class="widget-title">RX ring under load (32 descriptors)</span><span class="badge">interactive animation</span></div>
+      <div class="widget-body">
+        <svg viewBox="0 0 640 290" role="img" aria-label="Animated RX ring: arrivals set DD, polls harvest and refill, doorbells return descriptors"></svg>
+        <div class="stat-row" style="padding:0 .9rem">
+          <div class="stat"><div class="stat-label">received</div><div class="stat-value" id="lv-rx">0</div></div>
+          <div class="stat"><div class="stat-label">imissed</div><div class="stat-value" id="lv-miss">0</div></div>
+          <div class="stat"><div class="stat-label">doorbells</div><div class="stat-value" id="lv-db">0</div></div>
+          <div class="stat"><div class="stat-label">pkts / doorbell</div><div class="stat-value" id="lv-ppd">-</div></div>
+          <div class="stat"><div class="stat-label">DD waiting</div><div class="stat-value" id="lv-qc">0</div></div>
+        </div>
+      </div>
+      <div class="ctl-grid">
+        <label>arrivals/s <input type="range" id="lv-arr" min="2" max="60" value="22"><output id="lv-arr-o"></output></label>
+        <label>polls/s <input type="range" id="lv-poll" min="1" max="12" value="4"><output id="lv-poll-o"></output></label>
+        <label>burst <input type="range" id="lv-burst" min="1" max="16" value="8"><output id="lv-burst-o"></output></label>
+        <label>rx_free_thresh <input type="range" id="lv-th" min="0" max="28" value="8"><output id="lv-th-o"></output></label>
+        <label><input type="checkbox" id="lv-vec"> vector mode (groups of 4, re-arm in 8s)</label>
+        <label><input type="checkbox" id="lv-bursty"> bursty arrivals (trains)</label>
+      </div>
+      <p class="w-note">Rates are in simulated seconds (the animation runs slower than a NIC by about seven orders of magnitude). Vector mode harvests only complete groups of 4 DD descriptors and re-arms in chunks of 8, a scaled-down picture of <code>CI_VPMD_RX_REARM_THRESH</code> (64) in <code>drivers/net/intel/common/rx.h</code>.</p>
+    </div>
+
+    <div class="callout note"><div class="callout-title">Note: why imissed, not a full queue counter</div><p><code>imissed</code> is counted <em>by the NIC</em>, in hardware, when a packet arrives and no descriptor is free. The driver never sees those packets. That is why the counter lives in <code>struct rte_eth_stats</code> next to <code>ierrors</code>, and not with <code>rx_nombuf</code>, which the driver counts itself when its mempool is empty.</p></div>
+
+    <!-- ============================================================ -->
+    <h2 id="tx-ring"><span class="sec-num">3</span>The TX descriptor ring: RS, DD and lazy cleanup</h2>
+    <p>Transmit runs the same ring idea in the other direction. The driver writes a descriptor per mbuf segment (buffer IOVA, length, command bits such as EOP, "end of packet"), then writes the TX tail register. The NIC reads the descriptors and the data by DMA and sends the frame.</p>
+    <p>The interesting question is when the driver may free the mbuf. It must not do so before the NIC has finished its DMA read. The NIC reports completion by writing DD back into the descriptor, but writing back every descriptor would cost PCIe bandwidth. So the driver asks for a report only on some descriptors, by setting the <span class="key-term">RS</span> ("report status") command bit on every <code>tx_rs_thresh</code>-th descriptor. The NIC writes DD only there. A DD on an RS descriptor means "this one and all before it are done".</p>
+    <p>Freeing is lazy too. The driver does not free anything until the number of free descriptors drops below <code>tx_free_thresh</code>. Then, at the start of a <code>tx_burst</code>, it checks the next RS descriptor and frees a whole group of <code>tx_rs_thresh</code> mbufs at once, with <code>rte_pktmbuf_free_seg()</code> or in bulk (ch7). The rules from <code>doc/guides/prog_guide/ethdev/ethdev.rst</code> are: <code>tx_rs_thresh</code> &gt; 0, <code>tx_rs_thresh</code> &le; <code>tx_free_thresh</code>, <code>tx_free_thresh</code> &lt; <code>nb_desc - 3</code>, and many PMDs also need <code>nb_desc</code> to be a multiple of <code>tx_rs_thresh</code>.</p>
+
+    <div class="widget" id="w-txstep">
+      <div class="widget-head"><span class="widget-title">TX ring (16 descriptors, tx_rs_thresh = 4, tx_free_thresh = 4)</span><span class="badge">predict, then step</span></div>
+      <div class="widget-body">
+        <svg viewBox="0 0 640 220" role="img" aria-label="Linear TX ring of 16 descriptors showing posted, RS-marked, done and free descriptors"></svg>
+      </div>
+      <div class="legend-row">
+        <span><i class="sw free"></i>free</span>
+        <span><i class="sw full"></i>posted (mbuf attached, NIC not done)</span>
+        <span><i class="sw avail"></i>DD written by NIC (RS descriptor)</span>
+        <span><span class="rsmark">RS</span> report-status bit set</span>
+      </div>
+    </div>
+
+    <p>Two consequences matter to applications. First, <code>rte_eth_tx_burst()</code> returning fewer packets than asked means the ring is full: the unsent mbufs still belong to you, and you must retry or free them (ch8). Second, sent mbufs can stay attached to the ring long after the wire is idle, because nobody triggers the cleanup. If you need them back (for example to reuse the mempool for something else), <code>rte_eth_tx_done_cleanup(port, queue, 0)</code> asks the PMD to free what it can. Many PMDs do not implement it, and you will see that in section 13.</p>
+
+    <!-- ============================================================ -->
+    <h2 id="doorbell"><span class="sec-num">4</span>Doorbell ordering: rte_io_wmb, rte_write32 and the relaxed variants</h2>
+    <p>Here is the transmit doorbell sequence in C, the way a PMD writes it:</p>
+    <pre><code class="language-c">txd-&gt;buf_addr = rte_mbuf_data_iova(m);       /* 1. descriptor fields, in normal memory */
+txd-&gt;cmd_len  = CMD_EOP | CMD_RS | m-&gt;data_len;
+rte_io_wmb();                                 /* 2. order 1 before 3, as seen by the DEVICE */
+rte_write32_relaxed(tail, txq-&gt;qtx_tail);     /* 3. doorbell: MMIO store into the BAR */
+/* 2 + 3 together are exactly rte_write32(tail, txq-&gt;qtx_tail) */</code></pre>
+    <p>The NIC starts fetching descriptors the moment it sees the tail write. If the tail store became visible to the device <em>before</em> the descriptor stores, the NIC would DMA-read a descriptor that is half old and half new: a stale buffer address, a zero length, or a missing EOP. The packet sent would be garbage, or the NIC would report a DMA error and stop the queue.</p>
+    <p>Whether that reordering can happen depends on the CPU:</p>
+    <div class="table-wrap">
+      <table class="compact">
+        <thead><tr><th>Architecture</th><th><code>rte_io_wmb()</code> is</th><th>Why</th></tr></thead>
+        <tbody>
+          <tr><td>x86-64</td><td><code>rte_compiler_barrier()</code></td><td>x86 never makes two stores visible out of order (TSO), and uncached MMIO stores are not reordered with earlier stores. Only the compiler must be stopped.</td></tr>
+          <tr><td>Arm64</td><td><code>dmb oshst</code></td><td>Stores may become visible out of order; the barrier orders stores in the outer-shareable domain, where devices live.</td></tr>
+          <tr><td>RISC-V</td><td><code>fence orw, ow</code></td><td>Orders memory and I/O reads/writes before later I/O writes.</td></tr>
+          <tr><td>POWER, LoongArch</td><td><code>rte_wmb()</code> / <code>rte_mb()</code></td><td>Full store or full barrier.</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="small muted">Source: <span class="src-path">lib/eal/x86/include/rte_atomic.h</span>, <span class="src-path">lib/eal/arm/include/rte_atomic_64.h</span>, <span class="src-path">lib/eal/riscv/include/rte_atomic.h</span>.</p>
+
+    <p>The MMIO accessors in <code>lib/eal/include/generic/rte_io.h</code> come in two flavours:</p>
+    <ul>
+      <li><code>rte_write32(v, addr)</code> is <code>rte_io_wmb()</code> followed by <code>rte_write32_relaxed(v, addr)</code>. Use it for a doorbell.</li>
+      <li><code>rte_write32_relaxed()</code> is a bare volatile store. Use it when you have already placed the barrier yourself, for example one <code>rte_io_wmb()</code> and then several register writes. The header says the relaxed form suits "integrated controllers which implicitly strongly ordered with respect to memory access".</li>
+      <li><code>rte_read32(addr)</code> is a relaxed read followed by <code>rte_io_rmb()</code>, so later reads cannot be done before it.</li>
+      <li><code>rte_write32_wc()</code> (experimental) uses write-combining stores. Intel PMDs use it for tail writes (<code>ICE_PCI_REG_WC_WRITE</code> and <code>rte_write32_wc(tx_id, txq-&gt;qtx_tail)</code> in <code>drivers/net/intel/common/tx_scalar.h</code>), and it still includes the <code>rte_io_wmb()</code>.</li>
+    </ul>
+    <p>The receive side has the mirror-image problem. The driver reads the DD bit and then the length and flags. If the CPU executed the length read before the DD read, it could see a stale length together with a fresh DD. A device guarantees that it writes DD last, so the driver needs a <strong>read</strong> barrier between "DD is set" and "read the rest": <code>rte_io_rmb()</code>, as <code>virtio_rmb()</code> and <code>virtqueue_fetch_flags_packed()</code> do in <code>drivers/net/virtio/virtqueue.h</code>.</p>
+
+    <div class="callout warning"><div class="callout-title">26.11: rte_smp_*mb is gone, and it was never the right tool for devices</div><p>DPDK 26.11 removed <code>rte_smp_mb/rmb/wmb()</code>. The release notes say CPU-to-CPU ordering now uses <code>rte_atomic_thread_fence(rte_memory_order_seq_cst / acquire / release)</code> or release stores and acquire loads (ch14), and "barriers that order CPU accesses against a device, rather than against another CPU, should use <code>rte_io_wmb()</code> and <code>rte_io_rmb()</code> instead". Do not mix them up: on Arm, <code>rte_io_wmb()</code> is <code>dmb oshst</code>, which orders stores but is not the acquire/release pairing another CPU needs, and an inner-shareable thread fence does not cover the device. <code>desc_ring_sim.c</code> below uses release/acquire because both of its sides are CPUs, and marks where the <code>rte_io_*</code> barriers would go for a real NIC.</p></div>
+
+    <div class="widget" id="w-doorbell">
+      <div class="widget-head"><span class="widget-title">Doorbell ordering: what does the NIC fetch?</span><span class="badge">predict, then step</span></div>
+      <div class="db-grid">
+        <div>
+          <p class="small" style="margin:0 0 .4rem">Program order of the four stores. On a weakly ordered CPU they may <em>become visible</em> in a different order. Use the arrows to choose a visible order (or Shuffle), and tick the barrier to see what it forbids.</p>
+          <ol class="order-list" id="db-list"></ol>
+          <div class="controls" style="padding:.5rem 0;border:0;background:none">
+            <label><input type="checkbox" id="db-bar"> <code>rte_io_wmb()</code> before the tail write</label>
+            <button class="btn small" type="button" id="db-shuffle">Shuffle</button>
+            <button class="btn small" type="button" id="db-reset">Program order</button>
+          </div>
+        </div>
+        <div>
+          <svg viewBox="0 0 360 230" role="img" aria-label="Descriptor fields in memory, the tail register and what the NIC fetches" id="db-svg"></svg>
+          <div class="db-predict" id="db-predict"></div>
+          <div id="db-verdict"></div>
+          <div class="controls" style="padding:.5rem 0;border:0;background:none">
+            <button class="btn small" type="button" id="db-step0">&#9198; Restart</button>
+            <button class="btn small primary" type="button" id="db-step">Next store becomes visible &#9654;</button>
+            <span class="readout" id="db-count"></span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ============================================================ -->
+    <h2 id="sim-lab"><span class="sec-num">5</span>Lab: desc_ring_sim, thresholds versus drops</h2>
+    <p><code>desc_ring_sim.c</code> has two parts. Part 1 is a <em>live</em> ring: lcore 1 plays the NIC and lcore 0 plays the PMD, sharing a 256-entry descriptor array. The NIC writes a sequence number into the buffer, then the length, then DD (with a release store). The PMD checks DD (acquire load), refills from a real mempool and writes the tail only when it holds more than <code>rx_free_thresh</code> descriptors. It checks that sequence numbers only increase, so a torn or reordered read would show up.</p>
+
+    <div class="code-block">
+  <div class="code-head"><span class="file">code/desc_ring_sim.c &middot; lines 123-185 &middot; the PMD side</span><span class="lang">C</span></div>
+<pre data-lines data-start="123" data-hl="138-140,145,156-158,167-169,179-181"><code class="language-c">static uint16_t
+pmd_rx_burst(struct rte_mempool *mp, uint32_t *rx_tail, uint16_t *nb_hold,
+	     uint16_t rx_free_thresh, struct rte_mbuf **pkts, uint16_t n,
+	     struct pmd_counters *c)
+{
+	uint16_t nb_rx = 0;
+	uint32_t id = *rx_tail;
+
+	while (nb_rx &lt; n) {
+		struct toy_rx_desc *d = &amp;R.desc[id];
+
+		/* (a) Is the descriptor done? Acquire: the length and payload
+		 * the NIC wrote before DD must be visible once we see DD.
+		 * Real PMD: read status from DMA memory, then rte_io_rmb()
+		 * (virtio: virtio_rmb()) before reading the other fields. */
+		if (!(rte_atomic_load_explicit(&amp;d-&gt;status,
+				rte_memory_order_acquire) &amp; DESC_DD))
+			break;
+
+		/* (b) Get a replacement buffer before giving the old one away.
+		 * If the pool is empty the packet stays in the ring
+		 * (real PMDs count rx_mbuf_alloc_failed -&gt; stats.rx_nombuf). */
+		struct rte_mbuf *nmb = rte_mbuf_raw_alloc(mp);
+		if (nmb == NULL) {
+			c-&gt;nombuf++;
+			break;
+		}
+		struct rte_mbuf *m = R.sw_ring[id];
+		m-&gt;data_len = m-&gt;pkt_len = d-&gt;pkt_len;
+		pkts[nb_rx++] = m;
+
+		/* (c) Refill: new buffer address, clear status. The NIC may not
+		 * use it until TAIL moves past this index. */
+		R.sw_ring[id] = nmb;
+		d-&gt;buf_addr = (uint64_t)(uintptr_t)rte_pktmbuf_mtod(nmb, void *);
+		d-&gt;status = 0;
+		id = (id + 1) &amp; RING_MASK;
+	}
+	*rx_tail = id;
+
+	/* (d) Doorbell batching: like "if (nb_hold &gt; rxq-&gt;rx_free_thresh)"
+	 * in drivers/net/intel/ice/ice_rxtx.c. New TAIL = next index to
+	 * process minus one, so the NIC gets everything we refilled except
+	 * the last descriptor (the one-slot gap). */
+	*nb_hold += nb_rx;
+	if (*nb_hold &gt; rx_free_thresh) {
+		uint32_t new_tail = (id - 1) &amp; RING_MASK;
+		/* Real PMD, MMIO doorbell:
+		 *     rte_io_wmb();                         descriptors first
+		 *     rte_write32_relaxed(new_tail, qrx_tail);  then the tail
+		 * which is exactly rte_write32(new_tail, qrx_tail).
+		 * On x86 rte_io_wmb() is only a compiler barrier, because x86
+		 * stores are not reordered with other stores; on Arm it is
+		 * "dmb oshst". Between two CPUs (this model) the contract is a
+		 * release store paired with the reader's acquire load: device
+		 * barriers are not the API for CPU-to-CPU ordering. */
+		rte_io_wmb(); /* no-op here on x86; shown for its position */
+		rte_atomic_store_explicit(&amp;R.tail, new_tail,
+				rte_memory_order_release);
+		*nb_hold = 0;
+		c-&gt;doorbells++;
+	}
+	return nb_rx;</code></pre>
+</div>
+
+    <p>Part 2 is a deterministic simulation in virtual time, because a 4-core VM shared with other jobs is a bad place to measure drops. Packets arrive in trains of 1 to 63 back-to-back frames (a 100G-like gap of 6.7 ns), with idle gaps sized to the chosen load. The PMD costs 20 ns per poll plus 50 ns per packet (so 100% load is 20 Mpps), and every doorbell costs 150 ns. These costs are <strong>model assumptions</strong>, not measurements. Same input, same output, every run.</p>
+
+    <div class="terminal" data-copy>
+  <div class="term-bar"><span class="title">code/expected_output.txt (section 1)</span></div>
+<pre><span class="dim">########## 1. desc_ring_sim: live ring on 2 lcores + deterministic model</span>
+
+<span class="prompt">$ </span><span class="cmd">./desc_ring_sim -l 0-1 --no-pci --no-huge -m 128 --file-prefix=ch23-sim</span>
+<span class="dim">EAL: Detected CPU lcores: 4</span>
+<span class="dim">EAL: Detected NUMA nodes: 1</span>
+<span class="dim">EAL: Detected static linkage of DPDK</span>
+<span class="dim">EAL: Multi-process socket /var/run/dpdk/ch23-sim/mp_socket</span>
+<span class="dim">EAL: Selected IOVA mode 'VA'</span>
+Part 1: live ring, NIC on lcore 1, PMD on lcore 0, ring=256, burst=32, 200 ms per run
+  rx_free_thresh=0   received=339884    doorbells=10622    pkts/doorbell=32.0   nic_imissed(attempts)=6901101    <span class="hl">torn/out-of-order=0</span>
+  rx_free_thresh=32  received=2028222   doorbells=31691    pkts/doorbell=64.0   nic_imissed(attempts)=5501305    <span class="hl">torn/out-of-order=0</span>
+  rx_free_thresh=128 received=2478781   doorbells=15493    pkts/doorbell=160.0  nic_imissed(attempts)=5288648    <span class="hl">torn/out-of-order=0</span>
+  (the NIC lcore retries as fast as it can, so 'imissed'
+   counts every attempt that found no free descriptor)
+
+Part 2: deterministic model (ring=256, burst=32, 50 ns/pkt, 150 ns/doorbell, trains of 1..63 pkts, 2000000 pkts per cell)
+  load  rx_free_thresh  doorbells/1k imissed        pmd_busy  
+   50%  0               62.8         0        0.00%   60.7%
+   50%  4               55.3         0        0.00%   59.8%
+   50%  8               52.4         0        0.00%   59.4%
+   50%  16              33.4         0        0.00%   56.6%
+   50%  32              22.6         0        0.00%   55.0%
+   50%  64              13.3         0        0.00%   53.6%
+   50%  128             7.2          0        0.00%   52.7%
+   50%  192             4.9          38       0.00%   52.4%
+   50%  224             4.3          30413    1.52%   51.5%
+   80%  0               47.4         0        0.00%   92.9%
+   80%  4               44.0         0        0.00%   92.3%
+   80%  8               42.1         0        0.00%   91.8%
+   80%  16              32.1         0        0.00%   89.5%
+   80%  32              21.4         0        0.00%   87.0%
+   80%  64              12.9         0        0.00%   85.0%
+   80%  128             7.1          0        0.00%   83.7%
+   80%  192             4.9          1405     0.07%   83.1%
+   80%  224             4.2          60303    3.02%   80.6%
+   95%  0               31.3         96759    4.84%  100.0%
+   95%  4               31.3         96754    4.84%  100.0%
+   95%  8               31.3         96754    4.84%  100.0%
+   95%  16              31.3         96758    4.84%  100.0%
+   95%  32              15.6         12599    0.63%  100.0%
+   95%  64              11.8         0        0.00%   99.8%
+   95%  128             7.0          0        0.00%   98.6%
+   95%  192             4.8          9171     0.46%   97.7%
+   95%  224             4.2          117414   5.87%   92.5%</pre>
+</div>
+    <p class="output-caption">Part 1: with full 32-packet bursts, <code>rx_free_thresh=0</code> writes the tail after every burst (32 packets per doorbell), 32 after every second burst (64), 128 after every fifth (160). No torn reads in about 1.3 to 1.7 million packets. The "imissed" column counts every failed attempt of a NIC thread that spins as fast as it can, so it is large by design. Part 2 is the interesting one. At 50% and 80% load, raising the threshold only saves doorbells until about 176; after that the held descriptors starve the NIC during a train and drops appear. At 95% load the curve has two sides: with a threshold of 16 or less, the doorbells themselves eat the CPU headroom (the PMD is 100% busy) and about 4.8% of packets are dropped; around 64 to 128 there are no drops; at 192 and above drops come back.</p>
+
+    <div class="callout tip"><div class="callout-title">Tip: what the real PMDs allow</div><p>The model's best value at 80% load is 168 (exercise 2). A real driver would not accept it on a 256-entry ring: <code>ice</code> needs <code>nb_desc &gt; 2 * rx_free_thresh</code>, and the vector paths need <code>nb_desc % rx_free_thresh == 0</code> and <code>rx_free_thresh &ge; 32</code> (<code>ci_rxq_vec_capable()</code> in <code>drivers/net/intel/common/rx.h</code>). On a 256-entry ring that leaves 32 or 64. Defaults of 32 to 64 are common for this reason.</p></div>
+
+    <!-- ============================================================ -->
+    <h2 id="desc-status"><span class="sec-num">6</span>Looking into a queue: descriptor-status APIs</h2>
+    <p>ethdev exposes the ring state to applications through fast-path calls. They go through <code>rte_eth_fp_ops</code> like <code>rx_burst</code>, so they must be called from the lcore that polls the queue, never concurrently with it.</p>
+    <div class="table-wrap">
+      <table class="compact">
+        <thead><tr><th>API</th><th>Returns</th><th>Typical use</th></tr></thead>
+        <tbody>
+          <tr><td><code>rte_eth_rx_queue_count(port, q)</code></td><td>number of DD descriptors waiting</td><td>load-based polling decisions, power management</td></tr>
+          <tr><td><code>rte_eth_rx_descriptor_status(port, q, off)</code></td><td><code>RTE_ETH_RX_DESC_AVAIL</code> (NIC owns, empty), <code>_DONE</code> (packet waiting), <code>_UNAVAIL</code> (held by the driver)</td><td>"is the ring more than 75% full?" by testing one offset</td></tr>
+          <tr><td><code>rte_eth_tx_descriptor_status(port, q, off)</code></td><td><code>RTE_ETH_TX_DESC_FULL</code>, <code>_DONE</code>, <code>_UNAVAIL</code></td><td>has the NIC drained the ring?</td></tr>
+          <tr><td><code>rte_eth_tx_queue_count(port, q)</code></td><td>number of used TX descriptors</td><td>queue depth monitoring</td></tr>
+          <tr><td><code>rte_eth_tx_done_cleanup(port, q, n)</code></td><td>number of mbufs freed</td><td>get mbufs back from an idle TX ring</td></tr>
+          <tr><td><code>rte_eth_rx_queue_info_get()</code>, <code>rte_eth_rx_burst_mode_get()</code></td><td>ring size, thresholds, mempool; the burst path name</td><td>configuration checks; "did I get the vector path?"</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>The catch: none of the software PMDs built here implements <code>rx_descriptor_status</code>. In the 26.11 tree only <code>net_vhost</code> implements <code>rx_queue_count</code> and <code>tx_done_cleanup</code> (ch24 runs it). The features table says 26 hardware PMDs claim "Descriptor status". That is why <code>net_toy</code> in section 10 implements all four, so you can see both the driver side and the application side.</p>
+    <div class="callout pitfall"><div class="callout-title">Pitfall: rx_queue_count "works" on PMDs that do not support it</div><p>The header documents <code>-ENOTSUP</code>, but when a PMD leaves <code>rx_queue_count</code> NULL, ethdev installs <code>rte_eth_queue_count_dummy()</code> (<code>lib/ethdev/ethdev_driver.c</code>), which returns <strong>0</strong>. <code>knobs_probe</code> shows exactly that on net_null, net_tap and net_ring. A load-adaptive loop that trusts this value will believe the queue is always empty. Check the "Descriptor status" feature of the PMD, or check <code>rte_eth_rx_descriptor_status()</code>, whose dummy does return <code>-ENOTSUP</code>.</p></div>
+
+    <!-- ============================================================ -->
+    <h2 id="vector"><span class="sec-num">7</span>Vector PMD paths</h2>
+    <p>The scalar loop handles one descriptor per iteration: one status test, one branch, a dozen field copies. A <span class="key-term">vector path</span> handles four (SSE, NEON), eight (AVX2) or more (AVX-512) per iteration. The idea, as in <code>drivers/net/intel/ice/ice_rxtx_vec_avx2.c</code>:</p>
+    <ol>
+      <li>Load several descriptors into wide registers with one instruction each (<code>_mm256_loadu_si256</code>: two 16-byte descriptors per AVX2 register).</li>
+      <li>Rearrange the bytes with one shuffle (<code>_mm256_shuffle_epi8</code> with a constant mask, <code>shuf_msk</code>) so that length, VLAN tag and RSS hash land exactly where they go in <code>struct rte_mbuf</code> (the <code>rx_descriptor_fields1</code> area).</li>
+      <li>Store that block straight into each mbuf, together with a precomputed 8-byte "rearm" value (<code>data_off</code>, <code>refcnt</code>, <code>nb_segs</code>, <code>port</code>) built once by <code>ci_rxq_mbuf_initializer()</code>.</li>
+      <li>Collect the DD bits of all lanes into one mask and count the trailing ones with a popcount, instead of branching per descriptor.</li>
+      <li>Re-arm descriptors in big chunks (<code>CI_VPMD_RX_REARM_THRESH</code> = 64) with bulk mempool allocation.</li>
+    </ol>
+
+    <div class="widget" id="w-lanes">
+      <div class="widget-head"><span class="widget-title">Four descriptors, one register, one shuffle</span><span class="badge">animation</span></div>
+      <div class="widget-body">
+        <svg viewBox="0 0 640 284" role="img" aria-label="Animation: four RX descriptors are loaded into the lanes of one SIMD register, shuffled with a mask, and stored into four mbufs"></svg>
+      </div>
+      <p class="w-note" id="lanes-cap">Load &rarr; shuffle &rarr; store, then the DD mask decides how many of the 4 lanes are real packets.</p>
+    </div>
+
+    <h3 id="vector-constraints">Why the vector path has conditions</h3>
+    <p>Processing descriptors in fixed groups only works if the groups never need special cases. That gives every vector path a list of preconditions, checked when the port starts. When one is not met, the PMD silently uses a slower path:</p>
+    <ul>
+      <li><strong>Offloads.</strong> A vector path supports only the offloads its shuffle and flag tables know about. In <code>ice</code>, the plain vector paths support only <code>KEEP_CRC</code> and <code>SCATTER</code>; the "Offload Vector" paths add checksum, VLAN strip and RSS hash; timestamp and buffer split are scalar-only.</li>
+      <li><strong>Ring and thresholds.</strong> <code>ci_rxq_vec_capable()</code> needs a power-of-two ring, <code>rx_free_thresh &ge; 32</code> and <code>nb_desc % rx_free_thresh == 0</code>.</li>
+      <li><strong>SIMD width.</strong> The EAL caps it with <code>--force-max-simd-bitwidth</code> (<code>rte_vect_get_max_simd_bitwidth()</code>). The default on x86 is <strong>256</strong> (<code>RTE_VECT_DEFAULT_SIMD_BITWIDTH</code> in <code>lib/eal/x86/include/rte_vect.h</code>), so AVX-512 paths are not used unless you pass <code>--force-max-simd-bitwidth=512</code>.</li>
+      <li><strong>CPU flags.</strong> The binary must contain the AVX-512 code (built with a compiler that supports it) and the CPU must report the flags at run time.</li>
+      <li><strong>Burst size.</strong> Vector paths return packets in multiples of their group size. Asking for 1 or 3 packets per call works but wastes the path, and some paths return 0 for bursts smaller than the group.</li>
+      <li><strong>Other features</strong> such as PTP timestamping (<code>ptp_ena</code> in <code>ice_set_rx_function()</code>) disable vector paths completely.</li>
+    </ul>
+    <p>The selection logic is shared by the Intel drivers: <code>ci_rx_path_select()</code> in <code>drivers/net/intel/common/rx.h</code> walks a table of <code>struct ci_rx_path_info</code> entries and keeps the widest SIMD path whose supported offloads include all requested ones, preferring fewer offloads at equal width. Try it:</p>
+
+    <div class="widget" id="w-path">
+      <div class="widget-head"><span class="widget-title">Rx path selection (model of ice + ci_rx_path_select)</span><span class="badge">interactive</span></div>
+      <div class="toggles">
+        <label><input type="checkbox" id="ps-cksum"> RX checksum offload</label>
+        <label><input type="checkbox" id="ps-vlan"> VLAN strip</label>
+        <label><input type="checkbox" id="ps-rss"> RSS hash in mbuf</label>
+        <label><input type="checkbox" id="ps-ts"> timestamp</label>
+        <label><input type="checkbox" id="ps-scat"> scattered Rx (MTU &gt; buffer)</label>
+        <label><input type="checkbox" id="ps-ptp"> PTP enabled</label>
+        <label>--force-max-simd-bitwidth <select id="ps-simd"><option value="64">64</option><option value="128">128</option><option value="256" selected>256 (default)</option><option value="512">512</option></select></label>
+        <label><input type="checkbox" id="ps-avx512" checked> CPU has AVX-512</label>
+        <label>nb_desc <select id="ps-ring"><option>512</option><option>1024</option><option>1000</option></select></label>
+        <label>rx_free_thresh <select id="ps-th"><option>32</option><option>64</option><option>16</option><option>48</option></select></label>
+      </div>
+      <div class="burst-out" id="ps-out"></div>
+      <div class="table-wrap" style="margin:0 .9rem .8rem"><table class="compact path-tbl" id="ps-tbl"></table></div>
+    </div>
+    <p>To see which path you got, call <code>rte_eth_rx_burst_mode_get()</code> (testpmd: <code>show rxq info 0 0</code> prints "Burst mode"). The string is the <code>info</code> field of the chosen table entry. On this machine you can watch a real selection happen with <code>virtio_user</code> and <code>vectorized=1</code>; ch24 runs that matrix. Exercise 3 asks you to draw the virtio decision tree from <code>set_rxtx_funcs()</code> in <code>drivers/net/virtio/virtio_ethdev.c</code>.</p>
+
+    <!-- ============================================================ -->
+    <h2 id="anatomy"><span class="sec-num">8</span>PMD anatomy: from a constructor to a port</h2>
+    <p>Every PMD, hardware or software, plugs into the same three structures, all declared in <code>lib/ethdev/ethdev_driver.h</code> (a driver-only header, not installed):</p>
+    <ul>
+      <li><code>struct rte_eth_dev</code>: one per port in the per-process array <code>rte_eth_devices[]</code>. It starts with the fast-path pointers (<code>rx_pkt_burst</code>, <code>tx_pkt_burst</code>, <code>tx_pkt_prepare</code>, <code>rx_queue_count</code>, <code>rx_descriptor_status</code>, <code>tx_queue_count</code>, <code>tx_descriptor_status</code>, the recycle hooks), then <code>data</code>, <code>dev_ops</code>, <code>device</code>, <code>intr_handle</code> and the callback lists.</li>
+      <li><code>struct rte_eth_dev_data</code>: the part shared between primary and secondary processes (it lives in a memzone): name, port id, queue arrays, MAC addresses, MTU, link, <code>dev_conf</code>, <code>dev_private</code>, flags.</li>
+      <li><code>struct eth_dev_ops</code>: about 150 control-path callbacks. Anything left NULL makes the public API return <code>-ENOTSUP</code>.</li>
+    </ul>
+
+    <figure class="diagram">
+      <div class="scroll-x">
+      <svg viewBox="0 0 760 300" role="img" aria-labelledby="f-structs-t">
+        <title id="f-structs-t">rte_eth_devices array entry pointing to shared rte_eth_dev_data, to the PMD's eth_dev_ops table, and rte_eth_fp_ops copied at start</title>
+        <rect class="svg-box c1" x="10" y="20" width="230" height="250"/>
+        <text class="svg-label center bold" x="125" y="40">rte_eth_devices[port]</text>
+        <text class="svg-label small" x="22" y="64">per process</text>
+        <text class="svg-label small mono" x="22" y="88">rx_pkt_burst</text>
+        <text class="svg-label small mono" x="22" y="106">tx_pkt_burst</text>
+        <text class="svg-label small mono" x="22" y="124">rx_queue_count</text>
+        <text class="svg-label small mono" x="22" y="142">rx/tx_descriptor_status</text>
+        <text class="svg-label small mono" x="22" y="168">data  &#8594;</text>
+        <text class="svg-label small mono" x="22" y="192">dev_ops  &#8594;</text>
+        <text class="svg-label small mono" x="22" y="216">device  &#8594; rte_vdev / rte_pci</text>
+        <text class="svg-label small mono" x="22" y="240">intr_handle, callbacks</text>
+
+        <rect class="svg-box c2" x="300" y="20" width="220" height="150"/>
+        <text class="svg-label center bold" x="410" y="40">rte_eth_dev_data</text>
+        <text class="svg-label small" x="312" y="62">shared (memzone)</text>
+        <text class="svg-label small mono" x="312" y="84">name, port_id</text>
+        <text class="svg-label small mono" x="312" y="102">rx_queues[] tx_queues[]</text>
+        <text class="svg-label small mono" x="312" y="120">dev_conf, mtu, dev_link</text>
+        <text class="svg-label small mono" x="312" y="138">mac_addrs, dev_flags</text>
+        <text class="svg-label small mono" x="312" y="156">dev_private &#8594; PMD struct</text>
+
+        <rect class="svg-box c5" x="300" y="190" width="220" height="80"/>
+        <text class="svg-label center bold" x="410" y="210">struct eth_dev_ops</text>
+        <text class="svg-label small mono" x="312" y="232">.dev_configure .dev_start</text>
+        <text class="svg-label small mono" x="312" y="250">.rx_queue_setup .stats_get ...</text>
+
+        <rect class="svg-box c7" x="570" y="60" width="180" height="150"/>
+        <text class="svg-label center bold" x="660" y="80">rte_eth_fp_ops[port]</text>
+        <text class="svg-label small" x="582" y="102">flat array the inline</text>
+        <text class="svg-label small" x="582" y="118">burst API reads</text>
+        <text class="svg-label small mono" x="582" y="142">rx_pkt_burst ...</text>
+        <text class="svg-label small mono" x="582" y="160">rxq.data = rx_queues</text>
+        <text class="svg-label small" x="582" y="190">dummies until start</text>
+
+        <path class="svg-arrow c2" d="M100,164 L296,100"/>
+        <path class="svg-arrow c5" d="M110,188 L296,226"/>
+        <path class="svg-arrow c7 dashed" d="M240,110 L566,110"/>
+        <text class="svg-label small" x="380" y="186">&#160;</text>
+        <text class="svg-label small" x="560" y="236">copied by eth_dev_fp_ops_setup()</text>
+        <text class="svg-label small" x="560" y="252">at the end of rte_eth_dev_start()</text>
+      </svg>
+      </div>
+      <figcaption><span class="fig-num"></span>The PMD fills <code>rte_eth_devices[port]</code> during probe. Only when the application starts the port does ethdev copy the fast-path pointers and the queue array into <code>rte_eth_fp_ops[port]</code>; before that the burst API hits dummy functions that return 0 (ch8).</figcaption>
+    </figure>
+
+    <p>How a device becomes a port, for the vdev bus (PCI is the same with a different bus and probe signature):</p>
+    <div class="widget" id="w-probe">
+      <div class="widget-head"><span class="widget-title">PMD probe anatomy: net_toy0 from --vdev to RTE_ETH_EVENT_NEW</span><span class="badge">predict, then step</span></div>
+      <div class="widget-body">
+        <svg viewBox="0 0 640 250" role="img" aria-label="Probe sequence between EAL, vdev bus, PMD and ethdev"></svg>
+      </div>
+    </div>
+
+    <h3 id="ops-map">From a public API to a callback</h3>
+    <p>Almost every <code>rte_eth_*</code> control function follows the same pattern in <code>lib/ethdev/rte_ethdev.c</code>: validate the port id, check state (for example "must be stopped"), validate arguments against <code>dev_info</code>, check that the callback exists, call it, and convert the result with <code>eth_err()</code> (which turns any error into <code>-EIO</code> if the device was removed). Click an API to see its path and whether the PMDs in this chapter implement the callback.</p>
+    <div class="widget" id="w-ops">
+      <div class="widget-head"><span class="widget-title">eth_dev_ops map</span><span class="badge">interactive</span></div>
+      <div class="ops-grid">
+        <div class="api-list" id="ops-list"></div>
+        <div>
+          <div class="ops-path" id="ops-path"></div>
+          <div class="table-wrap" style="margin-top:.6rem"><table class="compact impl-tbl" id="ops-impl"></table></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ============================================================ -->
+    <h2 id="null-guide"><span class="sec-num">9</span>Reading guide: drivers/net/null/rte_eth_null.c</h2>
+    <p>The null PMD is 779 lines and the best first driver to read. Open it next to this table; line numbers are for the 26.11 tree.</p>
+    <div class="table-wrap">
+      <table class="compact">
+        <thead><tr><th>Lines</th><th>What it is</th><th>What to notice</th></tr></thead>
+        <tbody>
+          <tr><td class="nowrap">17-30</td><td>devarg keys and <code>valid_arguments[]</code></td><td>The list handed to <code>rte_kvargs_parse()</code>: unknown keys fail the probe.</td></tr>
+          <tr><td class="nowrap">34-73</td><td><code>struct null_queue</code>, <code>struct pmd_internals</code></td><td>Queues live <em>inside</em> the private struct (arrays of <code>RTE_MAX_QUEUES_PER_PORT</code>); TX counters are <code>RTE_ATOMIC</code> because TX is <code>MT_LOCKFREE</code>.</td></tr>
+          <tr><td class="nowrap">87-109</td><td><code>eth_null_rx()</code></td><td>RX <em>allocates</em> from the pool given to <code>rx_queue_setup</code> (<code>rte_pktmbuf_alloc_bulk</code>) and sets only lengths and port: there is no ring.</td></tr>
+          <tr><td class="nowrap">144-159</td><td><code>eth_null_tx()</code></td><td>TX frees immediately (<code>rte_pktmbuf_free_bulk</code>) and counts with relaxed atomics.</td></tr>
+          <tr><td class="nowrap">187-221</td><td><code>eth_dev_start/stop</code></td><td>Only flips link status and per-queue state; ethdev does the rest.</td></tr>
+          <tr><td class="nowrap">223-289</td><td><code>eth_rx/tx_queue_setup()</code></td><td>Stores the queue pointer in <code>dev-&gt;data-&gt;rx_queues[id]</code>; that pointer is what <code>eth_null_rx</code> receives as <code>void *q</code>.</td></tr>
+          <tr><td class="nowrap">297-319</td><td><code>eth_dev_info()</code></td><td>Advertises <code>MULTI_SEGS | MT_LOCKFREE</code> and RSS fields it does not really use.</td></tr>
+          <tr><td class="nowrap">321-358</td><td><code>eth_stats_get()</code></td><td>The 26.11 signature with <code>struct eth_queue_stats *qstats</code>: per-queue numbers go there and ethdev turns them into <code>rx_qN_*</code> xstats (<code>RTE_ETH_DEV_AUTOFILL_QUEUE_XSTATS</code>, line 589).</td></tr>
+          <tr><td class="nowrap">514-533</td><td><code>static const struct eth_dev_ops ops</code></td><td>18 callbacks. Everything else returns <code>-ENOTSUP</code>.</td></tr>
+          <tr><td class="nowrap">535-607</td><td><code>eth_dev_null_create()</code></td><td><code>rte_eth_vdev_allocate()</code> (557), fill <code>data</code> (582-589), <code>dev_ops</code> (591), <strong>choose burst functions</strong> by devargs (593-603), <code>rte_eth_dev_probing_finish()</code> (605).</td></tr>
+          <tr><td class="nowrap">661-748</td><td><code>rte_pmd_null_probe()</code></td><td>Secondary process branch (681-704): attach to the primary's port with <code>rte_eth_dev_attach_secondary()</code> and re-set the per-process pointers. Primary: kvargs (706-737).</td></tr>
+          <tr><td class="nowrap">750-767</td><td><code>rte_pmd_null_remove()</code></td><td>Find the port by name, close, <code>rte_eth_dev_release_port()</code>.</td></tr>
+          <tr><td class="nowrap">769-779</td><td><code>pmd_null_drv</code>, <code>RTE_PMD_REGISTER_VDEV</code>, <code>RTE_PMD_REGISTER_PARAM_STRING</code></td><td>An alias <code>eth_null</code> for old command lines; the parameter string shown by <code>dpdk-pmdinfo.py</code>.</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>Then read <code>drivers/net/ring/rte_eth_ring.c</code> (ports made from <code>rte_ring</code>s, with a public constructor <code>rte_eth_from_rings()</code>) and, for a real ring, <code>ice_recv_pkts()</code>.</p>
+
+    <!-- ============================================================ -->
+    <h2 id="net-toy"><span class="sec-num">10</span>Writing net_toy: a vdev PMD with a descriptor ring</h2>
+    <p><code>net_toy</code> is a complete PMD in about 600 lines, compiled straight into the application (a driver does not have to live in the DPDK tree). Its "hardware" is a tiny model inside the driver: every time a queue is polled, <code>rate=</code> packets "arrive" and fill descriptors the NIC owns, exactly by the ownership rules of section 2. Because it has a real ring it can implement <code>rx_queue_count</code>, <code>rx_descriptor_status</code>, <code>tx_descriptor_status</code> and <code>tx_done_cleanup</code>.</p>
+
+    <h3 id="toy-build">Building against internal headers</h3>
+    <p>A PMD needs <code>ethdev_driver.h</code>, <code>ethdev_vdev.h</code>, <code>bus_vdev_driver.h</code> and <code>dev_driver.h</code>. They are not installed, and the functions they declare (<code>rte_eth_dev_allocate</code>, <code>rte_eth_dev_probing_finish</code>, <code>rte_vdev_register</code>...) are marked <code>__rte_internal</code>, which is an error unless you define <code>ALLOW_INTERNAL_API</code>. Internal means "no ABI promise": an out-of-tree driver must be rebuilt, and maybe changed, for every DPDK release.</p>
+    <pre><code class="language-make">DRV_CFLAGS = -DALLOW_INTERNAL_API -I$(DPDK_SRC)/lib/ethdev \
+             -I$(DPDK_SRC)/drivers/bus/vdev -I$(DPDK_SRC)/lib/eal/include
+my_pmd: my_pmd.c
+	$(CC) $(CFLAGS) $(DRV_CFLAGS) $&lt; -o $@ $(LDLIBS)</code></pre>
+
+    <h3 id="toy-probe">Registration and probe</h3>
+    <div class="code-block">
+  <div class="code-head"><span class="file">code/my_pmd.c &middot; lines 710-718 &middot; registration</span><span class="lang">C</span></div>
+<pre data-lines data-start="710" data-hl="711-712,717-718"><code class="language-c">static struct rte_vdev_driver toy_drv = {
+	.probe = toy_probe,
+	.remove = toy_remove,
+};
+
+/* A constructor (runs before main) adds toy_drv to the vdev bus' driver
+ * list under the name "net_toy"; --vdev=net_toy0 then matches it. */
+RTE_PMD_REGISTER_VDEV(net_toy, toy_drv);
+RTE_PMD_REGISTER_PARAM_STRING(net_toy, "pattern=&lt;0-255&gt; rate=&lt;int&gt;");</code></pre>
+</div>
+    <p><code>RTE_PMD_REGISTER_VDEV</code> expands to a constructor (<code>RTE_INIT</code>) that sets the driver name to <code>"net_toy"</code> and calls <code>rte_vdev_register()</code> before <code>main()</code> runs. During <code>rte_eal_init()</code> the vdev bus matches <code>--vdev=net_toy0,...</code> by prefix against registered driver names and calls <code>toy_probe()</code>:</p>
+    <div class="code-block">
+  <div class="code-head"><span class="file">code/my_pmd.c &middot; lines 635-695 &middot; toy_probe()</span><span class="lang">C</span></div>
+<pre data-lines data-start="635" data-hl="637-638,647,661,683-688,692"><code class="language-c">toy_probe(struct rte_vdev_device *vdev)
+{
+	const char *name = rte_vdev_device_name(vdev);   /* "net_toy0" */
+	const char *args = rte_vdev_device_args(vdev);   /* "pattern=0xab" */
+	uint16_t pattern = 0x5a, rate = 8;
+	struct rte_eth_dev *eth_dev;
+	struct toy_internals *in;
+
+	printf("[net_toy] probe(%s, \"%s\")\n", name, args);
+
+	/* 1. devargs, validated against the list of known keys */
+	if (args &amp;&amp; *args) {
+		struct rte_kvargs *kv = rte_kvargs_parse(args, toy_valid_args);
+		if (kv == NULL)
+			return -EINVAL;           /* unknown key or bad syntax */
+		if (rte_kvargs_process(kv, TOY_ARG_PATTERN, toy_parse_u16, &amp;pattern) &lt; 0 ||
+		    rte_kvargs_process(kv, TOY_ARG_RATE, toy_parse_u16, &amp;rate) &lt; 0 ||
+		    pattern &gt; 0xff) {
+			rte_kvargs_free(kv);
+			return -EINVAL;
+		}
+		rte_kvargs_free(kv);
+	}
+
+	/* 2. a port: rte_eth_devices[] slot + shared rte_eth_dev_data +
+	 *    zeroed private area of the size we ask for */
+	eth_dev = rte_eth_vdev_allocate(vdev, sizeof(*in));
+	if (eth_dev == NULL)
+		return -ENOMEM;
+
+	/* 3. fill the shared data and private area */
+	in = eth_dev-&gt;data-&gt;dev_private;
+	in-&gt;pattern = (uint8_t)pattern;
+	in-&gt;rate = rate;
+	rte_eth_random_addr(in-&gt;mac.addr_bytes);
+	eth_dev-&gt;data-&gt;mac_addrs = &amp;in-&gt;mac;
+	eth_dev-&gt;data-&gt;dev_link = (struct rte_eth_link){
+		.link_speed = RTE_ETH_SPEED_NUM_10G,
+		.link_duplex = RTE_ETH_LINK_FULL_DUPLEX,
+		.link_autoneg = RTE_ETH_LINK_FIXED,
+		.link_status = RTE_ETH_LINK_DOWN,
+	};
+	eth_dev-&gt;data-&gt;promiscuous = 1;
+	eth_dev-&gt;data-&gt;dev_flags |= RTE_ETH_DEV_AUTOFILL_QUEUE_XSTATS;
+
+	/* 4. control-path ops and fast-path functions. A hardware PMD picks
+	 *    its burst functions later (dev_configure/dev_start), once it
+	 *    knows the offloads: that is the vector/scalar path selection.
+	 *    ethdev copies them into rte_eth_fp_ops[port] in dev_start. */
+	eth_dev-&gt;dev_ops = &amp;toy_ops;
+	eth_dev-&gt;rx_pkt_burst = toy_rx_burst;
+	eth_dev-&gt;tx_pkt_burst = toy_tx_burst;
+	eth_dev-&gt;rx_queue_count = toy_rx_queue_count;
+	eth_dev-&gt;rx_descriptor_status = toy_rx_descriptor_status;
+	eth_dev-&gt;tx_descriptor_status = toy_tx_descriptor_status;
+
+	/* 5. publish the port: state ATTACHED, RTE_ETH_EVENT_NEW fires */
+	rte_eth_dev_probing_finish(eth_dev);
+	printf("[net_toy] port %u ready: pattern=0x%02x rate=%u pkts/poll\n",
+	       eth_dev-&gt;data-&gt;port_id, pattern, rate);
+	return 0;</code></pre>
+</div>
+
+    <h3 id="toy-ring">The RX burst function</h3>
+    <div class="code-block">
+  <div class="code-head"><span class="file">code/my_pmd.c &middot; lines 135-180 &middot; toy_rx_burst()</span><span class="lang">C</span></div>
+<pre data-lines data-start="135" data-hl="142,145,161-162,168-169,175-176"><code class="language-c">toy_rx_burst(void *queue, struct rte_mbuf **pkts, uint16_t nb_pkts)
+{
+	struct toy_rxq *q = queue;
+	uint16_t nb_rx = 0, id = q-&gt;rx_tail;
+
+	toy_nic_rx(q);      /* the "wire" delivers while we are polled */
+
+	while (nb_rx &lt; nb_pkts &amp;&amp; q-&gt;ring[id].dd) {
+		/* real PMD: rte_io_rmb() here, between reading DD and
+		 * reading the rest of the write-back descriptor */
+		struct rte_mbuf *nmb = rte_mbuf_raw_alloc(q-&gt;mp);
+		if (nmb == NULL) {          /* -&gt; stats.rx_nombuf */
+			q-&gt;nombuf++;
+			break;
+		}
+		struct rte_mbuf *m = q-&gt;sw_ring[id];
+		m-&gt;data_off = RTE_PKTMBUF_HEADROOM;
+		m-&gt;nb_segs = 1;
+		m-&gt;next = NULL;
+		m-&gt;data_len = m-&gt;pkt_len = q-&gt;ring[id].len;
+		m-&gt;port = q-&gt;port_id;
+		m-&gt;ol_flags = 0;
+		m-&gt;packet_type = 0;
+		pkts[nb_rx++] = m;
+		q-&gt;bytes += m-&gt;pkt_len;
+
+		q-&gt;sw_ring[id] = nmb;       /* refill: new buffer, clear DD */
+		q-&gt;ring[id].dd = 0;
+		id = (id + 1) % q-&gt;nb_desc;
+	}
+	q-&gt;rx_tail = id;
+	q-&gt;pkts += nb_rx;
+
+	q-&gt;nb_hold += nb_rx;
+	if (q-&gt;nb_hold &gt; q-&gt;free_thresh) {
+		/* Doorbell. On a real NIC:
+		 *   rte_io_wmb();   descriptor writes before the tail write
+		 *   rte_write32_relaxed(tail, rxq-&gt;qrx_tail);
+		 * i.e. rte_write32(tail, rxq-&gt;qrx_tail). Here the "register"
+		 * is plain memory, so rte_io_wmb() is a no-op placeholder. */
+		rte_io_wmb();
+		q-&gt;tail_reg = (id + q-&gt;nb_desc - 1) % q-&gt;nb_desc;
+		q-&gt;nb_hold = 0;
+		q-&gt;doorbells++;
+	}
+	return nb_rx;</code></pre>
+</div>
+    <p>Compare it line by line with <code>pmd_rx_burst()</code> in section 5 and with <code>ice_recv_pkts()</code>: DD test, replacement allocation first, swap, clear, then the batched doorbell. The descriptor-status callbacks only read the same state:</p>
+    <div class="code-block">
+  <div class="code-head"><span class="file">code/my_pmd.c &middot; lines 245-269 &middot; status callbacks</span><span class="lang">C</span></div>
+<pre data-lines data-start="245" data-hl="261-266"><code class="language-c">toy_rx_queue_count(void *queue)
+{
+	struct toy_rxq *q = queue;
+	uint16_t i = q-&gt;rx_tail, n = 0;
+
+	while (n &lt; q-&gt;nb_desc &amp;&amp; q-&gt;ring[i].dd) {
+		n++;
+		i = (i + 1) % q-&gt;nb_desc;
+	}
+	return n;
+}
+
+static int
+toy_rx_descriptor_status(void *queue, uint16_t offset)
+{
+	struct toy_rxq *q = queue;
+
+	if (offset &gt;= q-&gt;nb_desc)
+		return -EINVAL;
+	/* the last nb_hold+1 descriptors before rx_tail belong to software */
+	if (offset &gt;= q-&gt;nb_desc - q-&gt;nb_hold - 1)
+		return RTE_ETH_RX_DESC_UNAVAIL;
+	if (q-&gt;ring[(q-&gt;rx_tail + offset) % q-&gt;nb_desc].dd)
+		return RTE_ETH_RX_DESC_DONE;
+	return RTE_ETH_RX_DESC_AVAIL;</code></pre>
+</div>
+
+    <div class="tabs">
+      <div class="tab-list">
+        <button class="tab-btn" data-tab="t-ops">eth_dev_ops table</button>
+        <button class="tab-btn" data-tab="t-tx">TX burst + cleanup</button>
+        <button class="tab-btn" data-tab="t-start">start / stop</button>
+        <button class="tab-btn" data-tab="t-full">full my_pmd.c</button>
+      </div>
+      <div class="tab-panel" data-tab="t-ops"><div class="code-block">
+  <div class="code-head"><span class="file">code/my_pmd.c &middot; lines 597-618</span><span class="lang">C</span></div>
+<pre data-lines data-start="597"><code class="language-c">static const struct eth_dev_ops toy_ops = {
+	.dev_configure     = toy_dev_configure,
+	.dev_start         = toy_dev_start,
+	.dev_stop          = toy_dev_stop,
+	.dev_close         = toy_dev_close,
+	.dev_infos_get     = toy_dev_infos_get,
+	.link_update       = toy_link_update,
+	.rx_queue_setup    = toy_rx_queue_setup,
+	.tx_queue_setup    = toy_tx_queue_setup,
+	.rx_queue_release  = toy_rx_queue_release,
+	.tx_queue_release  = toy_tx_queue_release,
+	.tx_done_cleanup   = toy_tx_done_cleanup,
+	.stats_get         = toy_stats_get,
+	.stats_reset       = toy_stats_reset,
+	.rxq_info_get      = toy_rxq_info_get,
+	.rx_burst_mode_get = toy_burst_mode_get,
+	.tx_burst_mode_get = toy_burst_mode_get,
+#ifdef TOY_XSTATS
+	.xstats_get        = toy_xstats_get,
+	.xstats_get_names  = toy_xstats_get_names,
+#endif
+};</code></pre>
+</div></div>
+      <div class="tab-panel" data-tab="t-tx"><div class="code-block">
+  <div class="code-head"><span class="file">code/my_pmd.c &middot; lines 185-239</span><span class="lang">C</span></div>
+<pre data-lines data-start="185"><code class="language-c">static uint32_t
+toy_tx_free_bufs(struct toy_txq *q, uint32_t want)
+{
+	uint32_t freed = 0;
+
+	while (freed &lt; want) {
+		uint16_t used = q-&gt;nb_desc - 1 - q-&gt;nb_free;
+		if (used &lt; q-&gt;rs_thresh)
+			break;
+		uint16_t rs_idx = (q-&gt;next_clean + q-&gt;rs_thresh - 1) % q-&gt;nb_desc;
+		if (!q-&gt;dd[rs_idx])         /* NIC has not reported it yet */
+			break;
+		for (uint16_t k = 0; k &lt; q-&gt;rs_thresh; k++) {
+			uint16_t i = (q-&gt;next_clean + k) % q-&gt;nb_desc;
+			rte_pktmbuf_free_seg(q-&gt;sw_ring[i]);   /* see ch7 */
+			q-&gt;sw_ring[i] = NULL;
+		}
+		q-&gt;dd[rs_idx] = 0;
+		q-&gt;rs[rs_idx] = 0;
+		q-&gt;next_clean = (q-&gt;next_clean + q-&gt;rs_thresh) % q-&gt;nb_desc;
+		q-&gt;nb_free += q-&gt;rs_thresh;
+		freed += q-&gt;rs_thresh;
+	}
+	return freed;
+}
+
+static uint16_t
+toy_tx_burst(void *queue, struct rte_mbuf **pkts, uint16_t nb_pkts)
+{
+	struct toy_txq *q = queue;
+	uint16_t n;
+
+	toy_nic_tx(q);                       /* hardware made progress */
+	if (q-&gt;nb_free &lt; q-&gt;free_thresh)     /* lazy cleanup            */
+		toy_tx_free_bufs(q, UINT32_MAX);
+
+	n = RTE_MIN(nb_pkts, q-&gt;nb_free);
+	for (uint16_t k = 0; k &lt; n; k++) {
+		uint16_t i = q-&gt;tail;
+		/* single-segment packets only (no MULTI_SEGS capability) */
+		q-&gt;sw_ring[i] = pkts[k];
+		q-&gt;bytes += pkts[k]-&gt;pkt_len;
+		q-&gt;dd[i] = 0;
+		/* RS on the last descriptor of every rs_thresh group */
+		q-&gt;rs[i] = ((i + 1) % q-&gt;rs_thresh) == 0;
+		q-&gt;tail = (i + 1) % q-&gt;nb_desc;
+	}
+	q-&gt;nb_free -= n;
+	q-&gt;pkts += n;
+	if (n) {
+		rte_io_wmb();       /* same doorbell rule as on RX */
+		q-&gt;tail_reg = q-&gt;tail;
+		q-&gt;doorbells++;
+	}
+	return n;   /* the caller still owns pkts[n..nb_pkts-1] */</code></pre>
+</div></div>
+      <div class="tab-panel" data-tab="t-start"><div class="code-block">
+  <div class="code-head"><span class="file">code/my_pmd.c &middot; lines 328-371</span><span class="lang">C</span></div>
+<pre data-lines data-start="328"><code class="language-c">toy_dev_start(struct rte_eth_dev *dev)
+{
+	for (uint16_t qi = 0; qi &lt; dev-&gt;data-&gt;nb_rx_queues; qi++) {
+		struct toy_rxq *q = dev-&gt;data-&gt;rx_queues[qi];
+		/* arm every descriptor with an empty buffer (like
+		 * ci_rxq/ice_alloc_rx_queue_mbufs), then write the tail */
+		if (rte_mempool_get_bulk(q-&gt;mp, (void **)q-&gt;sw_ring,
+					 q-&gt;nb_desc) != 0)
+			return -ENOMEM;
+		memset(q-&gt;ring, 0, q-&gt;nb_desc * sizeof(*q-&gt;ring));
+		q-&gt;rx_tail = q-&gt;nic_head = q-&gt;nb_hold = 0;
+		q-&gt;tail_reg = q-&gt;nb_desc - 1;
+		dev-&gt;data-&gt;rx_queue_state[qi] = RTE_ETH_QUEUE_STATE_STARTED;
+	}
+	for (uint16_t qi = 0; qi &lt; dev-&gt;data-&gt;nb_tx_queues; qi++)
+		dev-&gt;data-&gt;tx_queue_state[qi] = RTE_ETH_QUEUE_STATE_STARTED;
+	dev-&gt;data-&gt;dev_link.link_status = RTE_ETH_LINK_UP;
+	return 0;
+}
+
+static int
+toy_dev_stop(struct rte_eth_dev *dev)
+{
+	for (uint16_t qi = 0; qi &lt; dev-&gt;data-&gt;nb_rx_queues; qi++) {
+		struct toy_rxq *q = dev-&gt;data-&gt;rx_queues[qi];
+		for (uint16_t i = 0; i &lt; q-&gt;nb_desc; i++)
+			if (q-&gt;sw_ring[i]) {
+				rte_pktmbuf_free(q-&gt;sw_ring[i]);
+				q-&gt;sw_ring[i] = NULL;
+			}
+		dev-&gt;data-&gt;rx_queue_state[qi] = RTE_ETH_QUEUE_STATE_STOPPED;
+	}
+	for (uint16_t qi = 0; qi &lt; dev-&gt;data-&gt;nb_tx_queues; qi++) {
+		struct toy_txq *q = dev-&gt;data-&gt;tx_queues[qi];
+		for (uint16_t i = 0; i &lt; q-&gt;nb_desc; i++)
+			if (q-&gt;sw_ring[i]) {
+				rte_pktmbuf_free_seg(q-&gt;sw_ring[i]);
+				q-&gt;sw_ring[i] = NULL;
+			}
+		q-&gt;nb_free = q-&gt;nb_desc - 1;
+		q-&gt;tail = q-&gt;tail_reg = q-&gt;nic_head = q-&gt;next_clean = 0;
+		dev-&gt;data-&gt;tx_queue_state[qi] = RTE_ETH_QUEUE_STATE_STOPPED;
+	}
+	dev-&gt;data-&gt;dev_link.link_status = RTE_ETH_LINK_DOWN;</code></pre>
+</div></div>
+      <div class="tab-panel" data-tab="t-full"><pre data-lines><code class="language-c">/* SPDX-License-Identifier: BSD-3-Clause
+ *
+ * my_pmd.c - Chapter 23: "net_toy", a complete software poll mode driver
+ * compiled into the application, plus a small app that drives it.
+ *
+ * The driver half registers on the vdev bus exactly like
+ * drivers/net/null/rte_eth_null.c. Unlike net_null it keeps a real
+ * descriptor ring per queue, so it can implement the descriptor-status
+ * callbacks that no other PMD built here offers:
+ *     rx_queue_count, rx_descriptor_status, tx_descriptor_status,
+ *     tx_done_cleanup
+ * A tiny "toy NIC" inside the driver fills RX descriptors (rate= packets
+ * every time the queue is polled) and completes TX descriptors lazily,
+ * writing DD back only on descriptors that carry the RS bit.
+ *
+ * Build: needs the internal driver headers, which are not installed:
+ *   gcc -O2 -Wall -DALLOW_INTERNAL_API -DALLOW_EXPERIMENTAL_API \
+ *       -I$DPDK_SRC/lib/ethdev -I$DPDK_SRC/drivers/bus/vdev \
+ *       -I$DPDK_SRC/lib/eal/include $(pkg-config --cflags libdpdk) \
+ *       my_pmd.c -o my_pmd $(pkg-config --libs --static libdpdk)
+ * Run:
+ *   ./my_pmd -l 0 --no-pci --no-huge -m 128 --file-prefix=ch23-toy \
+ *       --vdev=net_toy0,pattern=0xab
+ * Build with -DTOY_XSTATS for the exercise 1 solution (driver xstats).
+ */
+#include &lt;stdio.h&gt;
+#include &lt;stdlib.h&gt;
+#include &lt;string.h&gt;
+#include &lt;inttypes.h&gt;
+
+#include &lt;rte_eal.h&gt;
+#include &lt;rte_mbuf.h&gt;
+#include &lt;rte_malloc.h&gt;
+#include &lt;rte_kvargs.h&gt;
+#include &lt;rte_io.h&gt;
+#include &lt;rte_ethdev.h&gt;
+#include &lt;rte_dev.h&gt;
+/* driver-side (internal) headers: struct rte_eth_dev, eth_dev_ops,
+ * rte_eth_vdev_allocate(), struct rte_vdev_driver ... */
+#include &lt;ethdev_driver.h&gt;
+#include &lt;ethdev_vdev.h&gt;
+#include &lt;bus_vdev_driver.h&gt;
+
+/* ===================================================================
+ *                         THE DRIVER (net_toy)
+ * =================================================================== */
+
+#define TOY_ARG_PATTERN "pattern"
+#define TOY_ARG_RATE    "rate"
+#define TOY_PKT_LEN     64
+#define TOY_MAX_QUEUES  4
+
+static const char *const toy_valid_args[] = {
+	TOY_ARG_PATTERN, TOY_ARG_RATE, NULL
+};
+
+struct toy_rx_desc {           /* software stand-in for a HW descriptor */
+	uint16_t len;          /* "write-back": length                  */
+	uint16_t dd;           /* "write-back": descriptor done          */
+};
+
+struct toy_rxq {
+	struct rte_mempool *mp;
+	struct toy_rx_desc *ring;      /* nb_desc descriptors            */
+	struct rte_mbuf **sw_ring;     /* the mbuf behind each descriptor */
+	uint16_t nb_desc, free_thresh;
+	uint16_t rx_tail;      /* driver: next descriptor to look at     */
+	uint16_t nb_hold;      /* driver: refilled but not yet given back */
+	uint16_t tail_reg;     /* "TAIL register": NIC may use [head,tail) */
+	uint16_t nic_head;     /* toy NIC: next descriptor it will fill   */
+	uint16_t rate;         /* toy NIC: packets arriving per poll      */
+	uint8_t pattern;
+	uint16_t port_id, queue_id;
+	uint64_t pkts, bytes, imissed, nombuf, doorbells, seq;
+};
+
+struct toy_txq {
+	struct rte_mbuf **sw_ring;
+	uint8_t *rs, *dd;      /* per descriptor: RS requested, DD written */
+	uint16_t nb_desc, rs_thresh, free_thresh;
+	uint16_t tail;         /* next descriptor the driver writes        */
+	uint16_t tail_reg;     /* last doorbell value                      */
+	uint16_t nic_head;     /* next descriptor the toy NIC sends        */
+	uint16_t next_clean;   /* oldest descriptor still holding an mbuf  */
+	uint16_t nb_free;
+	uint64_t pkts, bytes, doorbells;
+};
+
+struct toy_internals {
+	uint8_t pattern;
+	uint16_t rate;
+	struct rte_ether_addr mac;
+};
+
+/* ---------------- the toy NIC (what hardware would do) ---------------- */
+
+/* RX side: 'rate' packets arrive. Each needs a descriptor the NIC owns;
+ * without one the packet is dropped and counted as imissed. */
+static void
+toy_nic_rx(struct toy_rxq *q)
+{
+	for (uint16_t k = 0; k &lt; q-&gt;rate; k++) {
+		if (q-&gt;nic_head == q-&gt;tail_reg) {   /* no buffer: drop */
+			q-&gt;imissed++;
+			continue;
+		}
+		uint16_t i = q-&gt;nic_head;
+		uint8_t *p = rte_pktmbuf_mtod(q-&gt;sw_ring[i], uint8_t *);
+
+		memset(p, q-&gt;pattern, TOY_PKT_LEN);         /* "DMA" data   */
+		memcpy(p + 8, &amp;q-&gt;seq, sizeof(q-&gt;seq));
+		q-&gt;seq++;
+		q-&gt;ring[i].len = TOY_PKT_LEN;               /* write-back   */
+		/* a device writes DD last; PCIe keeps its writes in order */
+		q-&gt;ring[i].dd = 1;
+		q-&gt;nic_head = (i + 1) % q-&gt;nb_desc;
+	}
+}
+
+/* TX side: send everything up to the last doorbell; write DD back only
+ * where the driver asked for it with RS (that is what saves PCIe writes). */
+static void
+toy_nic_tx(struct toy_txq *q)
+{
+	while (q-&gt;nic_head != q-&gt;tail_reg) {
+		if (q-&gt;rs[q-&gt;nic_head])
+			q-&gt;dd[q-&gt;nic_head] = 1;
+		q-&gt;nic_head = (q-&gt;nic_head + 1) % q-&gt;nb_desc;
+	}
+}
+
+/* ---------------- fast path: burst functions ---------------- */
+
+static uint16_t
+toy_rx_burst(void *queue, struct rte_mbuf **pkts, uint16_t nb_pkts)
+{
+	struct toy_rxq *q = queue;
+	uint16_t nb_rx = 0, id = q-&gt;rx_tail;
+
+	toy_nic_rx(q);      /* the "wire" delivers while we are polled */
+
+	while (nb_rx &lt; nb_pkts &amp;&amp; q-&gt;ring[id].dd) {
+		/* real PMD: rte_io_rmb() here, between reading DD and
+		 * reading the rest of the write-back descriptor */
+		struct rte_mbuf *nmb = rte_mbuf_raw_alloc(q-&gt;mp);
+		if (nmb == NULL) {          /* -&gt; stats.rx_nombuf */
+			q-&gt;nombuf++;
+			break;
+		}
+		struct rte_mbuf *m = q-&gt;sw_ring[id];
+		m-&gt;data_off = RTE_PKTMBUF_HEADROOM;
+		m-&gt;nb_segs = 1;
+		m-&gt;next = NULL;
+		m-&gt;data_len = m-&gt;pkt_len = q-&gt;ring[id].len;
+		m-&gt;port = q-&gt;port_id;
+		m-&gt;ol_flags = 0;
+		m-&gt;packet_type = 0;
+		pkts[nb_rx++] = m;
+		q-&gt;bytes += m-&gt;pkt_len;
+
+		q-&gt;sw_ring[id] = nmb;       /* refill: new buffer, clear DD */
+		q-&gt;ring[id].dd = 0;
+		id = (id + 1) % q-&gt;nb_desc;
+	}
+	q-&gt;rx_tail = id;
+	q-&gt;pkts += nb_rx;
+
+	q-&gt;nb_hold += nb_rx;
+	if (q-&gt;nb_hold &gt; q-&gt;free_thresh) {
+		/* Doorbell. On a real NIC:
+		 *   rte_io_wmb();   descriptor writes before the tail write
+		 *   rte_write32_relaxed(tail, rxq-&gt;qrx_tail);
+		 * i.e. rte_write32(tail, rxq-&gt;qrx_tail). Here the "register"
+		 * is plain memory, so rte_io_wmb() is a no-op placeholder. */
+		rte_io_wmb();
+		q-&gt;tail_reg = (id + q-&gt;nb_desc - 1) % q-&gt;nb_desc;
+		q-&gt;nb_hold = 0;
+		q-&gt;doorbells++;
+	}
+	return nb_rx;
+}
+
+/* free completed TX mbufs, one RS group (rs_thresh descriptors) at a time;
+ * returns the number of mbufs freed */
+static uint32_t
+toy_tx_free_bufs(struct toy_txq *q, uint32_t want)
+{
+	uint32_t freed = 0;
+
+	while (freed &lt; want) {
+		uint16_t used = q-&gt;nb_desc - 1 - q-&gt;nb_free;
+		if (used &lt; q-&gt;rs_thresh)
+			break;
+		uint16_t rs_idx = (q-&gt;next_clean + q-&gt;rs_thresh - 1) % q-&gt;nb_desc;
+		if (!q-&gt;dd[rs_idx])         /* NIC has not reported it yet */
+			break;
+		for (uint16_t k = 0; k &lt; q-&gt;rs_thresh; k++) {
+			uint16_t i = (q-&gt;next_clean + k) % q-&gt;nb_desc;
+			rte_pktmbuf_free_seg(q-&gt;sw_ring[i]);   /* see ch7 */
+			q-&gt;sw_ring[i] = NULL;
+		}
+		q-&gt;dd[rs_idx] = 0;
+		q-&gt;rs[rs_idx] = 0;
+		q-&gt;next_clean = (q-&gt;next_clean + q-&gt;rs_thresh) % q-&gt;nb_desc;
+		q-&gt;nb_free += q-&gt;rs_thresh;
+		freed += q-&gt;rs_thresh;
+	}
+	return freed;
+}
+
+static uint16_t
+toy_tx_burst(void *queue, struct rte_mbuf **pkts, uint16_t nb_pkts)
+{
+	struct toy_txq *q = queue;
+	uint16_t n;
+
+	toy_nic_tx(q);                       /* hardware made progress */
+	if (q-&gt;nb_free &lt; q-&gt;free_thresh)     /* lazy cleanup            */
+		toy_tx_free_bufs(q, UINT32_MAX);
+
+	n = RTE_MIN(nb_pkts, q-&gt;nb_free);
+	for (uint16_t k = 0; k &lt; n; k++) {
+		uint16_t i = q-&gt;tail;
+		/* single-segment packets only (no MULTI_SEGS capability) */
+		q-&gt;sw_ring[i] = pkts[k];
+		q-&gt;bytes += pkts[k]-&gt;pkt_len;
+		q-&gt;dd[i] = 0;
+		/* RS on the last descriptor of every rs_thresh group */
+		q-&gt;rs[i] = ((i + 1) % q-&gt;rs_thresh) == 0;
+		q-&gt;tail = (i + 1) % q-&gt;nb_desc;
+	}
+	q-&gt;nb_free -= n;
+	q-&gt;pkts += n;
+	if (n) {
+		rte_io_wmb();       /* same doorbell rule as on RX */
+		q-&gt;tail_reg = q-&gt;tail;
+		q-&gt;doorbells++;
+	}
+	return n;   /* the caller still owns pkts[n..nb_pkts-1] */
+}
+
+/* ---------------- descriptor status callbacks ---------------- */
+
+static int
+toy_rx_queue_count(void *queue)
+{
+	struct toy_rxq *q = queue;
+	uint16_t i = q-&gt;rx_tail, n = 0;
+
+	while (n &lt; q-&gt;nb_desc &amp;&amp; q-&gt;ring[i].dd) {
+		n++;
+		i = (i + 1) % q-&gt;nb_desc;
+	}
+	return n;
+}
+
+static int
+toy_rx_descriptor_status(void *queue, uint16_t offset)
+{
+	struct toy_rxq *q = queue;
+
+	if (offset &gt;= q-&gt;nb_desc)
+		return -EINVAL;
+	/* the last nb_hold+1 descriptors before rx_tail belong to software */
+	if (offset &gt;= q-&gt;nb_desc - q-&gt;nb_hold - 1)
+		return RTE_ETH_RX_DESC_UNAVAIL;
+	if (q-&gt;ring[(q-&gt;rx_tail + offset) % q-&gt;nb_desc].dd)
+		return RTE_ETH_RX_DESC_DONE;
+	return RTE_ETH_RX_DESC_AVAIL;
+}
+
+static int
+toy_tx_descriptor_status(void *queue, uint16_t offset)
+{
+	struct toy_txq *q = queue;
+	uint32_t d;
+
+	if (offset &gt;= q-&gt;nb_desc)
+		return -EINVAL;
+	/* like ice_tx_descriptor_status(): only RS descriptors get DD, so
+	 * round up to the next RS descriptor and look at that one */
+	d = q-&gt;tail + offset;
+	d = ((d + q-&gt;rs_thresh - 1) / q-&gt;rs_thresh) * q-&gt;rs_thresh;
+	d = (d + q-&gt;nb_desc - 1) % q-&gt;nb_desc;     /* RS sits at group end */
+	if (q-&gt;dd[d] || q-&gt;sw_ring[d] == NULL)
+		return RTE_ETH_TX_DESC_DONE;
+	return RTE_ETH_TX_DESC_FULL;
+}
+
+static int
+toy_tx_done_cleanup(void *queue, uint32_t free_cnt)
+{
+	struct toy_txq *q = queue;
+
+	toy_nic_tx(q);
+	return (int)toy_tx_free_bufs(q, free_cnt ? free_cnt : UINT32_MAX);
+}
+
+/* ---------------- control path: eth_dev_ops ---------------- */
+
+static int
+toy_dev_configure(struct rte_eth_dev *dev __rte_unused)
+{
+	return 0;           /* ethdev already validated the config */
+}
+
+static int
+toy_dev_infos_get(struct rte_eth_dev *dev __rte_unused,
+		  struct rte_eth_dev_info *info)
+{
+	info-&gt;max_mac_addrs = 1;
+	info-&gt;max_rx_pktlen = RTE_ETHER_MAX_LEN;
+	info-&gt;max_rx_queues = TOY_MAX_QUEUES;
+	info-&gt;max_tx_queues = TOY_MAX_QUEUES;
+	info-&gt;min_rx_bufsize = TOY_PKT_LEN;
+	info-&gt;rx_desc_lim = (struct rte_eth_desc_lim){
+		.nb_max = 4096, .nb_min = 32, .nb_align = 8 };
+	info-&gt;tx_desc_lim = info-&gt;rx_desc_lim;
+	info-&gt;default_rxconf.rx_free_thresh = 32;
+	info-&gt;default_txconf.tx_rs_thresh = 32;
+	info-&gt;default_txconf.tx_free_thresh = 32;
+	info-&gt;default_rxportconf.ring_size = 256;
+	info-&gt;default_txportconf.ring_size = 256;
+	return 0;
+}
+
+static int
+toy_dev_start(struct rte_eth_dev *dev)
+{
+	for (uint16_t qi = 0; qi &lt; dev-&gt;data-&gt;nb_rx_queues; qi++) {
+		struct toy_rxq *q = dev-&gt;data-&gt;rx_queues[qi];
+		/* arm every descriptor with an empty buffer (like
+		 * ci_rxq/ice_alloc_rx_queue_mbufs), then write the tail */
+		if (rte_mempool_get_bulk(q-&gt;mp, (void **)q-&gt;sw_ring,
+					 q-&gt;nb_desc) != 0)
+			return -ENOMEM;
+		memset(q-&gt;ring, 0, q-&gt;nb_desc * sizeof(*q-&gt;ring));
+		q-&gt;rx_tail = q-&gt;nic_head = q-&gt;nb_hold = 0;
+		q-&gt;tail_reg = q-&gt;nb_desc - 1;
+		dev-&gt;data-&gt;rx_queue_state[qi] = RTE_ETH_QUEUE_STATE_STARTED;
+	}
+	for (uint16_t qi = 0; qi &lt; dev-&gt;data-&gt;nb_tx_queues; qi++)
+		dev-&gt;data-&gt;tx_queue_state[qi] = RTE_ETH_QUEUE_STATE_STARTED;
+	dev-&gt;data-&gt;dev_link.link_status = RTE_ETH_LINK_UP;
+	return 0;
+}
+
+static int
+toy_dev_stop(struct rte_eth_dev *dev)
+{
+	for (uint16_t qi = 0; qi &lt; dev-&gt;data-&gt;nb_rx_queues; qi++) {
+		struct toy_rxq *q = dev-&gt;data-&gt;rx_queues[qi];
+		for (uint16_t i = 0; i &lt; q-&gt;nb_desc; i++)
+			if (q-&gt;sw_ring[i]) {
+				rte_pktmbuf_free(q-&gt;sw_ring[i]);
+				q-&gt;sw_ring[i] = NULL;
+			}
+		dev-&gt;data-&gt;rx_queue_state[qi] = RTE_ETH_QUEUE_STATE_STOPPED;
+	}
+	for (uint16_t qi = 0; qi &lt; dev-&gt;data-&gt;nb_tx_queues; qi++) {
+		struct toy_txq *q = dev-&gt;data-&gt;tx_queues[qi];
+		for (uint16_t i = 0; i &lt; q-&gt;nb_desc; i++)
+			if (q-&gt;sw_ring[i]) {
+				rte_pktmbuf_free_seg(q-&gt;sw_ring[i]);
+				q-&gt;sw_ring[i] = NULL;
+			}
+		q-&gt;nb_free = q-&gt;nb_desc - 1;
+		q-&gt;tail = q-&gt;tail_reg = q-&gt;nic_head = q-&gt;next_clean = 0;
+		dev-&gt;data-&gt;tx_queue_state[qi] = RTE_ETH_QUEUE_STATE_STOPPED;
+	}
+	dev-&gt;data-&gt;dev_link.link_status = RTE_ETH_LINK_DOWN;
+	return 0;
+}
+
+static void
+toy_rx_queue_release(struct rte_eth_dev *dev, uint16_t qid)
+{
+	struct toy_rxq *q = dev-&gt;data-&gt;rx_queues[qid];
+
+	if (q == NULL)
+		return;
+	rte_free(q-&gt;sw_ring);
+	rte_free(q-&gt;ring);
+	rte_free(q);
+	dev-&gt;data-&gt;rx_queues[qid] = NULL;
+}
+
+static void
+toy_tx_queue_release(struct rte_eth_dev *dev, uint16_t qid)
+{
+	struct toy_txq *q = dev-&gt;data-&gt;tx_queues[qid];
+
+	if (q == NULL)
+		return;
+	rte_free(q-&gt;sw_ring);
+	rte_free(q-&gt;rs);
+	rte_free(q-&gt;dd);
+	rte_free(q);
+	dev-&gt;data-&gt;tx_queues[qid] = NULL;
+}
+
+static int
+toy_rx_queue_setup(struct rte_eth_dev *dev, uint16_t qid, uint16_t nb_desc,
+		   unsigned int socket, const struct rte_eth_rxconf *conf,
+		   struct rte_mempool *mp)
+{
+	struct toy_internals *in = dev-&gt;data-&gt;dev_private;
+	struct toy_rxq *q;
+
+	/* PMD-specific constraint, like ice: ring &gt; 2 * rx_free_thresh */
+	if (nb_desc &lt;= 2 * conf-&gt;rx_free_thresh)
+		return -EINVAL;
+	q = rte_zmalloc_socket("toy_rxq", sizeof(*q), RTE_CACHE_LINE_SIZE, socket);
+	if (q == NULL)
+		return -ENOMEM;
+	q-&gt;ring = rte_zmalloc_socket("toy_rxr", nb_desc * sizeof(*q-&gt;ring),
+				     RTE_CACHE_LINE_SIZE, socket);
+	q-&gt;sw_ring = rte_zmalloc_socket("toy_rxsw", nb_desc * sizeof(void *),
+					RTE_CACHE_LINE_SIZE, socket);
+	if (q-&gt;ring == NULL || q-&gt;sw_ring == NULL) {
+		rte_free(q-&gt;ring);
+		rte_free(q-&gt;sw_ring);
+		rte_free(q);
+		return -ENOMEM;
+	}
+	q-&gt;mp = mp;
+	q-&gt;nb_desc = nb_desc;
+	q-&gt;free_thresh = conf-&gt;rx_free_thresh;
+	q-&gt;rate = in-&gt;rate;
+	q-&gt;pattern = in-&gt;pattern;
+	q-&gt;port_id = dev-&gt;data-&gt;port_id;
+	q-&gt;queue_id = qid;
+	dev-&gt;data-&gt;rx_queues[qid] = q;   /* fp_ops will hand this to rx_burst */
+	return 0;
+}
+
+static int
+toy_tx_queue_setup(struct rte_eth_dev *dev, uint16_t qid, uint16_t nb_desc,
+		   unsigned int socket, const struct rte_eth_txconf *conf)
+{
+	struct toy_txq *q;
+	uint16_t rs = conf-&gt;tx_rs_thresh ? conf-&gt;tx_rs_thresh : 32;
+	uint16_t fr = conf-&gt;tx_free_thresh ? conf-&gt;tx_free_thresh : 32;
+
+	/* the rules from doc/guides/prog_guide/ethdev/ethdev.rst */
+	if (rs &gt; fr || fr &gt;= nb_desc - 3 || nb_desc % rs)
+		return -EINVAL;
+	q = rte_zmalloc_socket("toy_txq", sizeof(*q), RTE_CACHE_LINE_SIZE, socket);
+	if (q == NULL)
+		return -ENOMEM;
+	q-&gt;sw_ring = rte_zmalloc_socket(NULL, nb_desc * sizeof(void *), 0, socket);
+	q-&gt;rs = rte_zmalloc_socket(NULL, nb_desc, 0, socket);
+	q-&gt;dd = rte_zmalloc_socket(NULL, nb_desc, 0, socket);
+	if (!q-&gt;sw_ring || !q-&gt;rs || !q-&gt;dd) {
+		rte_free(q-&gt;sw_ring);
+		rte_free(q-&gt;rs);
+		rte_free(q-&gt;dd);
+		rte_free(q);
+		return -ENOMEM;
+	}
+	q-&gt;nb_desc = nb_desc;
+	q-&gt;rs_thresh = rs;
+	q-&gt;free_thresh = fr;
+	q-&gt;nb_free = nb_desc - 1;
+	dev-&gt;data-&gt;tx_queues[qid] = q;
+	return 0;
+}
+
+static int
+toy_link_update(struct rte_eth_dev *dev __rte_unused, int wait __rte_unused)
+{
+	return 0;   /* link state lives in dev-&gt;data-&gt;dev_link already */
+}
+
+static int
+toy_stats_get(struct rte_eth_dev *dev, struct rte_eth_stats *st,
+	      struct eth_queue_stats *qst)
+{
+	/* 26.11: per-queue numbers go into 'qst' (shown as xstats) */
+	for (uint16_t i = 0; i &lt; dev-&gt;data-&gt;nb_rx_queues; i++) {
+		struct toy_rxq *q = dev-&gt;data-&gt;rx_queues[i];
+		st-&gt;ipackets += q-&gt;pkts;
+		st-&gt;ibytes += q-&gt;bytes;
+		st-&gt;imissed += q-&gt;imissed;
+		st-&gt;rx_nombuf += q-&gt;nombuf;
+		if (qst) {
+			qst[i].q_ipackets = q-&gt;pkts;
+			qst[i].q_ibytes = q-&gt;bytes;
+		}
+	}
+	for (uint16_t i = 0; i &lt; dev-&gt;data-&gt;nb_tx_queues; i++) {
+		struct toy_txq *q = dev-&gt;data-&gt;tx_queues[i];
+		st-&gt;opackets += q-&gt;pkts;
+		st-&gt;obytes += q-&gt;bytes;
+		if (qst) {
+			qst[i].q_opackets = q-&gt;pkts;
+			qst[i].q_obytes = q-&gt;bytes;
+		}
+	}
+	return 0;
+}
+
+static int
+toy_stats_reset(struct rte_eth_dev *dev)
+{
+	for (uint16_t i = 0; i &lt; dev-&gt;data-&gt;nb_rx_queues; i++) {
+		struct toy_rxq *q = dev-&gt;data-&gt;rx_queues[i];
+		q-&gt;pkts = q-&gt;bytes = q-&gt;imissed = q-&gt;nombuf = q-&gt;doorbells = 0;
+	}
+	for (uint16_t i = 0; i &lt; dev-&gt;data-&gt;nb_tx_queues; i++) {
+		struct toy_txq *q = dev-&gt;data-&gt;tx_queues[i];
+		q-&gt;pkts = q-&gt;bytes = q-&gt;doorbells = 0;
+	}
+	return 0;
+}
+
+static void
+toy_rxq_info_get(struct rte_eth_dev *dev, uint16_t qid,
+		 struct rte_eth_rxq_info *qinfo)
+{
+	struct toy_rxq *q = dev-&gt;data-&gt;rx_queues[qid];
+
+	qinfo-&gt;mp = q-&gt;mp;
+	qinfo-&gt;nb_desc = q-&gt;nb_desc;
+	qinfo-&gt;conf.rx_free_thresh = q-&gt;free_thresh;
+	qinfo-&gt;rx_buf_size = rte_pktmbuf_data_room_size(q-&gt;mp) -
+			     RTE_PKTMBUF_HEADROOM;
+}
+
+static int
+toy_burst_mode_get(struct rte_eth_dev *dev __rte_unused,
+		   uint16_t qid __rte_unused, struct rte_eth_burst_mode *mode)
+{
+	snprintf(mode-&gt;info, sizeof(mode-&gt;info), "Scalar (toy, 1 desc/iter)");
+	return 0;
+}
+
+#ifdef TOY_XSTATS
+/* Exercise 1 solution: driver-specific extended statistics. ethdev puts
+ * these after the generic ones (rx_good_packets ...) and the per-queue
+ * ones it builds from stats_get's qstats (RTE_ETH_DEV_AUTOFILL_QUEUE_XSTATS). */
+static const char *const toy_xstat_names[] = {
+	"rx_doorbells", "tx_doorbells", "rx_desc_done_now",
+};
+
+static int
+toy_xstats_get_names(struct rte_eth_dev *dev __rte_unused,
+		     struct rte_eth_xstat_name *names, unsigned int size)
+{
+	unsigned int n = RTE_DIM(toy_xstat_names);
+
+	if (names == NULL || size &lt; n)
+		return n;
+	for (unsigned int i = 0; i &lt; n; i++)
+		snprintf(names[i].name, sizeof(names[i].name), "%s",
+			 toy_xstat_names[i]);
+	return n;
+}
+
+static int
+toy_xstats_get(struct rte_eth_dev *dev, struct rte_eth_xstat *xs,
+	       unsigned int n)
+{
+	unsigned int cnt = RTE_DIM(toy_xstat_names);
+	uint64_t v[3] = {0, 0, 0};
+
+	if (xs == NULL || n &lt; cnt)
+		return cnt;
+	for (uint16_t i = 0; i &lt; dev-&gt;data-&gt;nb_rx_queues; i++) {
+		v[0] += ((struct toy_rxq *)dev-&gt;data-&gt;rx_queues[i])-&gt;doorbells;
+		v[2] += toy_rx_queue_count(dev-&gt;data-&gt;rx_queues[i]);
+	}
+	for (uint16_t i = 0; i &lt; dev-&gt;data-&gt;nb_tx_queues; i++)
+		v[1] += ((struct toy_txq *)dev-&gt;data-&gt;tx_queues[i])-&gt;doorbells;
+	for (unsigned int i = 0; i &lt; cnt; i++) {
+		xs[i].id = i;      /* ethdev renumbers these */
+		xs[i].value = v[i];
+	}
+	return cnt;
+}
+#endif
+
+static int
+toy_dev_close(struct rte_eth_dev *dev)
+{
+	if (rte_eal_process_type() != RTE_PROC_PRIMARY)
+		return 0;
+	for (uint16_t i = 0; i &lt; dev-&gt;data-&gt;nb_rx_queues; i++)
+		toy_rx_queue_release(dev, i);
+	for (uint16_t i = 0; i &lt; dev-&gt;data-&gt;nb_tx_queues; i++)
+		toy_tx_queue_release(dev, i);
+	/* mac_addrs points into dev_private: don't let ethdev free it */
+	dev-&gt;data-&gt;mac_addrs = NULL;
+	return 0;
+}
+
+static const struct eth_dev_ops toy_ops = {
+	.dev_configure     = toy_dev_configure,
+	.dev_start         = toy_dev_start,
+	.dev_stop          = toy_dev_stop,
+	.dev_close         = toy_dev_close,
+	.dev_infos_get     = toy_dev_infos_get,
+	.link_update       = toy_link_update,
+	.rx_queue_setup    = toy_rx_queue_setup,
+	.tx_queue_setup    = toy_tx_queue_setup,
+	.rx_queue_release  = toy_rx_queue_release,
+	.tx_queue_release  = toy_tx_queue_release,
+	.tx_done_cleanup   = toy_tx_done_cleanup,
+	.stats_get         = toy_stats_get,
+	.stats_reset       = toy_stats_reset,
+	.rxq_info_get      = toy_rxq_info_get,
+	.rx_burst_mode_get = toy_burst_mode_get,
+	.tx_burst_mode_get = toy_burst_mode_get,
+#ifdef TOY_XSTATS
+	.xstats_get        = toy_xstats_get,
+	.xstats_get_names  = toy_xstats_get_names,
+#endif
+};
+
+/* ---------------- probe / remove: the bus calls these ---------------- */
+
+static int
+toy_parse_u16(const char *key __rte_unused, const char *value, void *out)
+{
+	char *end;
+	unsigned long v = strtoul(value, &amp;end, 0);
+
+	if (*value == '\0' || *end != '\0' || v &gt; UINT16_MAX)
+		return -EINVAL;
+	*(uint16_t *)out = (uint16_t)v;
+	return 0;
+}
+
+static int
+toy_probe(struct rte_vdev_device *vdev)
+{
+	const char *name = rte_vdev_device_name(vdev);   /* "net_toy0" */
+	const char *args = rte_vdev_device_args(vdev);   /* "pattern=0xab" */
+	uint16_t pattern = 0x5a, rate = 8;
+	struct rte_eth_dev *eth_dev;
+	struct toy_internals *in;
+
+	printf("[net_toy] probe(%s, \"%s\")\n", name, args);
+
+	/* 1. devargs, validated against the list of known keys */
+	if (args &amp;&amp; *args) {
+		struct rte_kvargs *kv = rte_kvargs_parse(args, toy_valid_args);
+		if (kv == NULL)
+			return -EINVAL;           /* unknown key or bad syntax */
+		if (rte_kvargs_process(kv, TOY_ARG_PATTERN, toy_parse_u16, &amp;pattern) &lt; 0 ||
+		    rte_kvargs_process(kv, TOY_ARG_RATE, toy_parse_u16, &amp;rate) &lt; 0 ||
+		    pattern &gt; 0xff) {
+			rte_kvargs_free(kv);
+			return -EINVAL;
+		}
+		rte_kvargs_free(kv);
+	}
+
+	/* 2. a port: rte_eth_devices[] slot + shared rte_eth_dev_data +
+	 *    zeroed private area of the size we ask for */
+	eth_dev = rte_eth_vdev_allocate(vdev, sizeof(*in));
+	if (eth_dev == NULL)
+		return -ENOMEM;
+
+	/* 3. fill the shared data and private area */
+	in = eth_dev-&gt;data-&gt;dev_private;
+	in-&gt;pattern = (uint8_t)pattern;
+	in-&gt;rate = rate;
+	rte_eth_random_addr(in-&gt;mac.addr_bytes);
+	eth_dev-&gt;data-&gt;mac_addrs = &amp;in-&gt;mac;
+	eth_dev-&gt;data-&gt;dev_link = (struct rte_eth_link){
+		.link_speed = RTE_ETH_SPEED_NUM_10G,
+		.link_duplex = RTE_ETH_LINK_FULL_DUPLEX,
+		.link_autoneg = RTE_ETH_LINK_FIXED,
+		.link_status = RTE_ETH_LINK_DOWN,
+	};
+	eth_dev-&gt;data-&gt;promiscuous = 1;
+	eth_dev-&gt;data-&gt;dev_flags |= RTE_ETH_DEV_AUTOFILL_QUEUE_XSTATS;
+
+	/* 4. control-path ops and fast-path functions. A hardware PMD picks
+	 *    its burst functions later (dev_configure/dev_start), once it
+	 *    knows the offloads: that is the vector/scalar path selection.
+	 *    ethdev copies them into rte_eth_fp_ops[port] in dev_start. */
+	eth_dev-&gt;dev_ops = &amp;toy_ops;
+	eth_dev-&gt;rx_pkt_burst = toy_rx_burst;
+	eth_dev-&gt;tx_pkt_burst = toy_tx_burst;
+	eth_dev-&gt;rx_queue_count = toy_rx_queue_count;
+	eth_dev-&gt;rx_descriptor_status = toy_rx_descriptor_status;
+	eth_dev-&gt;tx_descriptor_status = toy_tx_descriptor_status;
+
+	/* 5. publish the port: state ATTACHED, RTE_ETH_EVENT_NEW fires */
+	rte_eth_dev_probing_finish(eth_dev);
+	printf("[net_toy] port %u ready: pattern=0x%02x rate=%u pkts/poll\n",
+	       eth_dev-&gt;data-&gt;port_id, pattern, rate);
+	return 0;
+}
+
+static int
+toy_remove(struct rte_vdev_device *vdev)
+{
+	struct rte_eth_dev *eth_dev =
+		rte_eth_dev_allocated(rte_vdev_device_name(vdev));
+
+	if (eth_dev == NULL)
+		return 0;                 /* already closed by the app */
+	toy_dev_close(eth_dev);
+	return rte_eth_dev_release_port(eth_dev);
+}
+
+static struct rte_vdev_driver toy_drv = {
+	.probe = toy_probe,
+	.remove = toy_remove,
+};
+
+/* A constructor (runs before main) adds toy_drv to the vdev bus' driver
+ * list under the name "net_toy"; --vdev=net_toy0 then matches it. */
+RTE_PMD_REGISTER_VDEV(net_toy, toy_drv);
+RTE_PMD_REGISTER_PARAM_STRING(net_toy, "pattern=&lt;0-255&gt; rate=&lt;int&gt;");
+
+/* ===================================================================
+ *                      THE APPLICATION (uses only rte_ethdev.h)
+ * =================================================================== */
+
+#define NB_DESC 64
+
+static int
+new_port_cb(uint16_t port, enum rte_eth_event_type ev __rte_unused,
+	    void *cb_arg __rte_unused, void *ret_param __rte_unused)
+{
+	printf("[app] RTE_ETH_EVENT_NEW for port %u\n", port);
+	return 0;
+}
+
+/* one character per RX descriptor, from offset 0 (next to receive) */
+static void
+ring_map(uint16_t port, char *buf)
+{
+	for (uint16_t o = 0; o &lt; NB_DESC; o++) {
+		int s = rte_eth_rx_descriptor_status(port, 0, o);
+		buf[o] = s == RTE_ETH_RX_DESC_DONE ? 'D' :
+			 s == RTE_ETH_RX_DESC_AVAIL ? '.' :
+			 s == RTE_ETH_RX_DESC_UNAVAIL ? 'u' : '?';
+	}
+	buf[NB_DESC] = '\0';
+}
+
+static void
+print_stats(uint16_t port)
+{
+	struct rte_eth_stats st;
+
+	if (rte_eth_stats_get(port, &amp;st) == 0)
+		printf("stats: ipackets=%" PRIu64 " imissed=%" PRIu64
+		       " rx_nombuf=%" PRIu64 " opackets=%" PRIu64 "\n",
+		       st.ipackets, st.imissed, st.rx_nombuf, st.opackets);
+}
+
+int
+main(int argc, char **argv)
+{
+	struct rte_mbuf *pkts[256];
+	unsigned int held = 0;
+	uint16_t port;
+	char map[NB_DESC + 1];
+
+	/* Trying to catch the NEW event of the --vdev probe by registering
+	 * before rte_eal_init() does not work: the callback node is allocated
+	 * with rte_zmalloc(), and there is no DPDK heap yet. */
+	printf("[app] callback_register before rte_eal_init() = %d\n",
+	       rte_eth_dev_callback_register(RTE_ETH_ALL, RTE_ETH_EVENT_NEW,
+					     new_port_cb, NULL));
+	if (rte_eal_init(argc, argv) &lt; 0)
+		rte_exit(EXIT_FAILURE, "EAL init failed\n");
+	if (rte_eth_dev_get_port_by_name("net_toy0", &amp;port) != 0)
+		rte_exit(EXIT_FAILURE, "no net_toy0: pass --vdev=net_toy0\n");
+
+	/* After init it works; hot-plug a second toy port to see the
+	 * whole probe path run again: bus -&gt; toy_probe -&gt; NEW event. */
+	rte_eth_dev_callback_register(RTE_ETH_ALL, RTE_ETH_EVENT_NEW,
+				      new_port_cb, NULL);
+	if (rte_dev_probe("net_toy1,pattern=0xcd,rate=2") == 0) {
+		uint16_t p1;
+		if (rte_eth_dev_get_port_by_name("net_toy1", &amp;p1) == 0) {
+			rte_eth_dev_close(p1);      /* never started */
+			printf("[app] hot-unplug net_toy1: %d\n",
+			       rte_eal_hotplug_remove("vdev", "net_toy1"));
+		}
+	}
+
+	struct rte_eth_dev_info info;
+	if (rte_eth_dev_info_get(port, &amp;info) != 0)
+		rte_exit(EXIT_FAILURE, "dev_info\n");
+	printf("[app] port %u driver=%s rx_desc_lim=[%u..%u align %u] "
+	       "default rx_free_thresh=%u\n", port, info.driver_name,
+	       info.rx_desc_lim.nb_min, info.rx_desc_lim.nb_max,
+	       info.rx_desc_lim.nb_align, info.default_rxconf.rx_free_thresh);
+
+	struct rte_mempool *mp = rte_pktmbuf_pool_create("toy_pool", 1023, 32,
+			0, RTE_MBUF_DEFAULT_BUF_SIZE, rte_socket_id());
+	struct rte_eth_conf conf = {0};
+	struct rte_eth_rxconf rxc = info.default_rxconf;
+	struct rte_eth_txconf txc = info.default_txconf;
+	rxc.rx_free_thresh = 16;
+	txc.tx_rs_thresh = 8;
+	txc.tx_free_thresh = 16;
+	if (mp == NULL || rte_eth_dev_configure(port, 1, 1, &amp;conf) != 0)
+		rte_exit(EXIT_FAILURE, "configure\n");
+
+	/* a PMD constraint at work: 64 descriptors with rx_free_thresh 32
+	 * is rejected by our rx_queue_setup (needs ring &gt; 2 * thresh) */
+	struct rte_eth_rxconf bad = rxc;
+	bad.rx_free_thresh = 32;
+	printf("[app] rx_queue_setup(64 desc, rx_free_thresh=32) = %d\n",
+	       rte_eth_rx_queue_setup(port, 0, NB_DESC, 0, &amp;bad, mp));
+	if (rte_eth_rx_queue_setup(port, 0, NB_DESC, 0, &amp;rxc, mp) != 0 ||
+	    rte_eth_tx_queue_setup(port, 0, NB_DESC, 0, &amp;txc) != 0 ||
+	    rte_eth_dev_start(port) != 0)
+		rte_exit(EXIT_FAILURE, "queue setup / start\n");
+
+	struct rte_eth_burst_mode bm;
+	struct rte_eth_rxq_info qi;
+	if (rte_eth_rx_burst_mode_get(port, 0, &amp;bm) == 0)
+		printf("[app] rx burst mode: %s\n", bm.info);
+	if (rte_eth_rx_queue_info_get(port, 0, &amp;qi) == 0)
+		printf("[app] rxq0: nb_desc=%u rx_free_thresh=%u buf=%u B\n",
+		       qi.nb_desc, qi.conf.rx_free_thresh, qi.rx_buf_size);
+
+	/* --- phase A: poll 4 at a time while 8 arrive per poll ------- */
+	printf("\nphase A: rx_burst(4) per poll; the toy NIC delivers rate= packets per poll\n");
+	printf("poll got count  ring (offset 0 = next to receive; D=done .=avail u=sw-held)\n");
+	for (int i = 1; i &lt;= 18; i++) {
+		uint16_t n = rte_eth_rx_burst(port, 0, pkts + held, 4);
+		held += n;
+		ring_map(port, map);
+		if (i &lt;= 3 || i &gt;= 14 || i == 8)
+			printf("%4d %3u %5d  %s\n", i, n,
+			       rte_eth_rx_queue_count(port, 0), map);
+		else if (i == 4)
+			printf("   ...\n");
+	}
+	printf("first packet: len=%u byte0=0x%02x\n", pkts[0]-&gt;pkt_len,
+	       *rte_pktmbuf_mtod(pkts[0], uint8_t *));
+	print_stats(port);
+
+	/* --- phase B: catch up with big bursts ------------------------ */
+	printf("\nphase B: rx_burst(32) until the queue is empty\n");
+	rte_pktmbuf_free_bulk(pkts, held);      /* drop what phase A got */
+	for (int i = 1; i &lt;= 3; i++) {
+		uint16_t n = rte_eth_rx_burst(port, 0, pkts, 32);
+		ring_map(port, map);
+		printf("%4d %3u %5d  %s\n", i, n,
+		       rte_eth_rx_queue_count(port, 0), map);
+		rte_pktmbuf_free_bulk(pkts, n);
+	}
+
+	/* --- phase C: transmit, watch RS/DD and lazy cleanup ---------- */
+	held = 0;
+	while (held &lt; 60)
+		held += rte_eth_rx_burst(port, 0, pkts + held, 60 - held);
+	printf("\nphase C: tx_burst %u packets, 5 per call (tx ring 64, "
+	       "tx_rs_thresh=8, tx_free_thresh=16)\n", held);
+	printf("mbufs in use before TX: %u (64 armed in the RX ring + %u held)\n",
+	       rte_mempool_in_use_count(mp), held);
+	unsigned int sent = 0;
+	for (int call = 1; sent &lt; held; call++) {
+		uint16_t n = rte_eth_tx_burst(port, 0, pkts + sent,
+					      RTE_MIN(5u, held - sent));
+		sent += n;
+		if (call % 3 == 0 || sent == held)
+			printf("  after call %2d: sent=%2u  mbufs in use=%u\n",
+			       call, sent, rte_mempool_in_use_count(mp));
+	}
+	printf("tx descriptor status at offsets 0,8,16,24,32,40,48,56: ");
+	for (int o = 0; o &lt; 64; o += 8) {
+		int s = rte_eth_tx_descriptor_status(port, 0, o);
+		printf("%s ", s == RTE_ETH_TX_DESC_DONE ? "DONE" :
+			      s == RTE_ETH_TX_DESC_FULL ? "FULL" : "?");
+	}
+	printf("\n");
+	printf("rte_eth_tx_done_cleanup(port, 0, 0) freed %d mbufs\n",
+	       rte_eth_tx_done_cleanup(port, 0, 0));
+	printf("mbufs in use after cleanup: %u (64 armed in the RX ring, the rest wait for an RS bit)\n",
+	       rte_mempool_in_use_count(mp));
+	print_stats(port);
+
+#ifdef TOY_XSTATS
+	int nx = rte_eth_xstats_get_names(port, NULL, 0);
+	struct rte_eth_xstat_name *xn = calloc(nx, sizeof(*xn));
+	struct rte_eth_xstat *xv = calloc(nx, sizeof(*xv));
+	if (xn &amp;&amp; xv &amp;&amp; rte_eth_xstats_get_names(port, xn, nx) == nx &amp;&amp;
+	    rte_eth_xstats_get(port, xv, nx) == nx) {
+		printf("\nxstats (%d):\n", nx);
+		for (int i = 0; i &lt; nx; i++)
+			printf("  %-22s %" PRIu64 "\n", xn[xv[i].id].name, xv[i].value);
+	}
+	free(xn);
+	free(xv);
+#endif
+
+	rte_eth_dev_stop(port);
+	rte_eth_dev_close(port);
+	printf("\nmbufs in use after stop+close: %u\n", rte_mempool_in_use_count(mp));
+	rte_mempool_free(mp);
+	rte_eal_cleanup();
+	return 0;
+}</code></pre></div>
+    </div>
+
+    <h3 id="toy-run">Running it</h3>
+    <div class="terminal" data-copy>
+  <div class="term-bar"><span class="title">code/expected_output.txt (section 2)</span></div>
+<pre><span class="dim">########## 2. my_pmd: the net_toy PMD and an app that drives it</span>
+
+<span class="prompt">$ </span><span class="cmd">./my_pmd -l 0 --no-pci --no-huge -m 128 --file-prefix=ch23-toy --vdev=net_toy0,pattern=0xab</span>
+[app] callback_register before rte_eal_init() <span class="hl">= -12</span>
+<span class="dim">EAL: Detected CPU lcores: 4</span>
+<span class="dim">EAL: Detected NUMA nodes: 1</span>
+<span class="dim">EAL: Detected static linkage of DPDK</span>
+<span class="dim">EAL: Multi-process socket /var/run/dpdk/ch23-toy/mp_socket</span>
+<span class="dim">EAL: Selected IOVA mode 'VA'</span>
+[net_toy] probe(net_toy0, "pattern=0xab")
+[net_toy] port 0 ready: pattern=0xab rate=8 pkts/poll
+[net_toy] probe(net_toy1, "pattern=0xcd,rate=2")
+[app] RTE_ETH_EVENT_NEW for port 1
+[net_toy] port 1 ready: pattern=0xcd rate=2 pkts/poll
+[app] hot-unplug net_toy1: 0
+[app] port 0 driver=net_toy rx_desc_lim=[32..4096 align 8] default rx_free_thresh=32
+[app] rx_queue_setup(64 desc, rx_free_thresh=32) <span class="hl">= -22</span>
+[app] rx burst mode: Scalar (toy, 1 desc/iter)
+[app] rxq0: nb_desc=64 rx_free_thresh=16 buf=2048 B
+
+phase A: rx_burst(4) per poll; the toy NIC delivers rate= packets per poll
+poll got count  ring (offset 0 = next to receive; D=done .=avail u=sw-held)
+   1   4     4  DDDD.......................................................uuuuu
+   2   4     8  DDDDDDDD...............................................uuuuuuuuu
+   3   4    12  DDDDDDDDDDDD.......................................uuuuuuuuuuuuu
+   ...
+   8   4    32  DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD...................uuuuuuuuuuuuu
+  14   4    47  DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDuuuuuuuuuuuuuuuuu
+  15   4    43  DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD....................u
+  16   4    47  DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD............uuuuu
+  17   4    51  DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD....uuuuuuuuu
+  18   4    51  DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDuuuuuuuuuuuuu
+first packet: len=64 byte0=0xab
+stats: ipackets=72 imissed=21 rx_nombuf=0 opackets=0
+
+phase B: rx_burst(32) until the queue is empty
+   1  32    19  DDDDDDDDDDDDDDDDDDD............................................u
+   2  27     0  ...............................................................u
+   3   8     0  .......................................................uuuuuuuuu
+
+phase C: tx_burst 60 packets, 5 per call (tx ring 64, tx_rs_thresh=8, tx_free_thresh=16)
+mbufs in use before TX: 124 (64 armed in the RX ring + 60 held)
+  after call  3: sent=15  mbufs in use=124
+  after call  6: sent=30  mbufs in use=124
+  after call  9: sent=45  mbufs in use=124
+  after call 12: sent=60  mbufs in use=76
+tx descriptor status at offsets 0,8,16,24,32,40,48,56: DONE DONE DONE DONE DONE DONE DONE FULL 
+rte_eth_tx_done_cleanup(port, 0, 0) freed 8 mbufs
+mbufs in use after cleanup: 68 (64 armed in the RX ring, the rest wait for an RS bit)
+stats: ipackets=199 imissed=29 rx_nombuf=0 opackets=60
+
+mbufs in use after stop+close: 0</pre>
+</div>
+    <p class="output-caption">Read it top to bottom. <strong>Registering a callback before <code>rte_eal_init()</code> fails with -12 (ENOMEM)</strong>: the callback node comes from <code>rte_zmalloc()</code> and there is no heap yet, so the NEW event of the <code>--vdev</code> probe cannot be caught; hot-plugging <code>net_toy1</code> with <code>rte_dev_probe()</code> after init shows the event. <strong>The PMD rejects 64 descriptors with <code>rx_free_thresh=32</code></strong> (its own <code>nb_desc &gt; 2*thresh</code> rule, copied from ice). In phase A the app takes 4 per poll while 8 arrive, so DD descriptors pile up; at poll 14 the NIC owns nothing (47 D + 17 u, no <code>.</code>) and <code>imissed</code> grows; poll 15 shows a doorbell returning 16 held descriptors. Phase C shows lazy TX cleanup: nothing is freed until free descriptors drop below 16 (call 12 frees 48 mbufs at once), the last group without an RS bit stays attached, and descriptor status shows <code>FULL</code> for the group the NIC has not completed yet.</p>
+
+    <p>A bad devarg fails the probe, but not <code>rte_eal_init()</code>: the EAL logs the failure and carries on, and only the application notices that the port is missing.</p>
+    <div class="terminal" data-copy>
+  <div class="term-bar"><span class="title">code/expected_output.txt (section 3)</span></div>
+<pre><span class="dim">########## 3. my_pmd with a devarg net_toy does not know</span>
+
+<span class="prompt">$ </span><span class="cmd">./my_pmd -l 0 --no-pci --no-huge -m 128 --file-prefix=ch23-toybad --vdev=net_toy0,colour=red</span>
+[app] callback_register before rte_eal_init() <span class="hl">= -12</span>
+<span class="dim">EAL: Detected CPU lcores: 4</span>
+<span class="dim">EAL: Detected NUMA nodes: 1</span>
+<span class="dim">EAL: Detected static linkage of DPDK</span>
+<span class="dim">EAL: Multi-process socket /var/run/dpdk/ch23-toybad/mp_socket</span>
+<span class="dim">EAL: Selected IOVA mode 'VA'</span>
+[net_toy] probe(net_toy0, "colour=red")
+<span class="dim">EAL: <span class="hl">Failed to probe device net_toy0</span></span>
+<span class="dim">EAL: Bus (vdev) probe failed.</span>
+<span class="dim">EAL: Error - exiting with code: 1</span>
+no net_toy0: pass --vdev=net_toy0
+<span class="dim">[exit status 1]</span></pre>
+</div>
+
+    <div class="callout note"><div class="callout-title">Note: out-of-tree drivers and dpdk-pmdinfo.py</div><p><code>RTE_PMD_REGISTER_VDEV</code> also exports a symbol <code>this_pmd_namenet_toy</code>, and <code>RTE_PMD_REGISTER_PARAM_STRING</code> exports the parameter string. In-tree drivers are post-processed by <code>buildtools/pmdinfogen.py</code> at build time into a JSON blob that <code>usertools/dpdk-pmdinfo.py</code> reads. A driver built with plain <code>gcc</code> skips that step, so the tool lists 23 drivers in <code>my_pmd</code> but not <code>net_toy</code>, although <code>nm</code> finds the symbols:</p></div>
+    <div class="terminal" data-copy>
+  <div class="term-bar"><span class="title">code/expected_output.txt (section 4)</span></div>
+<pre><span class="dim">########## 4. is net_toy visible to dpdk-pmdinfo.py?</span>
+<span class="prompt">$ </span><span class="cmd">nm my_pmd | grep -E 'this_pmd_namenet_(toy|null)|net_toy_param'</span>
+00000000003aba30 R __net_toy_param_string_export
+00000000003aeb40 R this_pmd_namenet_null
+00000000003aba50 R this_pmd_namenet_toy
+<span class="prompt">$ </span><span class="cmd">dpdk-pmdinfo.py my_pmd | (names only)</span>
+23 PMDs: baseband_null compress_zlib crypto_null crypto_openssl crypto_scheduler dma_skeleton event_skeleton event_skeleton_pci event_sw net_af_packet net_af_xdp net_bonding net_failsafe net_memif net_null net_pcap net_ring net_tap net_tun net_vhost net_virtio net_virtio_user rawdev_skeleton</pre>
+</div>
+
+    <!-- ============================================================ -->
+    <h2 id="buses"><span class="sec-num">11</span>Buses, PCI and VFIO: how a device reaches a PMD</h2>
+    <p>A PMD never looks for hardware itself. A <span class="key-term">bus</span> driver scans for devices during <code>rte_eal_init()</code>, matches each against the registered drivers of that bus, and calls the matching probe function. You met the vdev bus and devargs in ch9. The 26.11 tree has these buses (<code>drivers/bus/</code>):</p>
+    <div class="table-wrap">
+      <table class="compact">
+        <thead><tr><th>Bus</th><th>Finds devices in</th><th>Matches by</th><th>Examples</th></tr></thead>
+        <tbody>
+          <tr><td><code>pci</code></td><td><code>/sys/bus/pci/devices</code></td><td>vendor/device id table (<code>RTE_PMD_REGISTER_PCI</code> + <code>RTE_PMD_REGISTER_PCI_TABLE</code>)</td><td>ice, i40e, mlx5, virtio-pci</td></tr>
+          <tr><td><code>vdev</code></td><td><code>--vdev</code> arguments, <code>rte_dev_probe()</code></td><td>driver name prefix</td><td>net_null, net_tap, net_toy, crypto_null</td></tr>
+          <tr><td><code>auxiliary</code></td><td><code>/sys/bus/auxiliary</code></td><td>name match</td><td>mlx5 sub-functions</td></tr>
+          <tr><td><code>vmbus</code></td><td>Hyper-V VMBus</td><td>device class GUID</td><td>netvsc (Azure)</td></tr>
+          <tr><td><code>platform</code></td><td><code>/sys/bus/platform</code></td><td>kernel driver name, device name and, new in 26.11, the device-tree <code>compatible</code> string (useful with <code>vfio-platform</code>)</td><td>SoC NICs</td></tr>
+          <tr><td><code>cdx</code></td><td>AMD CDX bus</td><td>vendor/device id</td><td>FPGA functions</td></tr>
+          <tr><td><code>uacce</code></td><td>Linux uacce accelerators</td><td>API name</td><td>HiSilicon accelerators</td></tr>
+          <tr><td><code>fslmc</code>, <code>dpaa</code></td><td>NXP management complex / DPAA</td><td>object type</td><td>dpaa2, dpaa</td></tr>
+          <tr><td><code>ifpga</code></td><td>Intel FPGA AFUs</td><td>AFU id</td><td>ipn3ke</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3 id="pci">PCI in one paragraph</h3>
+    <p>A PCI device exposes <span class="key-term">BARs</span> (base address registers): windows of device memory that the kernel can map into a process. NIC registers, including every queue's tail register, live in one BAR. A store to that mapped address travels over PCIe as a <em>posted write</em> (the CPU does not wait for an answer), which is why doorbells are cheap enough to batch but still too expensive to ring per packet. In the other direction the NIC is a <em>bus master</em>: it reads descriptors and packet data from RAM and writes packets and write-backs into RAM by DMA, using IOVAs (ch4).</p>
+
+    <h3 id="vfio">VFIO, IOMMU and UIO</h3>
+    <p>To drive a PCI device from user space, the process needs two things from the kernel: access to the BARs, and a way to let the device DMA into the process's memory. <code>vfio-pci</code> provides both safely, through the IOMMU:</p>
+    <figure class="diagram">
+      <div class="scroll-x">
+      <svg viewBox="0 0 760 330" role="img" aria-labelledby="f-vfio-t">
+        <title id="f-vfio-t">Three DMA paths: VFIO with IOMMU translating IOVA to physical addresses for group mode and cdev mode, and UIO with the device using physical addresses directly</title>
+        <text class="svg-label bold" x="10" y="20">VFIO group mode</text>
+        <rect class="svg-box c1" x="10" y="30" width="150" height="56"/>
+        <text class="svg-label center small" x="85" y="50">DPDK process</text>
+        <text class="svg-label center small mono" x="85" y="70">/dev/vfio/vfio + /dev/vfio/N</text>
+        <text class="svg-label bold" x="10" y="118">VFIO cdev mode (26.11, IOMMUFD)</text>
+        <rect class="svg-box c1" x="10" y="128" width="150" height="56"/>
+        <text class="svg-label center small" x="85" y="148">DPDK process</text>
+        <text class="svg-label center small mono" x="85" y="168">/dev/vfio/devices/vfioX</text>
+        <text class="svg-label center small mono" x="85" y="200">+ /dev/iommu</text>
+        <rect class="svg-box c6" x="220" y="40" width="150" height="140"/>
+        <text class="svg-label center bold" x="295" y="70">kernel vfio</text>
+        <text class="svg-label center small" x="295" y="92">maps BARs,</text>
+        <text class="svg-label center small" x="295" y="108">programs IOMMU</text>
+        <text class="svg-label center small" x="295" y="124">(DMA map of</text>
+        <text class="svg-label center small" x="295" y="140">hugepages)</text>
+        <rect class="svg-box c4" x="430" y="40" width="110" height="140"/>
+        <text class="svg-label center bold" x="485" y="100">IOMMU</text>
+        <text class="svg-label center small" x="485" y="120">IOVA &#8594; PA</text>
+        <text class="svg-label center small" x="485" y="136">+ permission</text>
+        <rect class="svg-box c4" x="600" y="40" width="150" height="56"/>
+        <text class="svg-label center bold" x="675" y="64">NIC (PF or VF)</text>
+        <text class="svg-label center small" x="675" y="82">DMA with IOVA</text>
+        <rect class="svg-box c2" x="600" y="124" width="150" height="56"/>
+        <text class="svg-label center bold" x="675" y="148">RAM</text>
+        <text class="svg-label center small" x="675" y="166">hugepages</text>
+        <path class="svg-arrow c1" d="M160,58 L218,90"/>
+        <path class="svg-arrow c1" d="M160,156 L218,130"/>
+        <path class="svg-arrow c6" d="M370,110 L428,110"/>
+        <path class="svg-arrow c4" d="M600,68 L542,90"/>
+        <path class="svg-arrow c4" d="M542,130 L598,150"/>
+
+        <text class="svg-label bold" x="10" y="236">UIO (igb_uio, uio_pci_generic) or VFIO no-IOMMU</text>
+        <rect class="svg-box c1" x="10" y="248" width="150" height="56"/>
+        <text class="svg-label center small" x="85" y="270">DPDK process</text>
+        <text class="svg-label center small mono" x="85" y="290">/dev/uioN, IOVA = PA</text>
+        <rect class="svg-box c4" x="600" y="248" width="150" height="56"/>
+        <text class="svg-label center bold" x="675" y="270">NIC</text>
+        <text class="svg-label center small" x="675" y="288">DMA with PA</text>
+        <path class="svg-arrow c4 dashed" d="M600,286 L310,286 L310,212 L598,170"/>
+        <text class="svg-label small" x="330" y="306">no translation, no protection: the device can write anywhere</text>
+      </svg>
+      </div>
+      <figcaption><span class="fig-num"></span>With an IOMMU, the device can only reach memory the process mapped for DMA. UIO and VFIO's no-IOMMU mode give the device raw physical addresses, so a bad descriptor (or a compromised process) can corrupt any memory.</figcaption>
+    </figure>
+    <ul>
+      <li><strong>Group mode</strong> (the classic interface): the container <code>/dev/vfio/vfio</code> plus one file per IOMMU group <code>/dev/vfio/N</code>. All devices in a group must be given to VFIO together.</li>
+      <li><strong>cdev mode</strong>, new in 26.11: per-device character files <code>/dev/vfio/devices/vfioX</code> plus <code>/dev/iommu</code> (IOMMUFD). DPDK picks the mode itself; group mode is preferred whenever <code>/dev/vfio/vfio</code> is usable, and there is no EAL option to force one (<code>doc/guides/linux_gsg/linux_drivers.rst</code>, "VFIO group and cdev modes"). VF tokens in cdev mode need Linux 6.17 or later.</li>
+      <li><strong>No-IOMMU mode</strong> (<code>enable_unsafe_noiommu_mode=1</code>) keeps the VFIO API but without protection; common in VMs without a virtual IOMMU.</li>
+      <li><strong>UIO</strong> (<code>uio_pci_generic</code>, out-of-tree <code>igb_uio</code>) has no IOMMU support, needs IOVA-as-PA, and needs root. Prefer VFIO in all cases.</li>
+      <li><strong>Bifurcated drivers</strong> (mlx5): the kernel driver stays bound and the PMD talks to the hardware through it and the RDMA core. No rebinding at all, and the kernel keeps the netdev.</li>
+    </ul>
+    <p>Since 26.11 the whole <code>rte_vfio_*</code> API is internal. An application that needs to make external memory DMA-able uses the public <code>rte_dev_dma_map()</code> or <code>rte_extmem_register()</code> path (ch4). Interrupts reach the PMD through a <code>struct rte_intr_handle</code> (VFIO eventfds for MSI-X, or UIO's file); in 26.11 <code>rte_intr_instance_alloc()</code> initialises its file descriptors to invalid values instead of zero, and the new <code>rte_intr_fd_close()</code> and <code>rte_intr_dev_fd_close()</code> close them and reset them to -1.</p>
+
+    <h3 id="devbind">dpdk-devbind.py on this machine (read-only)</h3>
+    <p>On a real server you would move a NIC from its kernel driver to <code>vfio-pci</code> with <code>dpdk-devbind.py --bind=vfio-pci 0000:82:00.0</code>. <strong>Never do that with the interface that carries your SSH session.</strong> devbind refuses, and warns with <code>*Active*</code>, for interfaces that have routes; on this VM the only NIC is <code>eth0</code>, a virtio device that carries the session, so this chapter only <em>looks</em>.</p>
+    <div class="terminal" data-copy>
+  <div class="term-bar"><span class="title">code/expected_output.txt (section 7)</span></div>
+<pre><span class="dim">########## 7. dpdk-devbind.py --status (read-only), then the same from sysfs</span>
+<span class="prompt">$ </span><span class="cmd">python3 $DPDK_SRC/usertools/dpdk-devbind.py --status</span>
+'lspci' not found - please install relevant package, e.g. 'pciutils'
+<span class="dim">[exit status 1]</span>
+<span class="prompt">$ </span><span class="cmd">./pci_status.sh</span>
+PCI address   class    vendor device driver       notes
+0000:00:00.0  0x0600   0x8086 0x0d57 none         
+0000:00:01.0  0xffff   0x1af4 0x1045 virtio-pci   
+0000:00:02.0  0x0180   0x1af4 0x1042 virtio-pci   
+0000:00:03.0  0x0180   0x1af4 0x1042 virtio-pci   
+0000:00:04.0  0x0180   0x1af4 0x1042 virtio-pci   
+0000:00:05.0  0x0180   0x1af4 0x1042 virtio-pci   
+0000:00:06.0  0x0180   0x1af4 0x1042 virtio-pci   
+0000:00:07.0  0x0180   0x1af4 0x1042 virtio-pci   
+0000:00:08.0  0x0200   0x1af4 0x1041 virtio-pci   Ethernet controller, carries eth0 (*Active*: never bind it)
+0000:00:09.0  0xffff   0x1af4 0x1053 virtio-pci   
+0000:00:0a.0  0xffff   0x1af4 0x1044 virtio-pci   
+
+BARs of 0000:00:08.0 (start end flags, from /sys/devices/pci0000:00/0000:00:08.0/resource; zero lines omitted):
+  BAR/region 0: 0x0000004000380000 - 0x00000040003fffff flags 0x0000000000140204
+
+IOMMU groups: 0
+/dev/vfio: absent   /dev/iommu: absent
+vfio-pci driver loaded: no</pre>
+</div>
+    <p class="output-caption"><code>dpdk-devbind.py</code> needs <code>lspci</code>, which is not installed, so it stops with a real error. <code>pci_status.sh</code> reads the same facts from sysfs: <code>0000:00:08.0</code> (vendor <code>0x1af4</code> Red Hat/virtio, device <code>0x1041</code> virtio-net, class <code>0x0200</code> Ethernet) carries eth0. Its single memory region is the BAR where the virtio queue notification (doorbell) registers live. There are no IOMMU groups and no <code>/dev/vfio</code>: even if we wanted to, VFIO with an IOMMU is not available in this VM.</p>
+
+    <!-- ============================================================ -->
+    <h2 id="advanced"><span class="sec-num">12</span>Advanced features a PMD can offer</h2>
+    <p>Each of these is an optional set of callbacks; the application checks a capability before using it.</p>
+    <ul>
+      <li><strong>Mbuf recycling</strong> (<code>rte_eth_recycle_mbufs()</code>, stable in 26.11): a forwarding core moves mbufs that a TX queue has finished with directly into an RX queue's refill slots, skipping the mempool. Needs the PMD's <code>recycle_tx_mbufs_reuse</code> and <code>recycle_rx_descriptors_refill</code> hooks (Intel PMDs have them). testpmd has a <code>recycle_mbufs</code> forward mode.</li>
+      <li><strong>Hairpin queues</strong> (<code>rte_eth_rx_hairpin_queue_setup()</code>, <code>rte_eth_tx_hairpin_queue_setup()</code>, <code>rte_eth_hairpin_bind()</code>): the NIC loops packets from an RX queue to a TX queue without the CPU, usually steered there by rte_flow (ch20).</li>
+      <li><strong>Shared RX queues</strong> (<code>RTE_ETH_DEV_CAPA_RXQ_SHARE</code>, <code>rxconf.share_group</code>): several ports (for example representors) feed one RX queue, so one core polls one ring instead of many.</li>
+      <li><strong>RX interrupts</strong> (<code>intr_conf.rxq = 1</code>, <code>rte_eth_dev_rx_intr_enable()</code>): the PMD arms an interrupt so an idle core can sleep; built from scratch in ch22.</li>
+      <li><strong>Monitor address</strong> (<code>rte_eth_get_monitor_addr()</code>): the PMD tells the power library which descriptor word to watch with UMWAIT, so the core sleeps until the NIC writes DD.</li>
+    </ul>
+
+    <!-- ============================================================ -->
+    <h2 id="qualify"><span class="sec-num">13</span>Choosing and qualifying a NIC</h2>
+    <p>Every PMD in the tree publishes what it claims in <code>doc/guides/nics/features/&lt;pmd&gt;.ini</code> ("Y" supported, "P" partial, often "only on the scalar path"); <code>doc/guides/nics/features.rst</code> defines each feature and the APIs it implies. <code>nic_features.py</code> parses all 75 files:</p>
+    <div class="terminal" data-copy>
+  <div class="term-bar"><span class="title">code/expected_output.txt (section 6)</span></div>
+<pre><span class="dim">########## 6. nic_features.py: parse doc/guides/nics/features/*.ini</span>
+<span class="prompt">$ </span><span class="cmd">python3 -I nic_features.py $DPDK_SRC/doc/guides/nics/features &gt; features.json</span>
+75 PMD .ini files, 71 features, 68 flow items, 66 flow actions
+
+Virtual PMDs built here and what they claim:
+  af_packet   3 features: MTU update, Promiscuous mode, Stats per queue
+  af_xdp      6 features: Power mgmt address monitor, MTU update, Promiscuous mode, Timestamp offload, Stats per queue, Multiprocess aware
+  tap        16 features, 6 flow items: Speed capabilities, Link status event, Rx interrupt, Queue start/stop, MTU update, Scattered Rx, Promiscuous mode, Allmulticast mode, Unicast MAC filter, Multicast MAC filter, RSS hash, Flow control, L3 checksum offload, L4 checksum offload, Packet type parsing, Multiprocess aware
+  vhost       4 features: Queue status event, Free Tx mbuf on demand, L4 checksum offload, Extended stats
+  virtio     16 features: Speed capabilities, Link status event, Rx interrupt, MTU update, Scattered Rx, Promiscuous mode, Allmulticast mode, Unicast MAC filter, Multicast MAC filter, RSS hash, RSS key update, RSS reta update, VLAN filter, Extended stats, Stats per queue, Multiprocess aware
+  memif       0 features: 
+  pcap        6 features: Link status event, Queue start/stop, VLAN offload, Timestamp offload, Stats per queue, Multiprocess aware
+  failsafe   16 features: Link status event, Rx interrupt, Fast mbuf free, Queue start/stop, Runtime queue setup, MTU update, Promiscuous mode, Allmulticast mode, Unicast MAC filter, Multicast MAC filter, RSS hash, VMDq, VLAN filter, Flow control, Packet type parsing, Stats per queue
+  null       (no features/null.ini in the tree)
+  ring       (no features/ring.ini in the tree)
+  bonding    (no features/bonding.ini in the tree)
+
+'Descriptor status' claimed by 26 PMDs: atlantic, bnxt, cnxk, cnxk_vec, cnxk_vf, e1000, fm10k, hns3, hns3_vf, i40e, iavf, ice, igb, igb_vf, igc, ionic, ipn3ke, ixgbe, ixgbe_vf, mlx5, ngbe, ngbe_vf, sfc, sxe2, txgbe, txgbe_vf
+features.json: 51744 bytes</pre>
+</div>
+
+    <div class="widget" id="w-nic">
+      <div class="widget-head"><span class="widget-title">NIC feature filter (data: features/*.ini, DPDK 26.11)</span><span class="badge">interactive</span></div>
+      <div class="controls" style="border-top:0;border-bottom:1px solid var(--border)">
+        <label>show <select id="nf-sec"><option value="Features">features</option><option value="rte_flow items">rte_flow items</option><option value="rte_flow actions">rte_flow actions</option></select></label>
+        <label>filter <input type="search" id="nf-q" placeholder="e.g. TSO, vxlan" style="width:9rem"></label>
+        <label><input type="checkbox" id="nf-partial"> count "P" (partial) as yes</label>
+        <button class="btn small" type="button" id="nf-clear">Clear</button>
+        <span class="readout" id="nf-count"></span>
+      </div>
+      <div class="feat-box" id="nf-feats"></div>
+      <div class="chips" id="nf-pmds"></div>
+      <div class="pmd-detail" id="nf-detail">Tick features to keep only the PMDs that claim all of them. Green chips are PMDs built on this machine. Click a chip for its full list.</div>
+    </div>
+
+    <h3 id="vendor">Vendor specifics that decide a deployment</h3>
+    <ul>
+      <li><strong>NVIDIA mlx5</strong> is bifurcated: no <code>vfio-pci</code> binding, the kernel netdev stays, and flow rules decide which traffic DPDK sees. It needs rdma-core libraries at build time and matching firmware.</li>
+      <li><strong>Intel ice</strong> loads a DDP package (Dynamic Device Personalization) from <code>/lib/firmware/intel/ice/ddp/</code>. Without it the probe fails, unless you pass the devarg <code>safe-mode-support=1</code>; then the port comes up in Safe Mode with RSS, checksum offload, flow director and tunnelling disabled (<code>doc/guides/nics/ice.rst</code>). Check the log line at probe time.</li>
+      <li><strong>Firmware and driver versions</strong> must match the PMD's release notes table (<code>doc/guides/nics/ice.rst</code> and others list tested combinations). <code>rte_eth_dev_fw_version_get()</code> reads the running version.</li>
+      <li><strong>SR-IOV VFs</strong> (iavf, mlx5 VF, ixgbe_vf): the PF kernel driver controls trust mode, spoof checking, VF MAC and VLAN. An untrusted VF cannot enter promiscuous mode or add many MACs; set <code>ip link set &lt;pf&gt; vf N trust on</code> on the host. VFs usually have fewer queues and no PFC/FEC control.</li>
+      <li><strong>Vendor APIs</strong> (<code>rte_pmd_ixgbe_*</code>, <code>rte_pmd_i40e_*</code>, <code>rte_pmd_mlx5_*</code>) give access to features ethdev does not model. Each call ties your code to one NIC family; wrap it behind your own interface.</li>
+    </ul>
+
+    <h3 id="checklist">A testpmd qualification checklist</h3>
+    <pre><code class="language-bash">dpdk-testpmd -l 0-2 -a 0000:82:00.0 -- -i --total-num-mbufs=16384 --rxq=2 --txq=2
+testpmd&gt; show port info 0            # driver, speeds, offload capa, desc limits
+testpmd&gt; show port 0 rx_offload capabilities
+testpmd&gt; show rxq info 0 0           # ring size, thresholds, "Burst mode: Vector AVX2"
+testpmd&gt; show port 0 rxq 0 desc 0 status    # descriptor-status support
+testpmd&gt; show port xstats 0          # which counters exist (imissed? per-queue?)
+testpmd&gt; show port 0 module_eeprom decode   # 26.11: SFP/QSFP decoding
+testpmd&gt; flow validate 0 ingress pattern eth / ipv4 / udp / end actions queue index 1 / end
+testpmd&gt; start tx_first              # then check pps and drops under your traffic mix</code></pre>
+
+    <h3 id="knobs">The physical-port knobs</h3>
+    <p>Settings that only matter on a real wire, collected from the ethdev API. On the virtual PMDs here almost all of them return <code>-ENOTSUP</code>; that is the expected and useful result, because capability checking is the skill.</p>
+    <div class="table-wrap">
+      <table class="compact">
+        <thead><tr><th>Knob</th><th>API</th><th>Purpose</th><th>On net_null / tap / ring</th></tr></thead>
+        <tbody>
+          <tr><td>Speed, autoneg</td><td><code>rte_eth_conf.link_speeds</code> (<code>RTE_ETH_LINK_SPEED_FIXED</code> | <code>_25G</code> ...; 1.6T new in 26.11), <code>dev_info.speed_capa</code></td><td>force a speed or limit autonegotiation</td><td>accepted at configure, ignored (link stays 10G)</td></tr>
+          <tr><td>Lanes</td><td><code>rte_eth_speed_lanes_get/set/get_capability()</code></td><td>e.g. 100G as 4x25G or 2x50G</td><td>-ENOTSUP</td></tr>
+          <tr><td>Pause frames</td><td><code>rte_eth_dev_flow_ctrl_get/set()</code></td><td>802.3x flow control: high/low water, pause time</td><td>get works on tap only; set -ENOTSUP</td></tr>
+          <tr><td>PFC</td><td><code>rte_eth_dev_priority_flow_ctrl_set()</code>, <code>_queue_info_get/_queue_configure()</code></td><td>per-priority pause (DCB, RoCE)</td><td>-ENOTSUP</td></tr>
+          <tr><td>FEC</td><td><code>rte_eth_fec_get_capability()</code>, <code>rte_eth_fec_get/set()</code></td><td>RS/BaseR forward error correction; must match the peer</td><td>-ENOTSUP</td></tr>
+          <tr><td>Congestion mgmt</td><td><code>rte_eth_cman_info_get/config_*()</code></td><td>RED on RX queues or mempools in hardware</td><td>-ENOTSUP (logs "Function not implemented")</td></tr>
+          <tr><td>Module EEPROM</td><td><code>rte_eth_dev_get_module_info/eeprom()</code>, experimental <code>rte_eth_module_eeprom_parse()</code></td><td>SFP/QSFP type, vendor, optical power (SFF-8079/8472/8636)</td><td>-ENOTSUP</td></tr>
+          <tr><td>Registers</td><td><code>rte_eth_dev_get_reg_info_ext()</code></td><td>register dump for vendor support</td><td>-ENOTSUP</td></tr>
+          <tr><td>Descriptor dump</td><td><code>rte_eth_rx_descriptor_dump()</code>, <code>rte_eth_tx_descriptor_dump()</code></td><td>raw descriptors, for debugging a stuck ring</td><td>-ENOTSUP</td></tr>
+          <tr><td>Avail threshold</td><td><code>rte_eth_rx_avail_thresh_set()</code> + <code>RTE_ETH_EVENT_RX_AVAIL_THRESH</code></td><td>event when free RX descriptors fall below N%</td><td>-ENOTSUP</td></tr>
+          <tr><td>Applied config</td><td><code>rte_eth_dev_conf_get()</code></td><td>read back the configuration ethdev stored</td><td>works (ethdev, not the PMD)</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="terminal" data-copy>
+  <div class="term-bar"><span class="title">code/expected_output.txt (section 5)</span></div>
+<pre><span class="dim">########## 5. knobs_probe: physical-port knobs on three virtual PMDs</span>
+
+<span class="prompt">$ </span><span class="cmd">./knobs_probe -l 0 --no-pci --no-huge -m 128 --file-prefix=ch23-knob --vdev=net_null0 --vdev=net_tap0,iface=ch23tap1 --vdev=net_ring0</span>
+<span class="dim">EAL: Detected CPU lcores: 4</span>
+<span class="dim">EAL: Detected NUMA nodes: 1</span>
+<span class="dim">EAL: Detected static linkage of DPDK</span>
+<span class="dim">EAL: Multi-process socket /var/run/dpdk/ch23-knob/mp_socket</span>
+<span class="dim">EAL: Selected IOVA mode 'VA'</span>
+<span class="dim">ETHDEV: Function not implemented</span>
+<span class="dim">ETHDEV: Function not implemented</span>
+<span class="dim">ETHDEV: Function not implemented</span>
+
+knob (rte_eth_* call)             | net_null0             | net_tap0              | net_ring0             
+----------------------------------------------------------------------------------------------------------
+dev_info.speed_capa               | speed_capa=0x0        | speed_capa=0x1f4      | speed_capa=0x0        
+configure(link_speeds=FIXED|25G)  | ok                    | ok                    | ok                    
+dev_conf_get                      | link_speeds=0x401     | link_speeds=0x401     | link_speeds=0x401     
+link_get_nowait                   | 10000 Mb/s fixed      | 10000 Mb/s fixed      | 10000 Mb/s fixed      
+speed_lanes_get                   | -ENOTSUP              | -ENOTSUP              | -ENOTSUP              
+flow_ctrl_get (802.3x)            | -ENOTSUP              | ok                    | -ENOTSUP              
+flow_ctrl_set(FULL)               | -ENOTSUP              | -ENOTSUP              | -ENOTSUP              
+pfc_queue_info_get                | -ENOTSUP              | -ENOTSUP              | -ENOTSUP              
+fec_get_capability                | -ENOTSUP              | -ENOTSUP              | -ENOTSUP              
+fec_get                           | -ENOTSUP              | -ENOTSUP              | -ENOTSUP              
+cman_info_get                     | -ENOTSUP              | -ENOTSUP              | -ENOTSUP              
+rx_avail_thresh_set(q0,50%)       | -ENOTSUP              | -ENOTSUP              | -ENOTSUP              
+get_module_info                   | -ENOTSUP              | -ENOTSUP              | -ENOTSUP              
+get_reg_info_ext(size)            | -ENOTSUP              | -ENOTSUP              | -ENOTSUP              
+fw_version_get                    | -ENOTSUP              | -ENOTSUP              | -ENOTSUP              
+rx_descriptor_dump(q0,0,4)        | -ENOTSUP              | -ENOTSUP              | -ENOTSUP              
+rx_queue_count(q0)                | <span class="hl">returns 0</span>             | <span class="hl">returns 0</span>             | <span class="hl">returns 0</span>             
+rx_descriptor_status(q0,0)        | -ENOTSUP              | -ENOTSUP              | -ENOTSUP              
+tx_done_cleanup(q0)               | -ENOTSUP              | -ENOTSUP              | -ENOTSUP              
+rx_queue_info_get                 | -ENOTSUP              | -ENOTSUP              | -ENOTSUP              
+rx_burst_mode_get                 | -ENOTSUP              | -ENOTSUP              | -ENOTSUP              
+
+-ENOTSUP = -95: the PMD leaves that eth_dev_ops callback NULL.
+configure() does not check link_speeds against speed_capa; a
+real PMD applies (or rejects) it in dev_start.</pre>
+</div>
+    <p class="output-caption">Every <code>-ENOTSUP</code> is a NULL slot in that PMD's <code>eth_dev_ops</code>. Two rows deserve a second look: <code>configure(link_speeds=FIXED|25G)</code> succeeds on all three, although <code>speed_capa</code> is 0 on null and ring (ethdev stores the request; the PMD is expected to apply or reject it), and <code>rx_queue_count</code> "returns 0" on PMDs that do not implement it (section 6).</p>
+
+    <!-- ============================================================ -->
+    <h2 id="pitfalls">Common pitfalls</h2>
+    <ul>
+      <li><strong>Doorbell before the descriptors.</strong> Code that writes the tail with a plain store and no <code>rte_io_wmb()</code> works on x86 (strong store ordering) and sends corrupted frames on Arm. Use <code>rte_write32()</code>, or <code>rte_io_wmb()</code> plus <code>rte_write32_relaxed()</code>.</li>
+      <li><strong>Using device barriers between CPUs, or CPU fences for devices.</strong> <code>rte_io_wmb()</code> is a compiler barrier on x86 and only a store barrier elsewhere; between lcores use release/acquire or <code>rte_atomic_thread_fence()</code> (ch14). The removed <code>rte_smp_*mb()</code> must not be replaced with <code>rte_io_*mb()</code> blindly.</li>
+      <li><strong>Reading descriptor fields before checking DD (or without <code>rte_io_rmb()</code> on weakly ordered CPUs).</strong> Symptom: random lengths or flags, rare and impossible to reproduce on x86.</li>
+      <li><strong>An <code>rx_free_thresh</code> that is too large.</strong> Fewer doorbells, but the NIC sees a smaller ring and drops bursts (<code>imissed</code>). Too small, and doorbells cost CPU. Section 5 shows both sides.</li>
+      <li><strong>Losing the vector path without noticing.</strong> One extra offload, a non-power-of-two ring, <code>rx_free_thresh</code> 16, or the default 256-bit SIMD cap silently selects another path. Print <code>rte_eth_rx_burst_mode_get()</code> at start-up.</li>
+      <li><strong>Trusting <code>rte_eth_rx_queue_count()</code> on any PMD.</strong> Without the callback it returns 0, not <code>-ENOTSUP</code>.</li>
+      <li><strong>Calling descriptor-status functions from another lcore</strong> while the owner polls the queue: they read the same unsynchronised ring state as <code>rx_burst</code>.</li>
+      <li><strong>Registering ethdev callbacks before <code>rte_eal_init()</code>.</strong> It returns <code>-ENOMEM</code>; check the return value.</li>
+      <li><strong>Forgetting <code>-DALLOW_INTERNAL_API</code> or the include paths</strong> when building a driver: "ethdev_driver.h: No such file or directory", or errors about <code>__rte_internal</code> symbols. And internal APIs change between releases.</li>
+      <li><strong><code>mac_addrs</code> pointing into <code>dev_private</code></strong> without setting it to NULL in <code>dev_close</code>: <code>rte_eth_dev_release_port()</code> frees both, a double free.</li>
+      <li><strong>Binding the wrong NIC.</strong> <code>dpdk-devbind.py --bind</code> on the interface that carries your SSH session cuts you off. Check for <code>*Active*</code>, and on a VM with one NIC do not bind at all.</li>
+      <li><strong>Using UIO or VFIO no-IOMMU in production.</strong> The device gets physical addresses and can write anywhere in RAM.</li>
+    </ul>
+
+    <!-- ============================================================ -->
+    <h2 id="check">Check your understanding</h2>
+    <div class="quiz" data-quiz>
+      <div class="quiz-head">Five questions</div>
+      <div class="q" data-answer="1" data-explain="The NIC owns [head, tail). With head == tail it has no empty buffer, so it drops the packet in hardware and counts imissed. The driver never sees the packet.">
+        <div class="q-text">The NIC's head has caught up with the tail register. A packet arrives. What happens?</div>
+        <div class="q-opts">
+          <button class="q-opt">The driver counts rx_nombuf and retries later</button>
+          <button class="q-opt">The NIC drops it and counts imissed</button>
+          <button class="q-opt">The NIC overwrites the oldest DD descriptor</button>
+        </div>
+      </div>
+      <div class="q" data-answer="2" data-explain="rte_write32() is rte_io_wmb() followed by rte_write32_relaxed(). The barrier makes the descriptor stores visible to the device before the tail store.">
+        <div class="q-text">Which sequence is a correct TX doorbell on any architecture?</div>
+        <div class="q-opts">
+          <button class="q-opt">rte_write32_relaxed(tail, reg); then write the descriptor</button>
+          <button class="q-opt">write the descriptor; rte_write32_relaxed(tail, reg)</button>
+          <button class="q-opt">write the descriptor; rte_write32(tail, reg)</button>
+          <button class="q-opt">write the descriptor; rte_atomic_thread_fence(acquire); rte_write32_relaxed(tail, reg)</button>
+        </div>
+      </div>
+      <div class="q" data-answer="0" data-explain="The NIC writes DD back only on descriptors with the RS bit, every tx_rs_thresh descriptors, and the PMD frees mbufs in RS groups once free descriptors drop below tx_free_thresh.">
+        <div class="q-text">With tx_rs_thresh = 32, when does the NIC write DD back to a TX descriptor?</div>
+        <div class="q-opts">
+          <button class="q-opt">Only on descriptors that carry the RS bit, one per 32</button>
+          <button class="q-opt">On every descriptor after it is sent</button>
+          <button class="q-opt">Only when the application calls rte_eth_tx_done_cleanup()</button>
+        </div>
+      </div>
+      <div class="q" data-answer="1" data-explain="The default maximum SIMD bitwidth on x86 is 256 (RTE_VECT_DEFAULT_SIMD_BITWIDTH). AVX-512 paths need --force-max-simd-bitwidth=512.">
+        <div class="q-text">An ice port on an AVX-512 CPU reports "Vector AVX2" as its burst mode. The most likely reason?</div>
+        <div class="q-opts">
+          <button class="q-opt">The ring size is not a power of two</button>
+          <button class="q-opt">The EAL caps SIMD width at 256 bits unless told otherwise</button>
+          <button class="q-opt">RSS hash offload is enabled</button>
+        </div>
+      </div>
+      <div class="q" data-answer="2" data-explain="rte_eth_dev_probing_finish() fires RTE_ETH_EVENT_NEW and marks the port ATTACHED. The fast-path pointers reach rte_eth_fp_ops only at rte_eth_dev_start().">
+        <div class="q-text">In a vdev probe function, what does rte_eth_dev_probing_finish() do?</div>
+        <div class="q-opts">
+          <button class="q-opt">Copies rx_pkt_burst into rte_eth_fp_ops so bursts work</button>
+          <button class="q-opt">Allocates the private data area</button>
+          <button class="q-opt">Fires RTE_ETH_EVENT_NEW and marks the port attached</button>
+        </div>
+      </div>
+      <div class="controls"><button class="btn small quiz-reset" type="button">Reset</button></div>
+    </div>
+
+    <!-- ============================================================ -->
+    <h2 id="exercises">Exercises</h2>
+    <div class="exercise">
+      <div class="box-title">Exercise 1 <span class="tag easy">easy</span> xstats in net_toy</div>
+      <p>Add an <code>xstats_get_names</code> / <code>xstats_get</code> pair to <code>net_toy</code> that reports the RX and TX doorbell counts and the current <code>rx_queue_count</code>. Print all xstats from the app. Where in the list do your counters appear, and why are <code>rx_q0_packets</code> and friends already there without any code of yours?</p>
+      <details><summary>Hint</summary><p>Both callbacks return the number of entries when the array is NULL or too small. ethdev appends driver xstats after the generic ones and the per-queue ones it builds from the <code>qstats</code> argument of <code>stats_get</code> when <code>RTE_ETH_DEV_AUTOFILL_QUEUE_XSTATS</code> is set.</p></details>
+      <details><summary>Solution</summary><p>The <code>#ifdef TOY_XSTATS</code> blocks in <code>code/my_pmd.c</code>; <code>make my_pmd_xstats</code> builds it. Real output:</p>
+        <div class="terminal" data-copy>
+  <div class="term-bar"><span class="title">code/expected_output.txt (section 8)</span></div>
+<pre>xstats (15):
+  rx_good_packets        186
+  tx_good_packets        60
+  rx_good_bytes          11904
+  tx_good_bytes          3840
+  rx_missed_errors       0
+  rx_errors              0
+  tx_errors              0
+  rx_mbuf_allocation_errors 0
+  rx_q0_packets          186
+  rx_q0_bytes            11904
+  tx_q0_packets          60
+  tx_q0_bytes            3840
+  rx_doorbells           8
+  tx_doorbells           12
+  rx_desc_done_now       0</pre>
+</div>
+      </details>
+    </div>
+    <div class="exercise">
+      <div class="box-title">Exercise 2 <span class="tag medium">medium</span> Minimise doorbells</div>
+      <p>Using the deterministic model in <code>desc_ring_sim</code> (<code>-- --load=80 --scan --skip-live</code>), find the <code>rx_free_thresh</code> that gives the fewest doorbells per 1000 packets at 80% load without increasing <code>imissed</code>. Then say which value you would actually configure on an ice queue with 256 descriptors, and why.</p>
+      <details><summary>Hint</summary><p>Look for the last row with zero imissed. Then apply the PMD's own rules: <code>nb_desc &gt; 2 * rx_free_thresh</code> and, for vector paths, <code>nb_desc % rx_free_thresh == 0</code> and <code>rx_free_thresh &ge; 32</code>.</p></details>
+      <details><summary>Solution</summary><p><code>code/solutions/min_doorbells.sh</code> picks 168 in the model (5.5 doorbells per 1000 packets, no drops; 176 already drops 11 packets). On real ice with 256 descriptors: 64 (the largest value that keeps the vector path: 256 % 64 == 0 and 256 &gt; 128), giving about 13 doorbells per 1000 packets in the model.</p>
+        <div class="terminal" data-copy>
+  <div class="term-bar"><span class="title">solutions/min_doorbells.sh</span></div>
+<pre>best rx_free_thresh at 80% load: 168 (5.5 doorbells per 1000 packets, imissed 0)</pre>
+</div>
+      </details>
+    </div>
+    <div class="exercise">
+      <div class="box-title">Exercise 3 <span class="tag medium">medium</span> The virtio decision tree</div>
+      <p>Read <code>set_rxtx_funcs()</code> in <code>drivers/net/virtio/virtio_ethdev.c</code> and the code that sets <code>hw-&gt;use_vec_rx</code>, <code>use_inorder_rx</code> and the packed-ring flags. Draw the decision tree that picks the RX function (packed or split ring, vectorized, in-order, mergeable buffers). Check one leaf on this machine with <code>virtio_user</code> and <code>show rxq info</code> after ch24.</p>
+      <details><summary>Hint</summary><p>The first split is <code>virtio_with_packed_queue(hw)</code>. The devargs <code>vectorized=1</code>, <code>in_order</code> and <code>mrg_rxbuf</code>, and the SIMD width, decide the rest.</p></details>
+    </div>
+    <div class="exercise">
+      <div class="box-title">Exercise 4 <span class="tag stretch">stretch</span> One queue, two lcores</div>
+      <p>Explain, using <code>toy_rx_burst()</code> line by line, what goes wrong if two lcores call <code>rte_eth_rx_burst()</code> on the same queue at the same time. Name at least two different failures (one that loses mbufs, one that delivers the same mbuf twice). Why is TX sometimes allowed (<code>RTE_ETH_TX_OFFLOAD_MT_LOCKFREE</code>), and what does net_null do to make that safe?</p>
+    </div>
+
+    <!-- ============================================================ -->
+    <section class="summary-box">
+      <div class="box-title">Summary</div>
+      <ul>
+        <li>An RX ring is shared memory plus one MMIO register. The NIC owns descriptors from its head up to the tail; the driver checks DD, swaps in a fresh mbuf, and returns descriptors in batches with a tail write once <code>nb_hold &gt; rx_free_thresh</code>. When the NIC runs out, it drops and counts <code>imissed</code>.</li>
+        <li>TX asks for completion reports only on RS descriptors and frees mbufs lazily in RS groups below <code>tx_free_thresh</code>; <code>rte_eth_tx_done_cleanup()</code> forces it where implemented.</li>
+        <li>A doorbell is descriptors, then <code>rte_io_wmb()</code>, then the tail store: <code>rte_write32()</code>. Reading a completion is DD, then <code>rte_io_rmb()</code>, then the fields. CPU-to-CPU ordering uses release/acquire or <code>rte_atomic_thread_fence()</code>; 26.11 removed <code>rte_smp_*mb()</code>.</li>
+        <li>Vector paths handle 4 to 8+ descriptors per iteration with loads, one shuffle and bulk re-arm, and are chosen only when offloads, ring size, thresholds, SIMD cap and CPU flags allow; check with <code>rte_eth_rx_burst_mode_get()</code>.</li>
+        <li>A PMD is a bus driver registration, a probe that calls <code>rte_eth_vdev_allocate()</code>, fills <code>rte_eth_dev_data</code>, sets <code>dev_ops</code> and burst functions and ends with <code>rte_eth_dev_probing_finish()</code>. ethdev publishes the burst functions in <code>rte_eth_fp_ops</code> at start.</li>
+        <li>PCI devices reach PMDs through VFIO (group mode or the 26.11 cdev/IOMMUFD mode) with IOMMU protection; <code>rte_vfio_*</code> is internal now, <code>rte_dev_dma_map()</code> is public. Never bind the NIC that carries your session.</li>
+        <li>Qualify a NIC with its features <code>.ini</code>, vendor notes (bifurcated mlx5, ice DDP, firmware), and a capability probe; every <code>-ENOTSUP</code> is a NULL callback.</li>
+      </ul>
+    </section>
+
+    <section class="references">
+      <h2 id="references">References</h2>
+      <ol>
+        <li>Poll Mode Driver architecture, descriptor thresholds <span class="src-path">doc/guides/prog_guide/ethdev/ethdev.rst</span></li>
+        <li>Adding a new driver <span class="src-path">doc/guides/contributing/new_driver.rst</span></li>
+        <li>Feature definitions and per-PMD matrix <span class="src-path">doc/guides/nics/features.rst</span>, <span class="src-path">doc/guides/nics/features/*.ini</span></li>
+        <li>VFIO group and cdev modes, no-IOMMU, binding <span class="src-path">doc/guides/linux_gsg/linux_drivers.rst</span></li>
+        <li>26.11 changes: VFIO cdev, rte_vfio internal, rte_smp_*mb removed, interrupt fds <span class="src-path">doc/guides/rel_notes/release_26_11.rst</span></li>
+        <li>Driver-side ethdev structures <span class="src-path">lib/ethdev/ethdev_driver.h</span>, <span class="src-path">lib/ethdev/ethdev_vdev.h</span>, <span class="src-path">lib/ethdev/rte_ethdev_core.h</span>, <span class="src-path">lib/ethdev/ethdev_private.c</span> (fp_ops)</li>
+        <li>vdev bus driver API <span class="src-path">drivers/bus/vdev/bus_vdev_driver.h</span>; registration macros <span class="src-path">lib/eal/include/dev_driver.h</span></li>
+        <li>MMIO accessors and barriers <span class="src-path">lib/eal/include/generic/rte_io.h</span>, <span class="src-path">lib/eal/x86/include/rte_io.h</span>, <span class="src-path">lib/eal/x86/include/rte_atomic.h</span>, <span class="src-path">lib/eal/arm/include/rte_atomic_64.h</span></li>
+        <li>Reference PMDs <span class="src-path">drivers/net/null/rte_eth_null.c</span>, <span class="src-path">drivers/net/ring/rte_eth_ring.c</span>, <span class="src-path">drivers/net/vhost/rte_eth_vhost.c</span> (rx_queue_count, tx_done_cleanup)</li>
+        <li>Real rings and vector paths <span class="src-path">drivers/net/intel/ice/ice_rxtx.c</span>, <span class="src-path">drivers/net/intel/ice/ice_rxtx_vec_avx2.c</span>, <span class="src-path">drivers/net/intel/common/rx.h</span>, <span class="src-path">drivers/net/intel/common/tx_scalar.h</span></li>
+        <li>Virtio barriers and path selection <span class="src-path">drivers/net/virtio/virtqueue.h</span>, <span class="src-path">drivers/net/virtio/virtio_ethdev.c</span></li>
+        <li>Interrupt handles <span class="src-path">lib/eal/include/rte_interrupts.h</span>; device binding tool <span class="src-path">usertools/dpdk-devbind.py</span>; <span class="src-path">usertools/dpdk-pmdinfo.py</span>, <span class="src-path">buildtools/pmdinfogen.py</span></li>
+        <li>Course research notes: <span class="src-path">research/05-ethdev.md</span> (sections 2.5 and 2.14); plan: <span class="src-path">PLAN.md</span> &sect;23</li>
+      </ol>
+    </section>
+
+    <nav class="chapter-nav" aria-label="Chapter navigation">
+      <a class="prev" href="../22-performance-engineering/index.html"><span class="dir">&larr; Previous</span><span class="ttl">22 &middot; Performance Engineering</span></a>
+      <a class="index" href="../../index.html">Course index</a>
+      <a class="next" href="../24-virtio-vhost-memif/index.html"><span class="dir">Next &rarr;</span><span class="ttl">24 &middot; Virtio, vhost-user and memif</span></a>
+    </nav>
+  </main>
+</div>
+<footer class="site-footer">DPDK from Zero to Expert: Building Fast Packet Processing in User Space &middot; DPDK 26.11</footer>
+
+<script src="../../assets/course.js"></script>
+<script src="features_data.js"></script>
+<script src="ch23.js"></script>
+</body>
+</html>

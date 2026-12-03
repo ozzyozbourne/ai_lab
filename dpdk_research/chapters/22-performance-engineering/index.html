@@ -1,0 +1,1321 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>22 Performance Engineering | DPDK from Zero to Expert</title>
+<meta name="description" content="Measure first, then make a DPDK fast path fast: the cycle budget, batching, cache lines and struct layout, prefetching, branch hints, application SIMD and rte_memcpy, NUMA, CPU isolation, Rx interrupts from scratch, the power API map, profiling without perf, and how to publish numbers honestly.">
+<link rel="stylesheet" href="../../assets/course.css">
+<style>
+  /* ---- chapter 22 specific ---- */
+  .badge.level-expert { color: var(--c5); background: var(--c5-soft); border-color: transparent; }
+  .ch22-series { fill: none; stroke-width: 2.2; }
+  .ch22-series.s1, .ch22-err.s1 { stroke: var(--c1); }
+  .ch22-series.s2, .ch22-err.s2 { stroke: var(--c3); }
+  .ch22-err { stroke-width: 1.2; opacity: .8; }
+  .ch22-dot.s1 { fill: var(--c1); } .ch22-dot.s2 { fill: var(--c3); }
+  .ch22-mem { fill: var(--c5); opacity: .55; }
+  .ch22-mem-ev { fill: var(--c4); opacity: .7; }
+  .ch22-stall { fill: var(--c4); opacity: .35; }
+  .ch22-work { fill: var(--c2); }
+  .ch22-mark { fill: none; stroke: var(--accent); stroke-width: 2.5; }
+  .ch22-pct { stroke: var(--heading); stroke-width: 1.4; stroke-dasharray: 4 3; }
+  .ch22-mean { stroke: var(--pitfall); stroke-width: 2; }
+  .ch22-bad { fill: var(--pitfall); color: var(--pitfall); font-weight: 600; }
+  .ch22-code { fill: var(--text-muted); }
+  .ch22-code-on { fill: var(--accent); font-weight: 700; }
+  .ch22-token { margin: .15rem .2rem .15rem 0; cursor: grab; }
+  .ch22-token.tk-c4 { border-color: var(--c4); } .ch22-token.tk-c2 { border-color: var(--c2); }
+  .ch22-token.tk-c3 { border-color: var(--c3); } .ch22-token.tk-c5 { border-color: var(--c5); }
+  .ch22-token.tk-c1 { border-color: var(--c1); } .ch22-token.tk-c6 { border-color: var(--c6); }
+  .ch22-seg:hover rect { stroke-width: 3; }
+  .ctl-row { display: flex; flex-wrap: wrap; gap: .5rem 1rem; align-items: center; margin: .4rem 0; font-size: .88rem; }
+  .ctl-row label { display: inline-flex; gap: .35rem; align-items: center; }
+  .ctl-row select { font: inherit; padding: .2rem .35rem; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); }
+  .w-note { font-size: .84rem; color: var(--text-muted); margin: .5rem 0 0; }
+  .vm-yes { color: var(--tip); font-weight: 600; } .vm-no { color: var(--pitfall); font-weight: 600; } .vm-part { color: var(--warn); font-weight: 600; }
+  .pf-curve { margin-top: .4rem; }
+  .widget > .ctl-row, .widget > #bud-palette, .widget > .w-note { padding: 0 1rem; }
+  .widget > .ctl-row { padding-top: .7rem; }
+  .widget > .w-note { padding-bottom: .8rem; }
+  .widget > .stat-row { margin: .75rem 1rem; }
+</style>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <button class="btn small toc-toggle" type="button" aria-label="Table of contents">&#9776;</button>
+  <a class="brand" href="../../index.html"><span>DPDK</span> Zero to Expert</a>
+  <span class="crumb">Chapter 22 &middot; Performance Engineering</span>
+  <button class="btn small theme-toggle" type="button">Theme</button>
+  <div class="progress-bar"></div>
+</header>
+
+<div class="page">
+  <nav class="sidebar" data-auto-toc aria-label="On this page"></nav>
+
+  <main id="main" class="content">
+    <nav class="chapter-nav" aria-label="Chapter navigation">
+      <a class="prev" href="../21-qos-meter-sched/index.html"><span class="dir">&larr; Previous</span><span class="ttl">21 &middot; QoS: Metering, Policing and Scheduling</span></a>
+      <a class="index" href="../../index.html">Course index</a>
+      <a class="next" href="../23-inside-a-pmd/index.html"><span class="dir">Next &rarr;</span><span class="ttl">23 &middot; Inside a Poll Mode Driver</span></a>
+    </nav>
+
+    <header class="chapter-header">
+      <div class="chapter-kicker">Chapter 22</div>
+      <h1>Performance Engineering: Cycles, Caches, Batching, SIMD, NUMA and Power</h1>
+      <p class="chapter-subtitle">Every earlier chapter gave you a working fast path. This one is about making it fast and keeping it fast: count the cycles a packet may cost, measure where they go, fix the memory access pattern first, and publish numbers that survive someone else's lab. Along the way you build Rx interrupts by hand and find out which power knobs a virtual machine really has.</p>
+      <ul class="meta-row">
+        <li><span class="badge level-expert">Expert</span></li>
+        <li><span class="badge">~150 min</span></li>
+        <li><span class="badge">Prerequisites: ch8, ch14, ch15</span></li>
+        <li><span class="tag api">rte_rdtsc_precise</span></li>
+        <li><span class="tag api">rte_prefetch0</span></li>
+        <li><span class="tag api">rte_memcpy</span></li>
+        <li><span class="tag api">rte_eth_dev_rx_intr_ctl_q</span></li>
+        <li><span class="tag api">rte_epoll_wait</span></li>
+        <li><span class="tag api">rte_power_ethdev_pmgmt_queue_enable</span></li>
+      </ul>
+    </header>
+
+    <section class="objectives">
+      <div class="box-title">Learning objectives</div>
+      <ul>
+        <li>Turn a line rate into a <strong>cycle budget per packet</strong> and spend it on real, measured costs (cache levels, mispredicts, atomics, the rx/tx calls).</li>
+        <li>Measure with what this machine has (<code>rte_rdtsc_precise</code>, testpmd <code>--record-core-cycles</code>, lcore usage telemetry) and know why <code>rte_pmu</code> and <code>perf</code> are not available here.</li>
+        <li>Explain and measure batching, hot/cold struct layout, the working-set ladder, prefetch distance (the U-curve) and the TLB effect of hugepages.</li>
+        <li>Use <code>likely()</code>, <code>__rte_hot</code>, application SIMD with run-time selection (<code>rte_vect_get_max_simd_bitwidth</code>, <code>rte_cpu_get_flag_enabled</code>) and decide between <code>rte_memcpy</code> and <code>memcpy</code> from data.</li>
+        <li>Place memory and lcores on the right NUMA node and check that a CPU is really yours (isolation, interrupts, other threads, steal time).</li>
+        <li>Build an Rx-interrupt loop from scratch, explain the arm/re-poll race, and map the five power knobs to what this VM can and cannot do.</li>
+        <li>Profile without <code>perf</code> using gdb sampling, and report latency percentiles, NDR/PDR throughput and error bars instead of single averages.</li>
+      </ul>
+    </section>
+
+    <section class="tools-box">
+      <div class="box-title">Tools for this chapter</div>
+      <ul>
+        <li><code>code/run.sh</code>: builds and runs everything below in about nine minutes; <code>code/expected_output.txt</code> is its real output on this machine (a 4-vCPU KVM guest, Intel Xeon, 2.7 GHz TSC). Every DPDK run uses <code>--no-pci</code>, a unique <code>--file-prefix=ch22-*</code> and <code>timeout</code>.</li>
+        <li>Six C labs: <code>layout_lab.c</code>, <code>prefetch_lab.c</code>, <code>branch_simd_lab.c</code>, <code>rx_intr.c</code>, <code>power_probe.c</code>, <code>latency_hist.c</code>, plus <code>ch22_stats.h</code> (median, min, max).</li>
+        <li>Five scripts: <code>burst_sweep.sh</code>, <code>power_and_noise.sh</code>, <code>loss_search.sh</code>, <code>pmp_profile.sh</code> (gdb profiler), <code>isolation_check.sh</code>; and <code>tap_sender.py</code>, which writes timestamped frames into a tap interface.</li>
+        <li>Prebuilt DPDK tools: <code>dpdk-testpmd</code>, <code>$DPDK_SRC/build/examples/dpdk-l3fwd</code> and <code>dpdk-l3fwd-power</code>. Ports: <code>net_null</code>, <code>net_ring</code> and <code>net_tap</code> (interfaces <code>ch22tap0</code>, <code>ch22tap1</code>, removed at the end).</li>
+        <li><code>gdb</code> (for <code>ptype /o</code> and the sampling profiler), <code>taskset</code> (the noisy neighbour). Not available here: <code>perf</code>, a guest PMU, cpufreq, WAITPKG, <code>pahole</code>.</li>
+      </ul>
+    </section>
+
+    <div class="callout warning"><div class="callout-title">Read every number in this chapter as "on this VM"</div><p>The machine is a shared KVM guest and the ports are software PMDs. The numbers are real and repeatable enough to show <em>mechanisms</em> and <em>ratios</em>. They are not what a physical NIC on bare metal does: there is no PCIe, no DDIO, no descriptor write-back, no interrupt moderation, and the hypervisor can stop a vCPU at any time. Section 14 ends with a table of what changes on real hardware.</p></div>
+
+    <!-- ============================================================ 1 -->
+    <h2 id="budget"><span class="sec-num">1</span>Measure first: the cycle budget</h2>
+    <p>Performance work starts with one division. A 10 Gb/s Ethernet link carrying minimum-size frames delivers 14.88 million packets per second: each 64-byte frame also occupies 20 bytes of preamble, start delimiter and inter-frame gap on the wire, so it takes 84 &times; 8 = 672 bit times, and 10<sup>10</sup> / 672 = 14.88 M. A core at 2.7 GHz therefore has</p>
+    <p class="center"><strong>2.7 &times; 10<sup>9</sup> cycles/s &divide; 14.88 &times; 10<sup>6</sup> packets/s = 181 cycles per packet</strong></p>
+    <p>That is the <span class="key-term">cycle budget</span>. At 100 Gb/s the same division gives 18 cycles. Everything a packet costs on that core (the rx and tx calls, reading the header, a table lookup, updating counters) must fit in it, on average, or the queue fills and the NIC drops. Two things make the budget hard to hit. First, a single miss to main memory costs more than the whole 100G budget. Second, the cost is an <em>average</em> over a burst: one slow packet can be paid for by many fast ones, as long as the queue is deep enough to absorb the bump.</p>
+
+    <h3 id="ladder">The latency ladder, measured on this machine</h3>
+    <p>The table below is not from a datasheet. It comes from <code>layout_lab</code>'s working-set sweep (section 4) and the other labs in this chapter, all run on this VM. The cache sizes the guest reports are L1d 48 KB, L2 2 MB per core and an L3 of 480 MB: a huge host cache shared with everybody else on the host.</p>
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>Event</th><th class="num">ns</th><th class="num">cycles at 2.7 GHz</th><th>Where the number comes from</th></tr></thead>
+      <tbody>
+        <tr><td>L1 hit (dependent load)</td><td class="num">1.6</td><td class="num">4</td><td>32 KB pointer chase</td></tr>
+        <tr><td>L2 hit</td><td class="num">4.5</td><td class="num">12</td><td>256 KB pointer chase</td></tr>
+        <tr><td>Last-level cache hit (+ TLB walk)</td><td class="num">39</td><td class="num">106</td><td>16 MB pointer chase, 4 KB pages</td></tr>
+        <tr><td>DRAM (+ TLB miss)</td><td class="num">163</td><td class="num">439</td><td>256 MB pointer chase, 4 KB pages</td></tr>
+        <tr><td>Branch mispredict</td><td class="num"></td><td class="num">~20</td><td><code>branch_simd_lab</code> part A, random minus sorted</td></tr>
+        <tr><td>Atomic add, own cache line / shared line (3 cores)</td><td class="num"></td><td class="num">13 / 165</td><td>chapter 14, <code>counters.c</code></td></tr>
+        <tr><td>One rx + one tx per packet (net_null, burst 32)</td><td class="num"></td><td class="num">28.7</td><td>testpmd <code>--record-core-cycles</code> (section 3)</td></tr>
+        <tr><td>System call into the kernel</td><td class="num">&gt; 100s</td><td class="num">1000s</td><td>why net_tap and af_packet stay near 1 Mpps (ch9)</td></tr>
+      </tbody>
+    </table></div>
+
+    <div class="widget" id="w-budget">
+      <div class="widget-head"><span class="widget-title">Cycle-budget bar: spend one packet's cycles</span><span class="badge">interactive</span></div>
+      <div class="ctl-row">
+        <label>link <select id="bud-rate"><option value="10" selected>10 Gb/s</option><option value="25">25 Gb/s</option><option value="40">40 Gb/s</option><option value="100">100 Gb/s</option><option value="200">200 Gb/s</option></select></label>
+        <label>frame <select id="bud-size"><option value="64" selected>64 B</option><option value="128">128 B</option><option value="256">256 B</option><option value="512">512 B</option><option value="1518">1518 B</option></select></label>
+        <label>clock <input type="range" id="bud-clk" min="1.5" max="4" step="0.1" value="2.7"> <output id="bud-clk-out">2.7 GHz</output></label>
+      </div>
+      <div class="widget-body">
+        <svg viewBox="0 0 640 175" role="img" aria-label="A bar whose length is the cycle budget per packet; cost tokens fill it"></svg>
+      </div>
+      <div id="bud-palette" aria-label="Cost tokens (cycles measured on this VM)"></div>
+      <div class="stat-row">
+        <div class="stat"><div class="stat-label">budget</div><div class="stat-value" id="bud-budget">-</div><div class="stat-unit">cycles/packet</div></div>
+        <div class="stat"><div class="stat-label">spent</div><div class="stat-value" id="bud-used">-</div><div class="stat-unit">cycles/packet</div></div>
+        <div class="stat"><div class="stat-label">cores needed</div><div class="stat-value" id="bud-cores">-</div><div class="stat-unit">(perfect scaling)</div></div>
+      </div>
+      <div class="controls"><button class="btn small" id="bud-preset" type="button">Minimal forwarder</button><button class="btn small" id="bud-clear" type="button">Clear</button></div>
+      <p class="w-note">Drag a token onto the bar or click it; click a segment to remove it. Hover a token for the measurement it comes from. Try: Minimal forwarder at 10G, then switch to 100G. Then add one DRAM miss.</p>
+    </div>
+    <p>Two lessons fall out of the widget. A forwarder that touches only cached data fits a 10G budget with room to spare, and 100G needs several cores even for that. And a single cache miss per packet to DRAM decides everything else: no amount of clever arithmetic pays for 439 cycles. That is why the middle of this chapter is about memory: batching (section 3) amortises fixed costs, layout (section 4) touches fewer lines, and prefetching (section 5) overlaps the misses you cannot avoid.</p>
+
+    <!-- ============================================================ 2 -->
+    <h2 id="tools"><span class="sec-num">2</span>Measuring tools on this machine, and their limits</h2>
+    <p>You met the TSC in chapter 3. Here is how to use it as a benchmark clock, and what else exists.</p>
+    <ul>
+      <li><code>rte_rdtsc()</code> reads the time-stamp counter: about 25 cycles, constant rate (the <code>constant_tsc</code>/<code>nonstop_tsc</code> CPU flags), synchronised across cores on modern x86. It is <em>not</em> ordered: the CPU may execute it before earlier loads finish.</li>
+      <li><code>rte_rdtsc_precise()</code> puts a full barrier in front of the read (<code>lib/eal/x86/include/rte_cycles.h</code>), so it measures the work before it. Use it at the start and end of a timed region; use the plain version inside hot loops. In <code>latency_hist.c</code> the plain version read on the receiving core was occasionally <em>older</em> than the sender's stamp: the subtraction wrapped to a huge number. The fix is in the code: the precise read, and never subtracting into negative.</li>
+      <li><code>rte_get_tsc_hz()</code> converts cycles to time. <code>ch22_stats.h</code> wraps it in <code>cyc2ns()</code> and adds <code>stats5()</code> (median, min, max of five runs) and <code>keep()</code>, an empty asm that stops the compiler from deleting a benchmark loop whose result is unused.</li>
+      <li><strong>testpmd</strong> <code>--record-core-cycles</code> counts TSC cycles only in loop iterations that moved packets and divides by received packets; <code>--record-burst-stats</code> shows how full the bursts were. Both appear in section 3.</li>
+      <li><strong>lcore usage telemetry</strong>: an application registers <code>rte_lcore_register_usage_cb()</code> with a function that fills <code>{total_cycles, busy_cycles}</code> for an lcore, and <code>/eal/lcore/usage</code> in telemetry (chapter 13) shows the busy percentage. testpmd does this when you pass <code>--record-core-cycles</code>. Busy-vs-total is the right "CPU load" for a poll-mode core, because <code>top</code> always shows 100%.</li>
+    </ul>
+    <div class="code-block">
+      <div class="code-head"><span class="file">pattern: report busy cycles to telemetry (as testpmd does)</span><span class="lang">C</span></div>
+<pre><code class="language-c">static int
+my_usage(unsigned int lcore_id, struct rte_lcore_usage *u)
+{
+	u-&gt;total_cycles = stats[lcore_id].total;  /* every loop iteration */
+	u-&gt;busy_cycles  = stats[lcore_id].busy;   /* iterations with nb_rx &gt; 0 */
+	return 0;
+}
+...
+rte_lcore_register_usage_cb(my_usage);       /* then: --&gt; /eal/lcore/usage */</code></pre>
+    </div>
+    <p>Two tools that a bare-metal machine would offer fail here, and the failures are worth seeing. <code>rte_pmu</code> (<code>lib/pmu/rte_pmu.h</code>, experimental) reads hardware counters such as cycles, instructions or cache misses from inside the fast path; <code>perf</code> samples them for the whole system. This guest exposes no PMU, and <code>perf</code> is not installed:</p>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt (part of power_probe)</span></div>
+<pre>6. Hardware counters (lib/pmu/rte_pmu.h)
+<span class="dim">PMU: Failed to scan for event sources</span>
+<span class="hl">  rte_pmu_init()                                       -&gt;  -19 No such device         guest has no usable PMU / perf_event access</span></pre>
+    </div>
+    <p class="output-caption"><code>-19</code> is <code>-ENODEV</code>: no event source under <code>/sys/bus/event_source/devices</code>. So in this chapter "where does the time go" is answered with the TSC around code regions, with testpmd's counters, and with the gdb sampling profiler of section 13.</p>
+    <div class="callout tip"><div class="callout-title">The measuring rules used by every lab here</div><p>Warm up first (one untimed pass fills caches and TLBs and faults the pages in). Repeat five times and print the <strong>median</strong> with <strong>min and max</strong>; a single run on a shared VM is noise. Pin to one lcore and never run two busy threads on one CPU unless that is the experiment. Keep the inputs fixed (packet size, table size, offered load). Section 14 adds the rules for latency and loss.</p></div>
+
+    <!-- ============================================================ 3 -->
+    <h2 id="batching"><span class="sec-num">3</span>Batching: fixed cost per call versus cost per packet</h2>
+    <p>Chapter 8 measured <code>rte_eth_rx_burst()</code> plus <code>rte_eth_tx_burst()</code> on one net_null port with a C loop and fitted <em>cycles/packet = fixed/burst + per-packet</em>. Every call has a fixed part (function-pointer call through <code>rte_eth_fp_ops</code>, queue pointers, ring indices, a doorbell write on a real NIC) that a burst shares among its packets. Here we measure the same thing with a tool you will use on real hardware: testpmd in io mode between two net_null ports, <code>--burst=B</code>, <code>--record-core-cycles</code>, five runs per burst size.</p>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt (burst_sweep.sh)</span></div>
+<pre><span class="prompt">$ </span><span class="cmd">./burst_sweep.sh</span>
+testpmd io forwarding, net_null0 &lt;-&gt; net_null1, 1 forwarding lcore, 3s x 5 runs per burst
+ burst  cyc/pkt med      min      max     Mpps/core*
+     1       124.99   124.28   125.80           21.6
+     4        42.83    42.17    43.56           63.0
+     8        29.31    29.07    29.81           92.1
+<span class="hl">    16        26.65    25.99    28.26          101.3</span>
+<span class="hl">    32        28.67    25.98    30.26           94.2</span>
+    64        30.18    28.43    31.42           89.5
+   128        30.83    30.39    31.42           87.6
+* Mpps/core = clock MHz / (cycles per packet): what one fully busy core could do.
+  testpmd divides busy cycles by RECEIVED packets in io mode: one packet = one rx + one tx.
+
+--record-burst-stats at burst 32 (last forward statistics block):
+  port 0
+  RX-bursts : 4911383 [0% of 0 pkts + 100% of 32 pkts]
+  TX-bursts : 4911383 [0% of 0 pkts + 100% of 32 pkts]
+  port 1
+  RX-bursts : 4911383 [0% of 0 pkts + 100% of 32 pkts]
+  TX-bursts : 4911383 [0% of 0 pkts + 100% of 32 pkts]
+
+Side by side with chapter 8's burst_sweep.c (cycles per packet, median of 5):
+ burst  ch8 burst_sweep.c        ch22 testpmd io
+     1              49.61                 124.99
+     2              33.88                      -
+     4              21.36                  42.83
+     8              17.84                  29.31
+<span class="hl">    16              23.94                  26.65</span>
+<span class="hl">    32              25.24                  28.67</span>
+    64              28.86                  30.18
+   128              29.60                  30.83</pre>
+    </div>
+    <figure class="diagram">
+      <svg id="chart-burst" viewBox="0 0 640 280" role="img" aria-label="Cycles per packet versus burst size for testpmd and the chapter 8 program"></svg>
+      <figcaption><span class="fig-num"></span>Measured cycles per packet versus burst size (median of 5; bars are min and max). Both curves fall steeply from burst 1 to 8 (fixed cost shared), bottom out around 8 to 16, then creep up again.</figcaption>
+    </figure>
+    <p>Three things to read from it:</p>
+    <ol>
+      <li><strong>Burst 1 is ruinous</strong>: 125.0 cycles per packet in testpmd, because every packet pays the whole fixed cost of two rx and two tx calls plus testpmd's per-iteration bookkeeping. By burst 8 to 16 the fixed part is shared and the cost is 26.6 cycles.</li>
+      <li><strong>Bigger is not always better</strong>: beyond 16 the cost rises again, slowly. A burst of 128 on each of two ports keeps 256 mbufs plus their data in flight: the working set grows past L1 and the mempool cache (chapter 6) has to go to the ring more often. The default 32 is a compromise between amortisation and cache footprint, and it is also how many descriptors a vector PMD path handles per loop (ch23).</li>
+      <li><strong>testpmd is not free</strong>: its curve sits above chapter 8's minimal loop, because it updates forwarding statistics and walks streams. When you compare your application to "testpmd io", you compare against this overhead too.</li>
+    </ol>
+    <p>The <code>--record-burst-stats</code> lines show <code>100% of 32 pkts</code>: net_null always has packets, so every burst is full. On a real NIC at partial load most polls return fewer packets, the fixed cost is shared by fewer of them, and the cost per packet <em>rises as load falls</em>. That is fine (there is spare time), but it surprises people who divide busy time by packets at low load.</p>
+
+    <!-- ============================================================ 4 -->
+    <h2 id="layout"><span class="sec-num">4</span>Cache lines, struct layout and the working set</h2>
+    <p>The CPU moves memory in <span class="key-term">cache lines</span> of <code>RTE_CACHE_LINE_SIZE</code> bytes (64 on x86, 128 on some Arm parts). Touching one byte of a line costs the same as touching all 64, so the unit of cost is "lines touched per packet". DPDK gives you three tools to control lines:</p>
+    <ul>
+      <li><code>__rte_cache_aligned</code> (<code>lib/eal/include/rte_common.h</code>): align a type or variable to a line, so it starts at a line boundary.</li>
+      <li><code>RTE_CACHE_GUARD</code>: a padding member of one or more lines placed between two per-lcore structures, so the hardware's adjacent-line prefetcher does not drag the neighbour's line into your cache.</li>
+      <li>Field order. The compiler keeps your order, so <em>you</em> decide which fields share a line.</li>
+    </ul>
+    <p>Chapter 14 measured the most dramatic layout bug, <span class="key-term">false sharing</span>: three lcores incrementing counters 8 bytes apart in one line paid 236 cycles per atomic increment, against 12.8 once each counter had its own line (<code>counters.c</code>). We do not repeat that here. This section is about the single-core version of the same idea: a structure whose hot fields are spread over more lines than necessary.</p>
+
+    <h3 id="hotcold">Hot/cold splitting</h3>
+    <p>The fast path of a flow table reads and writes a few fields per packet (counters, a timestamp, the next hop, flags). Other fields are only used by the control plane or for debugging. If the hot fields share lines with cold ones, every packet drags more lines through the cache than it needs. <code>struct rte_mbuf</code> is the textbook example: the first cache line holds what Rx needs (buffer address, data offset, packet length, packet type, RSS hash, ol_flags), the second line holds what only Tx or rarer paths need (the pool pointer, next segment, Tx offload lengths). An Rx path that never touches the second line saves a miss per packet.</p>
+    <p><code>layout_lab.c</code> defines one 128-byte flow record twice, with the same fields in two orders. <code>pahole</code> is not installed here, but <code>gdb</code>'s <code>ptype /o</code> prints the same offset map from the debug info:</p>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt (make ptype)</span></div>
+<pre><span class="prompt">$ </span><span class="cmd">make ptype</span>
+/* offset      |    size */  type = struct flow_mixed {
+<span class="hl">/*      0      |       8 */    uint64_t pkts;</span>
+/*      8      |      40 */    char descr[40];
+/*     48      |       8 */    uint64_t created_tsc;
+/*     56      |       4 */    uint32_t owner_id;
+<span class="hl">/*     60      |       4 */    uint32_t flags;</span>
+<span class="hl">/*     64      |       8 */    uint64_t bytes;</span>
+/*     72      |      32 */    uint64_t dbg_counters[4];
+/*    104      |       8 */    uint64_t dbg_last;
+<span class="hl">/*    112      |       4 */    uint32_t next_hop;</span>
+/*    116      |       4 */    uint32_t pad;
+<span class="hl">/*    120      |       8 */    uint64_t last_seen;</span>
+
+                               /* total size (bytes):  128 */
+                             }
+/* offset      |    size */  type = struct flow_hot {
+<span class="hl">/*      0      |       8 */    uint64_t pkts;</span>
+<span class="hl">/*      8      |       8 */    uint64_t bytes;</span>
+<span class="hl">/*     16      |       8 */    uint64_t last_seen;</span>
+<span class="hl">/*     24      |       4 */    uint32_t next_hop;</span>
+<span class="hl">/*     28      |       4 */    uint32_t flags;</span>
+/*     32      |      32 */    uint64_t dbg_counters[4];
+/*     64      |      40 */    char descr[40];
+/*    104      |       8 */    uint64_t created_tsc;
+/*    112      |       4 */    uint32_t owner_id;
+/*    116      |       4 */    uint32_t pad;
+/*    120      |       8 */    uint64_t dbg_last;
+
+                               /* total size (bytes):  128 */
+                             }</pre>
+    </div>
+    <figure class="diagram">
+      <svg viewBox="0 0 720 210" role="img" aria-labelledby="f-lay-t"><title id="f-lay-t">The two layouts drawn as two cache lines each, hot fields highlighted</title>
+        <text class="svg-label bold" x="10" y="20">struct flow_mixed: hot fields on both lines</text>
+        <rect class="svg-box c7" x="10" y="30" width="340" height="40"/><rect class="svg-box c7" x="360" y="30" width="340" height="40"/>
+        <rect class="svg-box c4" x="10" y="30" width="42" height="40"/><text class="svg-label small center" x="31" y="50">pkts</text>
+        <text class="svg-label small center muted" x="150" y="50">descr, created, owner</text>
+        <rect class="svg-box c4" x="318" y="30" width="32" height="40"/><text class="svg-label small center" x="334" y="50">flags</text>
+        <rect class="svg-box c4" x="360" y="30" width="42" height="40"/><text class="svg-label small center" x="381" y="50">bytes</text>
+        <text class="svg-label small center muted" x="490" y="50">dbg counters</text>
+        <rect class="svg-box c4" x="590" y="30" width="44" height="40"/><text class="svg-label small center" x="612" y="50">nh</text>
+        <rect class="svg-box c4" x="656" y="30" width="44" height="40"/><text class="svg-label small center" x="678" y="50">last</text>
+        <text class="svg-label small" x="10" y="86">line 0 (bytes 0-63)</text><text class="svg-label small" x="360" y="86">line 1 (bytes 64-127)</text>
+        <text class="svg-label bold" x="10" y="120">struct flow_hot: every hot field in line 0</text>
+        <rect class="svg-box c7" x="10" y="130" width="340" height="40"/><rect class="svg-box c7" x="360" y="130" width="340" height="40"/>
+        <rect class="svg-box c2" x="10" y="130" width="170" height="40"/><text class="svg-label small center" x="95" y="150">pkts bytes last nh flags</text>
+        <text class="svg-label small center muted" x="265" y="150">dbg counters</text>
+        <text class="svg-label small center muted" x="530" y="150">descr, created, owner, dbg_last</text>
+        <text class="svg-label small" x="10" y="190">fast path touches 1 line per packet</text><text class="svg-label small" x="360" y="190">never touched per packet</text>
+      </svg>
+      <figcaption><span class="fig-num"></span>Same fields, same 128-byte size. In <code>flow_mixed</code> an update touches two lines; in <code>flow_hot</code> one.</figcaption>
+    </figure>
+    <div class="code-block">
+      <div class="code-head"><span class="file">code/layout_lab.c (the per-packet work and the two timed loops, generated once per layout)</span><span class="lang">C</span></div>
+<pre><code class="language-c">/* The per-packet work, identical for both layouts (macro = same code). */
+#define UPDATE(r, len, now, acc) do {          \
+	(r)-&gt;pkts++;                           \
+	(r)-&gt;bytes += (len);                   \
+	(r)-&gt;last_seen = (now);                \
+	(acc) += (r)-&gt;next_hop ^ (r)-&gt;flags;   \
+} while (0)
+
+#define DEFINE_RUN(T)                                                        \
+/* hash lookup (bulk of 32) + record update; returns cycles per packet */    \
+static double                                                                \
+run_hash_##T(struct rte_hash *h, const struct flow_key *q, uint32_t nq,     \
+	     struct T *rec)                                                  \
+{                                                                            \
+	const void *kp[BURST];                                               \
+	int32_t pos[BURST];                                                  \
+	uint64_t acc = 0, t0 = rte_rdtsc_precise();                          \
+	uint32_t i, j;                                                       \
+	for (i = 0; i + BURST &lt;= nq; i += BURST) {                           \
+		for (j = 0; j &lt; BURST; j++)                                  \
+			kp[j] = &amp;q[i + j];                                   \
+		rte_hash_lookup_bulk(h, kp, BURST, pos);                     \
+		for (j = 0; j &lt; BURST; j++)                                  \
+			UPDATE(&amp;rec[pos[j]], 64 + j, t0, acc);               \
+	}                                                                    \
+	keep(acc);                                                           \
+	return (double)(rte_rdtsc_precise() - t0) / nq;                      \
+}                                                                            \
+/* the index is already known: only the record access is measured */       \
+static double                                                                \
+run_idx_##T(const uint32_t *idx, uint32_t nq, struct T *rec)                 \
+{                                                                            \
+	uint64_t acc = 0, t0 = rte_rdtsc_precise();                          \
+	uint32_t i;                                                          \
+	for (i = 0; i &lt; nq; i++)                                             \
+		UPDATE(&amp;rec[idx[i]], 64, t0, acc);                           \
+	keep(acc);                                                           \
+	return (double)(rte_rdtsc_precise() - t0) / nq;                      \
+}
+
+DEFINE_RUN(flow_mixed)
+DEFINE_RUN(flow_hot)</code></pre>
+    </div>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt (layout_lab, part 1)</span></div>
+<pre><span class="prompt">$ </span><span class="cmd">./layout_lab -l 0 --no-pci --no-huge -m 512 --file-prefix=ch22-lay</span>
+layout_lab: TSC 2.700 GHz, RTE_CACHE_LINE_SIZE=64, sizeof(flow_mixed)=128 sizeof(flow_hot)=128
+hot fields: mixed at offsets 0,60,64,112,120  hot at 0,8,16,24,28
+
+16384 flows, records 2560 KB per layout, 2097152 lookups per run
+  loop         layout       cyc/pkt      min      max   (median)
+  hash+update  flow_mixed      47.9     45.5     64.2     17.7 ns
+  hash+update  flow_hot        41.6     38.4     42.5     15.4 ns
+<span class="hl">  update only  flow_mixed       9.1      8.1     12.5      3.4 ns</span>
+<span class="hl">  update only  flow_hot         6.3      6.0      9.0      2.3 ns</span>
+
+1048576 flows, records 163840 KB per layout, 2097152 lookups per run
+  loop         layout       cyc/pkt      min      max   (median)
+  hash+update  flow_mixed     111.3    107.6    127.0     41.2 ns
+  hash+update  flow_hot       104.0    100.0    105.5     38.5 ns
+<span class="hl">  update only  flow_mixed      31.6     31.0     35.1     11.7 ns</span>
+<span class="hl">  update only  flow_hot        26.8     26.4     27.3      9.9 ns</span></pre>
+    </div>
+    <p class="output-caption">With 16 Ki flows (2.5 MB of records, roughly the size of L2) the hot layout saves 31% of the update cost. With 1 Mi flows (160 MB, far past L2) it saves 15%: 31.6 versus 26.8 cycles. That is less than a whole extra miss, for two reasons worth knowing. The two lines of a 128-byte record form an aligned pair, and Intel's adjacent-line (spatial) prefetcher often fetches the buddy line together with the one you missed on, so the second line is frequently already on its way. And these updates are independent of each other, so the out-of-order core keeps about ten misses in flight at once (section 5): the cost per update is far below the 439-cycle latency of one miss. Put the hot fields in different 128-byte blocks, or make each access depend on the previous one, and the gap grows. Behind an <code>rte_hash</code> lookup the saving is smaller in relative terms (7%), because the lookup has misses of its own (bucket, key store), but it is the same number of cycles saved for free.</p>
+
+    <h3 id="workingset">The working set and the TLB</h3>
+    <p>The second half of <code>layout_lab</code> walks a random cycle through buffers from 32 KB to 256 MB. Each load's address comes from the previous load, so nothing can overlap: the time per load is the pure latency of wherever the line lives. This is the latency ladder of section 1, measured:</p>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt (layout_lab, part 2)</span></div>
+<pre>Working-set sweep: random dependent loads, 64 B lines, 4 KB pages (--no-huge)
+        size   ns/load      min      max   (bar: log scale)
+       32 KB      1.58     1.57     1.64   #####
+       64 KB      4.46     4.45     4.50   #################
+      128 KB      4.48     4.46     4.53   #################
+      256 KB      4.47     4.47     4.54   #################
+      512 KB      4.91     4.89     4.94   ##################
+        1 MB      5.86     5.77     6.55   ####################
+        2 MB     19.32    18.89    19.78   ##################################
+        4 MB     34.10    33.76    34.34   ########################################
+        8 MB     35.63    35.53    35.74   #########################################
+       16 MB     39.19    39.19    40.09   ##########################################
+       32 MB     46.90    44.22    86.06   ############################################
+       64 MB    142.44    71.60   150.99   #########################################################
+      128 MB    140.15   124.65   150.62   #########################################################
+      256 MB    162.55   151.16   173.32   ##########################################################</pre>
+    </div>
+    <figure class="diagram">
+      <svg id="chart-ladder" viewBox="0 0 640 280" role="img" aria-label="Latency per dependent load versus working-set size, log-log"></svg>
+      <figcaption><span class="fig-num"></span>The staircase: L1 (48 KB), L2 (2 MB), then the shared LLC from about 4 MB, then DRAM from 64 MB. On this guest the LLC steps are blurred by the 4 KB pages: from a few MB up, most loads also miss the TLB and pay a page walk.</figcaption>
+    </figure>
+    <p>Two practical consequences. Keep the per-packet working set (rings, mbuf headers, the hot part of your tables) inside L2 if you can: a load that hits L2 costs 12 cycles, one that has to go to the LLC (16 MB working set) 106. And use hugepages for large tables: with 4 KB pages, 256 MB needs 65536 TLB entries, far more than the CPU has, so a random access also pays a page-table walk. With 2 MB pages the same table needs 128 entries. Section 5 measures that difference directly.</p>
+
+    <!-- ============================================================ 5 -->
+    <h2 id="prefetch"><span class="sec-num">5</span>Prefetching: hiding the misses you cannot avoid</h2>
+    <p>Some misses are unavoidable: a hash bucket for a new flow, the header of a packet the NIC just wrote, a route entry. An out-of-order core already overlaps misses on its own: it keeps executing past a load that missed, up to its reorder window (a few hundred instructions) and its limit of outstanding misses (around 10 to 16 line-fill buffers per core on recent Intel cores). When the work per packet is large, the window fills before the next packet's load is even issued, and the core waits. A <span class="key-term">software prefetch</span> issues the load for a packet you will need <em>d</em> iterations from now, so its miss runs while you work on the current one.</p>
+    <div class="code-block">
+      <div class="code-head"><span class="file">lib/eal/include/generic/rte_prefetch.h (x86 versions in lib/eal/x86/include/rte_prefetch.h)</span><span class="lang">C</span></div>
+<pre><code class="language-c">static inline void rte_prefetch0(const volatile void *p);  /* prefetcht0: into L1 and all levels */
+static inline void rte_prefetch1(const volatile void *p);  /* prefetcht1: into L2 and below */
+static inline void rte_prefetch2(const volatile void *p);  /* prefetcht2: into L3 and below */
+static inline void rte_prefetch_non_temporal(const volatile void *p); /* prefetchnta: minimise pollution */
+void rte_prefetch0_write(const void *p);                    /* intent to write (prefetchw) */
+void rte_cldemote(const volatile void *p);                  /* push a line OUT to a shared level */</code></pre>
+    </div>
+    <p>A prefetch is a hint: it never faults (a bad address is silently ignored), it may be dropped when the fill buffers are full, and it does not change what your program computes. It only changes <em>when</em> a line arrives. The question is how far ahead to ask.</p>
+
+    <h3 id="pfdistance">The U-curve of prefetch distance</h3>
+    <p><code>prefetch_lab.c</code> reads 2 Mi random lines of a 64 MB table (far beyond L2, mostly beyond what the TLB covers) and does eight dependent multiply-xor steps on each: a small, realistic amount of per-packet work. For each distance <em>d</em> it prefetches element <em>i + d</em> before working on element <em>i</em>:</p>
+    <div class="code-block">
+      <div class="code-head"><span class="file">code/prefetch_lab.c</span><span class="lang">C</span></div>
+<pre><code class="language-c">static double
+gather(const struct elem *tab, const uint32_t *idx, uint32_t n,
+       uint32_t d, enum pf_kind kind)
+{
+	uint64_t acc = 0, t0 = rte_rdtsc_precise();
+	uint32_t i;
+
+	if (d == 0) {
+		for (i = 0; i &lt; n; i++)
+			acc += work(tab[idx[i]].v[i &amp; 7]);
+	} else {
+		for (i = 0; i &lt; n; i++) {
+			if (likely(i + d &lt; n))
+				prefetch(kind, &amp;tab[idx[i + d]]);
+			acc += work(tab[idx[i]].v[i &amp; 7]);
+		}
+	}
+	keep(acc);
+	return (double)(rte_rdtsc_precise() - t0) / n;
+}</code></pre>
+    </div>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt (prefetch_lab, 4 KB pages)</span></div>
+<pre><span class="prompt">$ </span><span class="cmd">./prefetch_lab -l 0 --no-pci --no-huge -m 256 --file-prefix=ch22-pf -- --mb 64</span>
+prefetch_lab: table 64 MB (1048576 lines), 2097152 random reads, work=8 dependent steps, pages: 4 KB (--no-huge)
+ distance   cyc/elem      min      max    vs d=0  (median of 5)
+        0       50.2     48.2     72.5     1.00x  ############
+        1       41.9     37.5     44.9     1.20x  ##########
+        2       32.0     30.4     42.1     1.57x  ########
+        4       24.9     23.5     25.4     2.02x  ######
+        8       20.2     16.4     22.4     2.49x  #####
+       12       19.7     17.2     20.6     2.55x  ####
+       16       15.3     14.9     16.7     3.28x  ###
+       24       14.7     14.0     14.9     3.40x  ###
+       32       13.6     13.2     13.8     3.70x  ###
+       64       13.2     13.1     13.3     3.79x  ###
+      256       14.3     14.2     14.8     3.51x  ###
+     1024       18.4     18.3     18.5     2.73x  ####
+     4096       21.5     21.0     36.6     2.34x  #####
+    16384       42.4     41.6     48.6     1.19x  ##########
+    65536       44.6     43.3     45.8     1.13x  ###########
+<span class="hl">best distance 64: 13.2 cycles/elem (3.79x faster than no prefetch)</span>
+
+prefetch flavours at distance 64:
+  rte_prefetch0              13.7 cyc/elem (min 13.6, max 14.2)
+  rte_prefetch1              14.1 cyc/elem (min 13.9, max 14.8)
+  rte_prefetch2              13.7 cyc/elem (min 13.7, max 13.8)
+<span class="hl">  prefetch_non_temporal      36.0 cyc/elem (min 35.0, max 36.9)</span></pre>
+    </div>
+    <figure class="diagram">
+      <svg id="chart-prefetch" viewBox="0 0 640 280" role="img" aria-label="Cycles per element versus prefetch distance for 4 KB pages and 2 MB hugepages"></svg>
+      <figcaption><span class="fig-num"></span>The U-curve, measured with 4 KB pages and with 2 MB hugepages (median of 5, min/max bars). Left arm: too close, the line is still in flight when you need it. Floor: wide. Right arm: too far, the line has been evicted again before use. With 4 KB pages the rise starts earlier, because each prefetch to a new page also needs a TLB entry.</figcaption>
+    </figure>
+    <p>Read the curve from left to right:</p>
+    <ul>
+      <li><strong>d = 0</strong>: 50.2 cycles per element. The out-of-order core already overlaps several misses, which is why this is far below the 439-cycle miss latency, but the dependent work keeps its window busy.</li>
+      <li><strong>d = 1 to 8</strong>: each step helps; the prefetched line arrives a little earlier each time.</li>
+      <li><strong>d = 16 to 256</strong>: the floor, 13.2 cycles at d = 64, 3.8&times; faster. The memory latency is now almost fully hidden: what remains is the work itself and the cost of issuing loads.</li>
+      <li><strong>d = 16384</strong>: 42.4 cycles, almost no gain. Sixteen thousand lines are at least 1 MB of prefetched data waiting to be used (2 MB if the adjacent-line prefetcher brings each buddy line too), the size of L2: the line is evicted before its turn comes. Hugepages show the same jump at 16384; with 4 KB pages the curve already rises from 1024, since each prefetch to a new page also needs a TLB entry and a prefetch that misses the TLB may be dropped.</li>
+    </ul>
+    <p>With hugepages the whole curve moves down (d = 0 is 42.7 instead of 50.2, the floor 11.2 instead of 13.2) and the floor stays flat for longer: 64 MB in 2 MB pages is 32 TLB entries, so the page walks disappear. This is the TLB argument for hugepages from chapter 4, measured.</p>
+    <p>The flavours at the best distance: <code>rte_prefetch0</code>, <code>1</code> and <code>2</code> behave alike here, because the line is used soon after it arrives and every level of the hierarchy is between it and the core anyway. <code>rte_prefetch_non_temporal</code> is two to three times slower: on Intel it brings the line only into L1 (and a restricted way of the LLC) to avoid polluting the caches, so with 64 lines in flight many are evicted before use. Use it for data you touch exactly once, such as a payload you copy, not for a lookup table.</p>
+
+    <div class="widget" id="w-prefetch">
+      <div class="widget-head"><span class="widget-title">Prefetch pipeline: what the distance does to time</span><span class="badge">interactive</span></div>
+      <div class="ctl-row">
+        <label>distance d <input type="range" id="pf-d" min="0" max="32" step="1" value="0"> <output id="pf-d-out">0</output></label>
+        <label>miss latency <input type="range" id="pf-lat" min="60" max="400" step="10" value="200"> <output id="pf-lat-out">200 cyc</output></label>
+      </div>
+      <div class="widget-body">
+        <svg class="pf-time" viewBox="0 0 640 286" role="img" aria-label="Timeline of memory fetches and work per packet"></svg>
+        <svg class="pf-curve" viewBox="0 0 640 170" role="img" aria-label="Model cycles per packet against prefetch distance"></svg>
+      </div>
+      <div class="stat-row">
+        <div class="stat"><div class="stat-label">cycles / packet</div><div class="stat-value" id="pf-cpp">-</div><div class="stat-unit">model, steady state</div></div>
+        <div class="stat"><div class="stat-label">speed-up vs d = 0</div><div class="stat-value" id="pf-gain">-</div></div>
+        <div class="stat"><div class="stat-label">time stalled</div><div class="stat-value" id="pf-stall">-</div><div class="stat-unit">waiting for memory</div></div>
+      </div>
+      <p class="w-note">A model, not a measurement: each packet needs one line (latency set by the slider) and 12 cycles of work; at most 10 misses can be in flight; and a prefetched line survives only 24 later fetches before it is evicted. Rows are packets; the purple bar is its memory fetch, red is the core stalled, green is work. Slide d from 0 to 32 and watch the red disappear, then come back at the far end as lines are evicted.</p>
+    </div>
+
+    <h3 id="pfdpdk">Where DPDK code prefetches</h3>
+    <p>The classic place is right after <code>rte_eth_rx_burst()</code>: the PMD wrote the packet data by DMA (on Intel servers with DDIO the data is already in LLC, otherwise in DRAM), and the first touch of each header will miss. <code>examples/l3fwd</code> and <code>l2fwd</code> do this:</p>
+    <div class="code-block">
+      <div class="code-head"><span class="file">code/solutions/mini_l2fwd_prefetch.c (exercise 1: chapter 10's mini_l2fwd plus prefetch)</span><span class="lang">C</span></div>
+<pre><code class="language-c">			nb = rte_eth_rx_burst(p, 0, pkts, MAX_PKT_BURST);
+			st[p].rx += nb;
+			/* NEW: start loading the first headers before using them */
+			if (use_prefetch)
+				for (i = 0; i &lt; PREFETCH_OFFSET &amp;&amp; i &lt; nb; i++)
+					rte_prefetch0(rte_pktmbuf_mtod(pkts[i], void *));
+			for (i = 0; i &lt; nb; i++) {
+				uint16_t sent;
+
+				/* NEW: while we rewrite packet i, packet i+3's
+				 * header travels from memory into L1 */
+				if (use_prefetch &amp;&amp; i + PREFETCH_OFFSET &lt; nb)
+					rte_prefetch0(rte_pktmbuf_mtod(
+						pkts[i + PREFETCH_OFFSET], void *));
+				rewrite_macs(pkts[i], out);
+				...</code></pre>
+    </div>
+    <p>Three rules from experience. Prefetch the <em>address you will actually load</em> (<code>rte_pktmbuf_mtod()</code> is the data, the mbuf header is another line). Do not prefetch what is already hot: a prefetch costs a load-port slot and a fill buffer. And measure, because hardware prefetchers already catch sequential and strided patterns (a ring of descriptors, an array walk) and a software prefetch on those just adds instructions.</p>
+
+    <!-- ============================================================ 6 -->
+    <h2 id="branches"><span class="sec-num">6</span>Branches: prediction, <code>likely()</code> and hot/cold code</h2>
+    <p>A modern core guesses the outcome of every conditional branch and runs ahead on the guess. A wrong guess throws away the speculative work: roughly 15 to 20 cycles. <code>branch_simd_lab</code> part A classifies a million packet lengths as small (at most 128 bytes) or large, calling one of two tiny <code>noinline</code> functions, in three input patterns and with three source variants:</p>
+    <div class="code-block">
+      <div class="code-head"><span class="file">code/branch_simd_lab.c (part A)</span><span class="lang">C</span></div>
+<pre><code class="language-c">static __rte_noinline __rte_hot uint64_t
+fast_small(uint16_t len) { return len * 3u; }
+
+static __rte_noinline __rte_cold uint64_t
+slow_large(uint16_t len) { return (len &gt;&gt; 1) ^ 0x55u; }
+
+#define DEFINE_CLASSIFY(name, COND)                                   \
+static double                                                         \
+name(const uint16_t *len, uint32_t n)                                 \
+{                                                                     \
+	uint64_t acc = 0, t0 = rte_rdtsc_precise();                   \
+	uint32_t i;                                                   \
+	for (i = 0; i &lt; n; i++) {                                     \
+		if (COND(len[i] &lt;= 128))                              \
+			acc += fast_small(len[i]);                    \
+		else                                                  \
+			acc += slow_large(len[i]);                    \
+	}                                                             \
+	keep(acc);                                                    \
+	return (double)(rte_rdtsc_precise() - t0) / n;                \
+}
+#define NOHINT(x) (x)
+DEFINE_CLASSIFY(classify_plain, NOHINT)
+DEFINE_CLASSIFY(classify_likely, likely)
+DEFINE_CLASSIFY(classify_unlikely, unlikely)</code></pre>
+    </div>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt (branch_simd_lab part A)</span></div>
+<pre>== Part A: branch hints (cycles per packet, median of 5 [min-max]) ==
+input                                 no hint      likely(small)    unlikely(small)
+99% small, random order       1.73 [ 1.69- 1.94]    1.89 [ 1.62- 1.95]    1.75 [ 1.62- 1.88]
+<span class="hl">50/50, random order          11.92 [11.87-12.19]   11.69 [11.65-11.71]   11.68 [11.65-12.04]</span>
+50/50, sorted                 1.70 [ 1.51- 1.92]    1.56 [ 1.54- 2.37]    1.56 [ 1.52- 1.61]</pre>
+    </div>
+    <p class="output-caption">The pattern of the data matters by a factor of seven; the hints do not matter at all. With 50/50 in random order the predictor is right half the time: 11.9 cycles against 1.7 for the same packets sorted, so one mispredict costs about (11.9 &minus; 1.7) / 0.5 = 20 cycles on this core. With 99% small packets the predictor learns the pattern and the cost is almost nothing.</p>
+    <p>So what do <code>likely()</code> and <code>unlikely()</code> (<code>lib/eal/include/rte_branch_prediction.h</code>, wrappers around <code>__builtin_expect</code>) do? They do <em>not</em> program the hardware predictor; x86 has had no usable static hint prefixes for years. They tell the compiler which side to lay out as the fall-through path, so the hot path is a straight line of code with the cold side moved away. That improves instruction-cache and decoder use in large functions; in a benchmark this small the code fits anyway, and the measurement shows no difference. Similarly <code>__rte_hot</code> and <code>__rte_cold</code> (<code>rte_common.h</code>) put whole functions in <code>.text.hot</code> and <code>.text.unlikely</code> and tune optimisation for them. Use the hints for error paths and rare cases, where a wrong hint is cheap. Do not use them to fix a data-dependent branch: fix the data (sort or bucket packets by type, as the vector PMD paths of ch23 do by handling four descriptors at once) or remove the branch (a lookup table, a conditional move, a mask).</p>
+
+    <!-- ============================================================ 7 -->
+    <h2 id="simd"><span class="sec-num">7</span>Application SIMD, safely</h2>
+    <p><span class="key-term">SIMD</span> (single instruction, multiple data) instructions operate on 128-, 256- or 512-bit registers holding several values. DPDK uses them internally in vector PMD Rx/Tx paths (ch23), in <code>rte_memcpy</code>, in ACL and FIB lookups and in <code>rte_hash</code> signature compares. You can use them too, but three things must be right: the CPU has the instructions, the user allows that width, and the code is only compiled for that ISA where it is called.</p>
+    <ol>
+      <li><strong>What the user allows</strong>: <code>rte_vect_get_max_simd_bitwidth()</code> (<code>lib/eal/include/generic/rte_vect.h</code>) returns the width the application should not exceed. Its default on x86 is <code>RTE_VECT_SIMD_256</code>, and the user changes it with the EAL option <code>--force-max-simd-bitwidth</code>. Why would anyone forbid 512-bit code? On some Intel generations heavy AVX-512 use lowers the core's clock for a while (the "license" frequency drop), which can make the rest of the program slower. A DPDK library and PMD check this value before choosing a vector path, and your application should too.</li>
+      <li><strong>What the CPU has</strong>: <code>rte_cpu_get_flag_enabled(RTE_CPUFLAG_AVX2)</code> (<code>lib/eal/include/generic/rte_cpuflags.h</code>) returns 1 if the running CPU supports it.</li>
+      <li><strong>What the compiler may emit</strong>: put each vector function behind <code>__attribute__((target("avx2")))</code> so it may use AVX2 instructions even when the rest of the file is built for a baseline CPU, and call it only after steps 1 and 2 said yes.</li>
+    </ol>
+    <p>Part B of <code>branch_simd_lab</code> computes the IPv4 header checksum of 4096 headers four ways and picks the widest permitted path at run time:</p>
+    <div class="code-block">
+      <div class="code-head"><span class="file">code/branch_simd_lab.c (part B, AVX2 kernel and the selection)</span><span class="lang">C</span></div>
+<pre><code class="language-c">__attribute__((target("avx2")))
+static void
+ck_avx2(void)
+{
+	const __m256i lane = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
+	const __m256i off = _mm256_mullo_epi32(lane, _mm256_set1_epi32(STRIDE));
+	const __m256i lo = _mm256_set1_epi32(0xffff);
+	int i, w;
+
+	for (i = 0; i &lt; NHDR; i += 8) {
+		const int *base = (const int *)(const void *)&amp;hdrbuf[i * STRIDE];
+		__m256i acc = _mm256_setzero_si256();
+
+		for (w = 0; w &lt; 5; w++) {
+			/* one gather fetches word w of 8 headers 64 B apart */
+			__m256i v = _mm256_i32gather_epi32(base + w, off, 1);
+			acc = _mm256_add_epi32(acc, _mm256_and_si256(v, lo));
+			acc = _mm256_add_epi32(acc, _mm256_srli_epi32(v, 16));
+		...
+	}
+}
+
+static const struct ck_path paths[] = {
+	{"scalar (rte_ipv4_cksum)", ck_scalar,   64, RTE_CPUFLAG_SSE2},
+	{"SSE4.1, 4 hdr/iter",      ck_sse,     128, RTE_CPUFLAG_SSE4_1},
+	{"AVX2, 8 hdr/iter (gather)", ck_avx2,  256, RTE_CPUFLAG_AVX2},
+	{"AVX-512F, 16 hdr/iter",   ck_avx512,  512, RTE_CPUFLAG_AVX512F},
+};
+	...
+	/* the run-time decision a DPDK application should make */
+	for (p = 0; p &lt; (int)RTE_DIM(paths); p++)
+		if (paths[p].bits &lt;= maxbits &amp;&amp;
+		    rte_cpu_get_flag_enabled(paths[p].flag) &gt; 0)
+			chosen = p;</code></pre>
+    </div>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt (part B with the default, then --force-max-simd-bitwidth=512 and =128)</span></div>
+<pre>== Part B: IPv4 header checksum of 4096 headers (64 B apart) ==
+rte_vect_get_max_simd_bitwidth() = 256; CPU flags: SSE4.1=1 AVX2=1 AVX512F=1
+path                            cyc/hdr      min      max  check    allowed?
+scalar (rte_ipv4_cksum)            7.20     7.16     9.27  ok       yes
+SSE4.1, 4 hdr/iter                 3.47     3.45     3.55  ok       yes
+AVX2, 8 hdr/iter (gather)          2.29     2.28     2.41  ok       yes  &lt;= selected
+AVX-512F, 16 hdr/iter              2.08     2.03     2.19  ok       no (above max SIMD width)
+<span class="hl">selected path: AVX2, 8 hdr/iter (gather)</span>
+...
+<span class="prompt">$ </span><span class="cmd">./branch_simd_lab -l 0 --no-pci --no-huge -m 64 --file-prefix=ch22-simd --force-max-simd-bitwidth=512 -- --part B</span>
+branch_simd_lab: TSC 2.700 GHz, compiled with gcc 13.3
+
+== Part B: IPv4 header checksum of 4096 headers (64 B apart) ==
+<span class="hl">rte_vect_get_max_simd_bitwidth() = 512; CPU flags: SSE4.1=1 AVX2=1 AVX512F=1</span>
+path                            cyc/hdr      min      max  check    allowed?
+scalar (rte_ipv4_cksum)            7.16     7.10     8.67  ok       yes
+SSE4.1, 4 hdr/iter                 5.76     3.44     7.41  ok       yes
+AVX2, 8 hdr/iter (gather)          2.31     2.24     2.39  ok       yes
+AVX-512F, 16 hdr/iter              2.09     2.03     2.15  ok       yes  &lt;= selected
+<span class="hl">selected path: AVX-512F, 16 hdr/iter</span>
+
+<span class="prompt">$ </span><span class="cmd">./branch_simd_lab -l 0 --no-pci --no-huge -m 64 --file-prefix=ch22-simd --force-max-simd-bitwidth=128 -- --part B</span>
+branch_simd_lab: TSC 2.700 GHz, compiled with gcc 13.3
+
+== Part B: IPv4 header checksum of 4096 headers (64 B apart) ==
+<span class="hl">rte_vect_get_max_simd_bitwidth() = 128; CPU flags: SSE4.1=1 AVX2=1 AVX512F=1</span>
+path                            cyc/hdr      min      max  check    allowed?
+scalar (rte_ipv4_cksum)            7.10     7.05     7.32  ok       yes
+SSE4.1, 4 hdr/iter                 3.46     3.45     3.52  ok       yes  &lt;= selected
+AVX2, 8 hdr/iter (gather)          2.30     2.24     2.31  ok       no (above max SIMD width)
+AVX-512F, 16 hdr/iter              2.08     2.04     2.10  ok       no (above max SIMD width)
+<span class="hl">selected path: SSE4.1, 4 hdr/iter</span></pre>
+    </div>
+    <p class="output-caption">Every path computes the same checksums (<code>check ok</code>). With the default limit of 256 the AVX2 path is chosen, although the CPU has AVX-512F; <code>--force-max-simd-bitwidth=512</code> allows AVX-512 and <code>=128</code> drops back to SSE4.1. The gain flattens: 4 headers per instruction halve the cost, but AVX-512 gains little over AVX2 because the gathers (one load per header, since the headers are 64 bytes apart) dominate, not the arithmetic. That is a general lesson: SIMD pays when the data is laid out contiguously (structure of arrays), and gathers from scattered packets eat much of the gain.</p>
+    <div class="callout warning"><div class="callout-title">A build trap: <code>-march=native</code> is already in the cflags</div><p>The <code>pkg-config --cflags libdpdk</code> of a DPDK built with the default <code>cpu_instruction_set=auto</code> includes <code>-march=native</code>. On this machine that defines <code>__AVX512F__</code> for <em>every</em> file you compile, and the compiler may use AVX-512 instructions anywhere, even in scalar code (auto-vectorisation). The binary will then crash with <code>SIGILL</code> on an older CPU, whatever <code>--force-max-simd-bitwidth</code> says. If you ship binaries to other machines, build DPDK with <code>-Dcpu_instruction_set=generic</code> (or a specific baseline such as <code>x86-64-v2</code>) and use <code>target</code> attributes plus run-time checks for the fast paths, as above.</p></div>
+
+    <!-- ============================================================ 8 -->
+    <h2 id="memcpy"><span class="sec-num">8</span><code>rte_memcpy</code> versus <code>memcpy</code></h2>
+    <p><code>rte_memcpy()</code> (<code>lib/eal/x86/include/rte_memcpy.h</code>) is a header-only copy that the compiler inlines. For small sizes it is a handful of 16- or 32-byte unaligned vector loads and stores with no function call; for large sizes it aligns the destination and loops. Which vector width it uses is decided at <em>compile</em> time: AVX-512 only if <code>RTE_MEMCPY_AVX512</code> is defined (it is not, by default), otherwise AVX2 if <code>__AVX2__</code>, otherwise SSE. Glibc's <code>memcpy</code> is a function chosen at load time for this CPU (an ifunc), with paths tuned for every size up to non-temporal stores for multi-megabyte copies. When the size is a compile-time constant, GCC replaces <code>memcpy</code> with inline moves itself.</p>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt (branch_simd_lab part C)</span></div>
+<pre>== Part C: rte_memcpy vs memcpy (cycles per copy, median of 5; L1-resident buffers) ==
+build: __AVX2__=1 __AVX512F__=1 RTE_MEMCPY_AVX512=0 -&gt; rte_memcpy uses the AVX2 path
+destination 64-byte aligned
+ bytes          memcpy const      rte_memcpy const            memcpy var        rte_memcpy var
+<span class="hl">    16     0.7 [  0.7-  0.7]     0.7 [  0.7-  0.7]     2.3 [  2.3-  2.4]     0.7 [  0.7-  0.7]</span>
+    32     0.7 [  0.7-  0.7]     0.7 [  0.7-  0.7]     2.3 [  2.3-  2.4]     0.7 [  0.7-  0.7]
+    64     0.8 [  0.8-  0.8]     0.7 [  0.7-  0.7]     2.4 [  2.4-  2.4]     0.8 [  0.8-  0.8]
+   128     1.7 [  1.6-  1.7]     1.7 [  1.6-  1.7]     2.4 [  2.4-  2.4]     2.3 [  2.3-  2.3]
+   256     3.1 [  3.1-  3.1]     3.6 [  3.6-  3.6]     3.9 [  3.9-  4.5]     4.0 [  3.9-  4.0]
+   512     5.7 [  5.7- 16.7]     7.1 [  7.1-  9.3]     6.4 [  6.4-  6.4]     7.5 [  7.5-  7.5]
+  1024    12.8 [ 12.8- 14.9]    13.5 [ 13.5- 13.9]    13.8 [ 13.1- 15.5]    19.2 [ 19.1- 21.7]
+<span class="hl">  4096    54.7 [ 46.9- 64.2]    87.8 [ 84.8-126.4]    47.8 [ 45.7- 54.1]    78.7 [ 76.4- 79.8]</span></pre>
+    </div>
+    <p class="output-caption">With a <strong>constant size</strong> both are the same inline code up to 128 bytes. With a <strong>variable size</strong> (the realistic case: packet lengths), <code>rte_memcpy</code> is three times faster below 128 bytes, because glibc pays a call and a size dispatch for a 16-byte copy. From about 1 KB, glibc wins clearly: at 4 KB its tuned loop ("rep movsb" or wide stores) beats <code>rte_memcpy</code>'s AVX2 loop. The unaligned table (in <code>expected_output.txt</code>) tells the same story.</p>
+    <p>The practical rule: use <code>rte_memcpy</code> for small copies whose size is only known at run time (headers, metadata, small packets), and plain <code>memcpy</code> for constant sizes and for large buffers. Better still, avoid the copy: chapter 7's indirect mbufs and external buffers, and chapter 19's zero-copy segmentation, exist for that reason.</p>
+
+    <!-- ============================================================ 9 -->
+    <h2 id="numa"><span class="sec-num">9</span>NUMA: keep the packet, the memory and the core together</h2>
+    <p>A server with two CPU sockets has two memory controllers and, usually, NICs attached to the PCIe lanes of one socket. Memory attached to the other socket is a <span class="key-term">remote</span> access: it crosses the inter-socket link (UPI on Intel, Infinity Fabric on AMD), costs 30 to 50% more latency and shares that link's bandwidth. The same holds for the NIC: DMA into remote memory and reading a remote NIC's descriptors both cross the link. The rule is simple: <strong>poll a port from an lcore on the port's socket, and allocate the port's mempool and rings on that socket.</strong></p>
+    <figure class="diagram">
+      <svg viewBox="0 0 720 230" role="img" aria-labelledby="f-numa-t"><title id="f-numa-t">Two sockets, a NIC on socket 0, local and remote paths</title>
+        <rect class="svg-box c1" x="20" y="30" width="300" height="150"/><text class="svg-label bold" x="34" y="52">socket 0</text>
+        <rect class="svg-box c2" x="40" y="66" width="120" height="44"/><text class="svg-label small center" x="100" y="92">lcores 0-15</text>
+        <rect class="svg-box c3" x="180" y="66" width="120" height="44"/><text class="svg-label small center" x="240" y="86">DRAM node 0</text><text class="svg-label small center" x="240" y="100">mempool here</text>
+        <rect class="svg-box c5" x="40" y="126" width="120" height="40"/><text class="svg-label small center" x="100" y="150">NIC (PCIe)</text>
+        <rect class="svg-box c1" x="400" y="30" width="300" height="150"/><text class="svg-label bold" x="414" y="52">socket 1</text>
+        <rect class="svg-box c2" x="420" y="66" width="120" height="44"/><text class="svg-label small center" x="480" y="92">lcores 16-31</text>
+        <rect class="svg-box c3" x="560" y="66" width="120" height="44"/><text class="svg-label small center" x="620" y="92">DRAM node 1</text>
+        <line class="svg-line thick" x1="320" y1="105" x2="400" y2="105"/><text class="svg-label small center" x="360" y="98">UPI</text>
+        <path class="svg-arrow c2" d="M100,126 L100,112"/><path class="svg-arrow c2" d="M160,88 L180,88"/>
+        <path class="svg-arrow c4 dashed" d="M100,166 C130,214 440,214 480,112"/>
+        <text class="svg-label small" x="200" y="226">remote: NIC on socket 0 polled from socket 1, every descriptor and packet crosses UPI</text>
+        <text class="svg-label small" x="176" y="140">local: NIC, lcore and</text><text class="svg-label small" x="176" y="155">mempool on one socket</text>
+      </svg>
+      <figcaption><span class="fig-num"></span>The NUMA rule. In DPDK terms a "socket" is a NUMA node: on AMD EPYC with NPS=4, one package can expose four nodes.</figcaption>
+    </figure>
+    <p>The APIs that implement the rule:</p>
+    <div class="code-block">
+      <div class="code-head"><span class="file">pattern: NUMA-aware setup (as in examples/l3fwd)</span><span class="lang">C</span></div>
+<pre><code class="language-c">int sock = rte_eth_dev_socket_id(port);          /* NIC's node; SOCKET_ID_ANY (-1) if unknown */
+if (sock &gt;= 0 &amp;&amp; sock != (int)rte_lcore_to_socket_id(lcore))
+	printf("WARNING: port %u on node %d polled by lcore %u on node %u\n",
+	       port, sock, lcore, rte_lcore_to_socket_id(lcore));
+
+/* one pool per node, created on that node */
+pool[sock] = rte_pktmbuf_pool_create(name, n, 256, 0, RTE_MBUF_DEFAULT_BUF_SIZE, sock);
+rte_eth_rx_queue_setup(port, q, nb_rxd, sock, NULL, pool[sock]);
+rte_eth_tx_queue_setup(port, q, nb_txd, sock, NULL);
+
+/* per-lcore tables: allocate on the lcore's own node */
+t = rte_zmalloc_socket("flows", sz, RTE_CACHE_LINE_SIZE, rte_lcore_to_socket_id(lcore));</code></pre>
+    </div>
+    <p>Two related calls: <code>rte_socket_id()</code> is the node of the calling lcore; <code>rte_cpu_socket_id(cpu)</code> (experimental) maps a physical CPU number. EAL's <code>--socket-mem 1024,1024</code> (or <code>--numa-mem</code>) reserves hugepage memory per node at start-up; <code>usertools/cpu_layout.py</code> prints which CPU is on which core and socket, so you can pick lcores. On this VM there is one node, so the rule cannot be violated here, and <code>rte_eth_dev_socket_id()</code> of a virtual device returns the node of the creating lcore. Chapter 29 returns to node layout in deployments, including the trap of a VM whose virtual NUMA layout does not match the host.</p>
+    <p>Hyper-threads are a second topology rule. Two hardware threads of one physical core share its L1, L2 and execution units. Two busy-polling lcores on sibling threads slow each other down, often by 30% or more. <code>cpu_layout.py</code> shows the siblings; give each polling lcore its own physical core and leave its sibling idle (or to non-critical work), unless measurement says otherwise.</p>
+
+    <!-- ============================================================ 10 -->
+    <h2 id="isolation"><span class="sec-num">10</span>CPU isolation: is this core really yours?</h2>
+    <p>A polling lcore assumes that it owns its CPU. Anything else that runs there steals cycles and, worse, adds <em>latency spikes</em>: while another thread or an interrupt handler runs, the Rx ring fills. Linux offers four boot-time controls (kernel command line):</p>
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>Parameter</th><th>What it does</th></tr></thead>
+      <tbody>
+        <tr><td><code>isolcpus=2-3</code></td><td>The scheduler does not place ordinary tasks on CPUs 2-3; only tasks explicitly pinned there (your lcores) run. Modern form: <code>isolcpus=domain,managed_irq,2-3</code>.</td></tr>
+        <tr><td><code>nohz_full=2-3</code></td><td>Stops the periodic timer tick (250 or 1000 per second) on those CPUs while only one task runs there. Needs a kernel with <code>CONFIG_NO_HZ_FULL</code>.</td></tr>
+        <tr><td><code>rcu_nocbs=2-3</code></td><td>Moves RCU callback processing off those CPUs to kernel threads elsewhere.</td></tr>
+        <tr><td><code>irqaffinity=0-1</code></td><td>Default affinity for device interrupts: CPUs 0-1 only. Running systems: <code>/proc/irq/*/smp_affinity_list</code>; and stop <code>irqbalance</code> from moving them back.</td></tr>
+      </tbody>
+    </table></div>
+    <p>DPDK cannot set these. It can only use the CPUs you give it with <code>-l</code>. So after configuring a host, <em>check</em>. <code>isolation_check.sh</code> is a read-only script that answers four questions about the CPUs a DPDK process polls on: did the kernel isolate them, which interrupts arrive there, which other threads ran there, and how much time did the hypervisor steal. Here it runs while <code>latency_hist</code> polls on CPUs 0 and 1, with a deliberately planted busy loop pinned to CPU 1:</p>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt (isolation_check.sh while latency_hist runs, busy loop on CPU 1)</span></div>
+<pre><span class="prompt">$ </span><span class="cmd">./isolation_check.sh 25810 3</span>
+== 1. Kernel isolation settings ==
+  /sys/devices/system/cpu/isolated:    
+<span class="hl">  /sys/devices/system/cpu/nohz_full:   (missing: kernel without NO_HZ_FULL)</span>
+  /proc/irq/default_smp_affinity:      f
+  kernel cmdline isolcpus:             (not set)
+  kernel cmdline nohz_full:            (not set)
+  kernel cmdline rcu_nocbs:            (not set)
+  kernel cmdline irqaffinity:          (not set)
+
+== threads of PID 25810 (latency_hist) ==
+  tid 25810    cpu 0   %cpu 88.2   latency_hist
+  tid 25811    cpu 3   %cpu 0.0    dpdk-intr
+  tid 25812    cpu 3   %cpu 0.0    dpdk-mp-msg
+  tid 25813    cpu 1   %cpu 48.3   dpdk-worker1
+  tid 25814    cpu 2   %cpu 0.0    dpdk-telemet-v2
+<span class="hl">  busy (polling) CPUs: 0 1 </span>
+
+== 2. Interrupts per CPU during 3s (rows with any activity) ==
+  irq           CPU0      CPU1      CPU2      CPU3  name
+  31:              0         1         0         0  PCI-MSIX-0000:00:01.0 3-edge virtio0-st
+  36:              0         0         0         5  PCI-MSIX-0000:00:02.0 1-edge virtio1-re
+  48:             50         0         0         0  PCI-MSIX-0000:00:08.0 1-edge virtio7-in
+  49:              0        49         0         0  PCI-MSIX-0000:00:08.0 2-edge virtio7-ou
+  LOC:           752       752       608       645  Local timer interrupts
+  RES:             5         0        71        43  Rescheduling interrupts
+  CAL:             4         0      1048       559  Function call interrupts
+  TLB:             4         0        19        11  TLB shootdowns
+  (LOC = local timer ticks: ~250/s or ~1000/s per busy CPU unless nohz_full stops them)
+
+== 3. Other threads that used CPU on the watched CPUs ==
+  cpu   pid      tid        %cpu  command
+  0     110      122         0.1  HTTP
+<span class="hl">  1     25807    25807      51.3  sh</span>
+  (kernel threads such as kworker/N, ksoftirqd/N, rcuc/N belong to CPU N)
+
+== 4. Steal time per CPU during 3s (time the hypervisor ran someone else) ==
+  cpu0   steal   0.33%  (user  99.7% system   0.0% idle   0.0%)
+  cpu1   steal   0.33%  (user  99.7% system   0.0% idle   0.0%)
+  cpu2   steal   0.33%  (user  10.1% system   1.6% idle  86.3%)
+  cpu3   steal   0.00%  (user  24.4% system   1.0% idle  74.6%)</pre>
+    </div>
+    <p class="output-caption">Nothing is isolated on this VM (no <code>isolcpus</code>, and the kernel has no <code>nohz_full</code> support at all). The thread list shows the two polling lcores; section 3 of the report finds the culprit on CPU 1: the <code>sh</code> busy loop. Section 2 shows the timer interrupts (<code>LOC</code>) every CPU takes, which <code>nohz_full</code> would remove, and section 4 the steal time of this shared guest, a noise source no guest setting can fix.</p>
+    <p>What does such a neighbour cost? <code>power_and_noise.sh</code> runs testpmd io forwarding on CPU 1, then the same with the busy loop on CPU 1:</p>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt (power_and_noise.sh part 4)</span></div>
+<pre>=== 4. Noisy neighbour: testpmd io on net_null, forwarding lcore 1 (CPU 1) ===
+  quiet:                                      median  56.08  min  48.53  max  56.76 Mpps
+<span class="hl">  busy loop pinned to CPU 1 (taskset -c 1):   median  26.80  min  24.63  max  27.51 Mpps</span>
+  --forward-mode=noisy, 64 MB, 16 rd+wr/pkt:  median   3.08  min   2.80  max   3.09 Mpps</pre>
+    </div>
+    <p class="output-caption">The neighbour halves throughput: the Linux scheduler shares the CPU fairly between two runnable threads. The latency damage is worse than the throughput damage, as section 14 shows. The last line is testpmd's own <code>--forward-mode=noisy</code> (<code>app/test-pmd/noisy_vnf.c</code>), which emulates a VNF that touches a large memory area per packet: a way to test a device under realistic cache pressure instead of with an empty forwarder.</p>
+    <p>Exercise 5 asks you to write the command line for a host that dedicates CPUs 2-3 to DPDK. Chapter 29 covers the whole deployment recipe (tuned profiles, <code>systemd</code> CPU affinity, cgroups).</p>
+
+    <!-- ============================================================ 11 -->
+    <h2 id="rxintr"><span class="sec-num">11</span>Rx interrupts from scratch: sleeping when idle</h2>
+    <p>Busy polling is the right choice under load and a waste when idle: an idle polling core burns 100% of a CPU, its power and, in a VM, the host's money. The classic compromise, used by <code>examples/l3fwd-power</code>, is to poll while there is traffic and to <em>sleep in the kernel</em> after a run of empty polls, waking on a per-queue interrupt. Four ethdev calls implement it (<code>lib/ethdev/rte_ethdev.h</code>, with <code>lib/eal/include/rte_interrupts.h</code> and <code>rte_epoll.h</code>):</p>
+    <ol>
+      <li>Before <code>rte_eth_dev_configure()</code>, set <code>port_conf.intr_conf.rxq = 1</code>. The PMD then creates one event file descriptor per Rx queue (VFIO MSI-X vectors on a physical NIC; for net_tap the tap queue's own fd, <code>drivers/net/tap/tap_intr.c</code>).</li>
+      <li><code>rte_eth_dev_rx_intr_ctl_q(port, q, RTE_EPOLL_PER_THREAD, RTE_INTR_EVENT_ADD, data)</code> adds that fd to the calling thread's epoll instance; <code>data</code> comes back with the event so you know which queue woke you.</li>
+      <li><code>rte_eth_dev_rx_intr_enable(port, q)</code> arms the interrupt, <code>rte_eth_dev_rx_intr_disable()</code> disarms it.</li>
+      <li><code>rte_epoll_wait(RTE_EPOLL_PER_THREAD, events, n, timeout_ms)</code> sleeps until an armed queue fires or the timeout expires.</li>
+    </ol>
+    <div class="code-block">
+      <div class="code-head"><span class="file">code/rx_intr.c (set-up)</span><span class="lang">C</span></div>
+<pre><code class="language-c">	/* 1. ask for Rx-queue interrupts BEFORE rte_eth_dev_configure() */
+	conf.intr_conf.rxq = busy ? 0 : 1;
+	... configure, queue set-up, start ...
+	/* 2. add queue 0's event fd to THIS thread's epoll instance */
+	if (!busy) {
+		ret = rte_eth_dev_rx_intr_ctl_q(port, 0, RTE_EPOLL_PER_THREAD,
+						RTE_INTR_EVENT_ADD,
+						(void *)(uintptr_t)0xC22);
+		if (ret &lt; 0)
+			rte_exit(EXIT_FAILURE, "rx_intr_ctl_q: %s\n", rte_strerror(-ret));
+		/* the queue starts with its interrupt disabled */
+		rte_eth_dev_rx_intr_disable(port, 0);
+	}</code></pre>
+    </div>
+    <div class="code-block">
+      <div class="code-head"><span class="file">code/rx_intr.c (the loop)</span><span class="lang">C</span></div>
+<pre><code class="language-c">		n = rte_eth_rx_burst(port, 0, m, BURST);
+		c.polls++;
+		if (n &gt; 0) {
+			consume(m, n, &amp;c);
+			empty = 0;
+			continue;
+		}
+		c.empty_polls++;
+		if (busy || ++empty &lt; empty_max)
+			continue;
+
+		/* 3. idle long enough: prepare to sleep */
+		if (gap_us)
+			rte_delay_us_block(gap_us);   /* widen the window on purpose */
+		rte_eth_dev_rx_intr_enable(port, 0);
+		c.arms++;
+		if (repoll) {
+			/* 4. a packet may have arrived after the last empty poll
+			 * and before the arm: look once more before sleeping */
+			n = rte_eth_rx_burst(port, 0, m, BURST);
+			c.polls++;
+			if (n &gt; 0) {
+				c.repoll_hits++;
+				rte_eth_dev_rx_intr_disable(port, 0);
+				consume(m, n, &amp;c);
+				empty = 0;
+				continue;
+			}
+		}
+		/* 5. sleep until the queue's fd fires or the timeout expires */
+		{
+			struct rte_epoll_event ev[1];
+			int k = rte_epoll_wait(RTE_EPOLL_PER_THREAD, ev, 1, timeout_ms);
+
+			if (k &gt; 0)
+				c.wakeups++;
+			else
+				c.timeouts++;
+		}
+		/* 6. back to polling mode */
+		rte_eth_dev_rx_intr_disable(port, 0);
+		empty = 0;
+		n = rte_eth_rx_burst(port, 0, m, BURST);
+		c.polls++;
+		if (n == 0)</code></pre>
+    </div>
+
+    <h3 id="race">The race: a packet between the last poll and the arm</h3>
+    <p>Look at the gap between the last empty poll and <code>rte_eth_dev_rx_intr_enable()</code>. A packet that arrives inside it is already in the ring when the interrupt is armed. Many NICs raise a queue interrupt only when a <em>new</em> descriptor is written back while the interrupt is enabled, so this packet triggers nothing: the core goes to sleep with work waiting. The cure is the <strong>re-poll</strong>: after arming, poll once more, and only sleep if that is empty too. Step through it:</p>
+    <div class="widget" id="w-rxintr">
+      <div class="widget-head"><span class="widget-title">Rx interrupt step-through: arm, re-poll, sleep</span><span class="badge">predict, then step</span></div>
+      <div class="ctl-row"><label><input type="checkbox" id="ri-repoll" checked> re-poll after arming</label></div>
+      <div class="widget-body">
+        <svg viewBox="0 0 640 150" role="img" aria-label="Rx ring, queue interrupt, lcore state and the loop code"></svg>
+      </div>
+      <div class="stepper-caption"></div>
+      <div class="controls"></div>
+      <p class="w-note">The threshold is 3 empty polls here (64 in <code>rx_intr.c</code>, <code>--max-empty-polls</code> in l3fwd-power). Step 5 asks for a prediction. Then untick the box and step through again.</p>
+    </div>
+    <p>Now the real thing. <code>tap_sender.py</code> writes frames into the tap interface (<code>ch22tap1</code>) in bursts, each carrying its send time; <code>rx_intr</code> runs for 4 s, first busy polling, then in interrupt mode:</p>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt (section 5: busy poll, then interrupt mode)</span></div>
+<pre><span class="prompt">$ </span><span class="cmd">./rx_intr -l 0 --no-pci --no-huge -m 128 --file-prefix=ch22-intr --vdev=net_tap0,iface=ch22tap1 -- --seconds 4 --busy</span>
+rx_intr: mode=busy-poll, re-poll=yes, empty polls before sleep=64, gap=0 us, epoll timeout=100 ms, 4 s
+packets 60 (probes 60)  polls 249305277  empty polls 249305257
+latency send-&gt;rx: avg 48.9 us, max 135.5 us
+<span class="hl">CPU time 4.00 s over 4.00 s wall = 100.1% of one CPU (includes ~0.1 s of EAL start-up)</span>
+port stats: ipackets 60 ierrors 0 imissed 0 rx_nombuf 0
+tap_sender: sent 60 frames to ch22tap1 (15 bursts of 4, every 200 ms)
+
+<span class="prompt">$ </span><span class="cmd">./rx_intr -l 0 --no-pci --no-huge -m 128 --file-prefix=ch22-intr --vdev=net_tap0,iface=ch22tap1 -- --seconds 4</span>
+rx_intr: mode=interrupt, re-poll=yes, empty polls before sleep=64, gap=0 us, epoll timeout=100 ms, 4 s
+packets 60 (probes 60)  polls 2706  empty polls 2624
+<span class="hl">arms 41  re-poll hits 0  wakeups 15  timeouts 26  empty wakeups 26</span>
+latency send-&gt;rx: avg 67.0 us, max 124.6 us
+<span class="hl">CPU time 0.02 s over 4.05 s wall = 0.4% of one CPU (includes ~0.1 s of EAL start-up)</span>
+port stats: ipackets 60 ierrors 0 imissed 0 rx_nombuf 0
+<span class="dim">EAL: Some interrupt handle is leaking an event FD: 15 (index 0)</span>
+tap_sender: sent 60 frames to ch22tap1 (15 bursts of 4, every 200 ms)</pre>
+    </div>
+    <p class="output-caption">Same 60 packets, none lost. Busy polling: 249 million polls, 100% of a CPU. Interrupt mode: 2706 polls and 0.4% of a CPU; 15 wake-ups (one per burst of 4), 26 timeouts of the 100 ms <code>rte_epoll_wait()</code>. The price is latency: the average send-to-receive time rises from 49 to 67 &micro;s, the cost of a kernel wake-up. (Both are high because the sender is a Python process going through the kernel's tap driver on the same small VM.) The <code>EAL: ... leaking an event FD</code> notice at exit is harmless: net_tap's queue fd doubles as the event fd and is closed by the PMD, not by the interrupt instance that reports it.</p>
+    <p>To <em>see</em> the race, <code>--gap-us 30000</code> widens the window on purpose: the loop busy-waits 30 ms (<code>rte_delay_us_block</code>, which is also why CPU use rises to 61%) between its last empty poll and the arm, while a packet arrives every 20 ms. Almost every arm now finds a packet already waiting:</p>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt (section 5: a 30 ms window, with and without re-poll)</span></div>
+<pre><span class="prompt">$ </span><span class="cmd">./rx_intr -l 0 --no-pci --no-huge -m 128 --file-prefix=ch22-intr --vdev=net_tap0,iface=ch22tap1 -- --seconds 4 --gap-us 30000</span>
+<span class="hl">rx_intr: mode=interrupt, re-poll=yes, empty polls before sleep=64, gap=30000 us, epoll timeout=100 ms, 4 s</span>
+packets 100 (probes 100)  polls 5411  empty polls 5312
+<span class="hl">arms 83  re-poll hits 67  wakeups 1  timeouts 15  empty wakeups 15</span>
+latency send-&gt;rx: avg 15975.1 us, max 29953.8 us
+CPU time 2.49 s over 4.05 s wall = 61.6% of one CPU (includes ~0.1 s of EAL start-up)
+port stats: ipackets 100 ierrors 0 imissed 0 rx_nombuf 0
+<span class="dim">EAL: Some interrupt handle is leaking an event FD: 16 (index 0)</span>
+tap_sender: sent 100 frames to ch22tap1 (100 bursts of 1, every 20 ms)
+
+<span class="prompt">$ </span><span class="cmd">./rx_intr -l 0 --no-pci --no-huge -m 128 --file-prefix=ch22-intr --vdev=net_tap0,iface=ch22tap1 -- --seconds 4 --gap-us 30000 --no-repoll</span>
+<span class="hl">rx_intr: mode=interrupt, re-poll=NO, empty polls before sleep=64, gap=30000 us, epoll timeout=100 ms, 4 s</span>
+packets 100 (probes 100)  polls 5395  empty polls 5312
+<span class="hl">arms 83  re-poll hits 0  wakeups 68  timeouts 15  empty wakeups 15</span>
+latency send-&gt;rx: avg 15545.6 us, max 29785.4 us
+CPU time 2.46 s over 4.05 s wall = 60.7% of one CPU (includes ~0.1 s of EAL start-up)
+port stats: ipackets 100 ierrors 0 imissed 0 rx_nombuf 0
+<span class="dim">EAL: Some interrupt handle is leaking an event FD: 16 (index 0)</span>
+tap_sender: sent 100 frames to ch22tap1 (100 bursts of 1, every 20 ms)</pre>
+    </div>
+    <p class="output-caption">With re-poll, 67 of 83 arms are cancelled by the re-poll finding the packet ("re-poll hits"), and only one real wake-up happens. Without it, those 67 packets are left to the sleep, and yet the wake-ups (68) arrive at once and the latency is the same. Why no stall? net_tap registers the queue fd in epoll with <code>EPOLLET</code>; an fd that became readable before <code>epoll_wait()</code> is already on the epoll ready list, so the "interrupt" is remembered, and <code>rx_intr_enable/disable</code> on tap do nothing at all. A physical NIC whose interrupt mask register gates the MSI-X message is different: the descriptor written while masked does not raise an interrupt after unmasking, and without the re-poll the packet waits for the next packet or for the epoll timeout. Lesson: <strong>always re-poll after arming</strong>, and keep a timeout as a safety net, which is what <code>l3fwd-power</code> relies on (it does not re-poll; its <code>rte_epoll_wait()</code> timeout is 10 ms). Chapter 23 shows what <code>rx_queue_intr_enable</code> writes on a real NIC.</p>
+    <p>The same experiment with the sample applications, on net_tap with 5 bursts arriving in 3 seconds:</p>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt (power_and_noise.sh part 1)</span></div>
+<pre>=== 1. busy poll vs interrupt-only (examples/l3fwd and l3fwd-power, net_tap) ===
+<span class="prompt">$ </span><span class="cmd">dpdk-l3fwd -l 1 --no-pci --no-huge -m 256 --vdev=net_tap0,iface=ch22tap0 -- -p 0x1 --config='(0,0,1)' --parse-ptype</span>
+  CPU over 3 s (5 bursts of 2 frames arrive meanwhile):
+<span class="hl">    dpdk-l3fwd        100.3% CPU</span>
+  log lines "waked up from rx interrupt": 0
+<span class="prompt">$ </span><span class="cmd">dpdk-l3fwd-power -l 1 --no-pci --no-huge -m 256 --vdev=net_tap0,iface=ch22tap0 -- -p 0x1 --config='(0,0,1)' --interrupt-only --parse-ptype</span>
+  CPU over 3 s (5 bursts of 2 frames arrive meanwhile):
+<span class="hl">    dpdk-l3fwd-powe     0.7% CPU</span>
+  log lines "waked up from rx interrupt": 5</pre>
+    </div>
+
+    <!-- ============================================================ 12 -->
+    <h2 id="power"><span class="sec-num">12</span>Power management: five knobs, and what a VM has</h2>
+    <p>Interrupts are one way to save power. <code>lib/power</code> offers others, each needing something from the platform. <code>power_probe.c</code> calls each API and prints its real return code; the diagram maps them:</p>
+    <figure class="diagram">
+      <svg viewBox="0 0 720 330" role="img" aria-labelledby="f-pw-t"><title id="f-pw-t">The power APIs, what each needs, and the result on this VM</title>
+        <text class="svg-label bold" x="10" y="20">API (header)</text><text class="svg-label bold" x="290" y="20">needs</text><text class="svg-label bold" x="560" y="20">on this VM</text>
+        <rect class="svg-box c1" x="10" y="32" width="260" height="42"/><text class="svg-label small" x="20" y="50">per-lcore frequency: rte_power_init,</text><text class="svg-label small" x="20" y="65">freq_up/down/max/min (rte_power_cpufreq.h)</text>
+        <text class="svg-label small" x="290" y="58">cpufreq sysfs + a power driver</text><rect class="svg-box c4" x="560" y="38" width="150" height="30"/><text class="svg-label small center" x="635" y="58">-1: no cpufreq</text>
+        <rect class="svg-box c1" x="10" y="84" width="260" height="42"/><text class="svg-label small" x="20" y="102">uncore frequency: rte_power_uncore_init</text><text class="svg-label small" x="20" y="117">(rte_power_uncore.h)</text>
+        <text class="svg-label small" x="290" y="110">intel_uncore_frequency sysfs</text><rect class="svg-box c4" x="560" y="90" width="150" height="30"/><text class="svg-label small center" x="635" y="110">-19: no device</text>
+        <rect class="svg-box c1" x="10" y="136" width="260" height="42"/><text class="svg-label small" x="20" y="154">C-state limit: rte_power_qos_set_cpu_</text><text class="svg-label small" x="20" y="169">resume_latency (rte_power_qos.h)</text>
+        <text class="svg-label small" x="290" y="162">PM QoS sysfs file per CPU</text><rect class="svg-box c2" x="560" y="142" width="150" height="30"/><text class="svg-label small center" x="635" y="162">works</text>
+        <rect class="svg-box c1" x="10" y="188" width="260" height="42"/><text class="svg-label small" x="20" y="206">wait instructions: rte_power_monitor,</text><text class="svg-label small" x="20" y="221">rte_power_pause (rte_power_intrinsics.h)</text>
+        <text class="svg-label small" x="290" y="214">WAITPKG (UMWAIT/TPAUSE) or AMD MWAITX</text><rect class="svg-box c4" x="560" y="194" width="150" height="30"/><text class="svg-label small center" x="635" y="214">-95: not supported</text>
+        <rect class="svg-box c1" x="10" y="240" width="260" height="80"/><text class="svg-label small" x="20" y="258">PMD power mgmt per queue:</text><text class="svg-label small" x="20" y="273">rte_power_ethdev_pmgmt_queue_enable</text><text class="svg-label small" x="20" y="288">(rte_power_pmd_mgmt.h)</text>
+        <text class="svg-label small" x="290" y="256">MONITOR: WAITPKG + PMD get_monitor_addr</text><rect class="svg-box c4" x="560" y="244" width="150" height="22"/><text class="svg-label small center" x="635" y="259">-95</text>
+        <text class="svg-label small" x="290" y="280">PAUSE: nothing (TPAUSE if present)</text><rect class="svg-box c3" x="560" y="268" width="150" height="22"/><text class="svg-label small center" x="635" y="283">0: rte_pause loop</text>
+        <text class="svg-label small" x="290" y="304">SCALE: per-lcore frequency (above)</text><rect class="svg-box c4" x="560" y="292" width="150" height="22"/><text class="svg-label small center" x="635" y="307">-95</text>
+      </svg>
+      <figcaption><span class="fig-num"></span>The power API map. Green: works here; amber: works but saves nothing; red: fails. On a bare-metal Intel server with <code>intel_pstate</code> or <code>acpi-cpufreq</code> loaded and a WAITPKG CPU (Sapphire Rapids, Tremont and later), all of them work.</figcaption>
+    </figure>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt (power_probe)</span></div>
+<pre>1. Per-lcore frequency (lib/power/rte_power_cpufreq.h)
+  /sys/devices/system/cpu/cpu1/cpufreq exists: NO
+  rte_power_check_env_supported(ACPI_CPUFREQ)          -&gt;    0 OK                     no driver / no sysfs
+  rte_power_check_env_supported(KVM_VM)                -&gt;    0 OK                     no driver / no sysfs
+  rte_power_check_env_supported(PSTATE_CPUFREQ)        -&gt;    0 OK                     no driver / no sysfs
+  rte_power_check_env_supported(CPPC_CPUFREQ)          -&gt;    0 OK                     no driver / no sysfs
+  rte_power_check_env_supported(AMD_PSTATE_CPUFREQ)    -&gt;    0 OK                     no driver / no sysfs
+<span class="dim">POWER: Env isn't set yet!</span>
+<span class="dim">POWER: Unable to set Power Management Environment for lcore 1</span>
+  rte_power_init(1)  (auto-detect env)                 -&gt;   -1 Operation not permitted no env could be initialised
+  rte_power_freq_up(1)                                    skipped: init failed, the call would SIGSEGV
+2. Uncore frequency (lib/power/rte_power_uncore.h)
+<span class="dim">POWER: Probe uncore driver failed, ret = -19</span>
+  rte_power_set_uncore_env(AUTO_DETECT)                -&gt;  -19 No such device         
+<span class="dim">POWER: Please set uncore environment first.</span>
+  rte_power_uncore_init(pkg 0, die 0)                  -&gt;   -1 Operation not permitted no /sys/devices/system/cpu/intel_uncore_frequency
+3. PM QoS resume latency (lib/power/rte_power_qos.h)
+  rte_power_qos_get_cpu_resume_latency(1)              -&gt; 2147483647 OK                     us (INT32_MAX = no constraint)
+<span class="hl">  rte_power_qos_set_cpu_resume_latency(1, 0)           -&gt;    0 OK                     0 = forbid deep C-states on CPU 1</span>
+  rte_power_qos_get_cpu_resume_latency(1)              -&gt;    0 OK                     read back
+  rte_power_qos_set_cpu_resume_latency(1, old)         -&gt;    0 OK                     restored
+4. CPU power intrinsics (generic/rte_power_intrinsics.h)
+  rte_cpu_get_intrinsics_support: power_monitor=0 power_pause=0 power_monitor_multi=0  (WAITPKG flag: 0)
+<span class="hl">  rte_power_monitor(&amp;word, now+1ms)                    -&gt;  -95 Operation not supported UMONITOR/UMWAIT missing</span>
+<span class="hl">  rte_power_pause(now+1ms)                             -&gt;  -95 Operation not supported TPAUSE missing</span>
+5. PMD power management (lib/power/rte_power_pmd_mgmt.h), port 0 = net_ring0
+<span class="hl">  rte_power_ethdev_pmgmt_queue_enable(1,0,0,MONITOR)   -&gt;  -95 Operation not supported no WAITPKG (or no get_monitor_addr)</span>
+<span class="hl">  rte_power_ethdev_pmgmt_queue_enable(1,0,0,PAUSE)     -&gt;    0 OK                     falls back to rte_pause loop</span>
+<span class="hl">  rte_power_ethdev_pmgmt_queue_enable(1,0,0,SCALE)     -&gt;  -95 Operation not supported needs cpufreq (rte_power_init)</span>
+  emptypoll_max=512 (consecutive empty polls before sleeping), pause_duration=1 us</pre>
+    </div>
+    <p class="output-caption">Read the codes carefully. <code>rte_power_check_env_supported()</code> returns 1 for supported and 0 for unsupported (the "OK" only means "not an error"): no driver applies, because the guest has no <code>/sys/devices/system/cpu/cpu1/cpufreq</code>. <code>rte_power_init()</code> then fails. Calling <code>rte_power_freq_up()</code> after that failure crashes with SIGSEGV in 26.11 (the frequency ops pointer is still NULL), so the probe skips it: always check <code>rte_power_init()</code>. The PM QoS knob works: writing 0 forbids deep C-states on CPU 1, so a sleeping lcore wakes up fast. The probe restores the old value.</p>
+    <p>Each knob in one sentence:</p>
+    <ul>
+      <li><strong>Frequency scaling</strong> (<code>rte_power_freq_down()</code> when queues are idle, <code>freq_max()</code> under load) was l3fwd-power's original "legacy" mode. It saves power and costs performance while the core ramps up again.</li>
+      <li><strong>Uncore frequency</strong> controls the mesh, LLC and memory controller clock. Lowering it saves power at the cost of memory latency, a trade-off you must measure on your workload.</li>
+      <li><strong>PM QoS resume latency</strong> limits how deep a <em>sleeping</em> CPU may go into a C-state. Use it with Rx interrupts: deep C-states save the most power but take tens to hundreds of microseconds to exit.</li>
+      <li><strong>MONITOR</strong> (<code>RTE_POWER_MGMT_TYPE_MONITOR</code>): after <code>emptypoll_max</code> empty polls the lcore executes UMONITOR/UMWAIT on the address of the next Rx descriptor (the PMD tells it which, through <code>get_monitor_addr</code>), and the CPU wakes up when the NIC writes that descriptor. No interrupt, no kernel, wake-up in about a microsecond. The best mode where the hardware has it.</li>
+      <li><strong>PAUSE</strong>: after the empty polls, wait with TPAUSE, or (as here) spin on <code>rte_pause()</code> for <code>pause_duration</code> microseconds. Without TPAUSE this saves almost nothing (l3fwd-power still 101% CPU in <code>power_and_noise.sh</code> part 2); the <code>pause</code> instruction only frees resources for the hyper-thread sibling.</li>
+      <li><strong>SCALE</strong>: lowers the lcore's frequency after the empty polls, raises it on traffic. Needs working cpufreq.</li>
+    </ul>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt (power_and_noise.sh parts 2 and 3)</span></div>
+<pre>=== 2. PMD power management: pause (rte_power_ethdev_pmgmt_queue_enable PAUSE) ===
+<span class="prompt">$ </span><span class="cmd">dpdk-l3fwd-power -l 1 --no-pci --no-huge -m 256 --vdev=net_tap0,iface=ch22tap0 -- -p 0x1 --config='(0,0,1)' --pmd-mgmt=pause --max-empty-polls=64 --pause-duration=100 --parse-ptype</span>
+  CPU over 3 s (5 bursts of 2 frames arrive meanwhile):
+<span class="hl">    dpdk-l3fwd-powe   101.0% CPU</span>
+  log lines "waked up from rx interrupt": 0
+  log: L3FWD_POWER: Selected operation mode: pmd mgmt
+  log: PMD power mgmt mode is enabled
+  log: Pause duration configured
+
+=== 3. monitor and scale: what this VM cannot do ===
+<span class="prompt">$ </span><span class="cmd">dpdk-l3fwd-power -l 1 --no-pci --no-huge -m 256 --vdev=net_tap0,iface=ch22tap0 -- -p 0x1 --config='(0,0,1)' --pmd-mgmt=monitor --parse-ptype</span>
+  (exited early) last lines of its log:
+    
+    Initializing rx queues on lcore 1 ... rxq=0,0,0 EAL: Error - exiting with code: 1
+<span class="hl">    rte_power_ethdev_pmgmt_queue_enable: err=-95, port=0</span>
+    Port 0: softly parse packet type info
+<span class="prompt">$ </span><span class="cmd">dpdk-l3fwd-power -l 1 --no-pci --no-huge -m 256 --vdev=net_tap0,iface=ch22tap0 -- -p 0x1 --config='(0,0,1)' --pmd-mgmt=scale --parse-ptype</span>
+  (exited early) last lines of its log:
+    
+    Initializing rx queues on lcore 1 ... rxq=0,0,0 EAL: Error - exiting with code: 1
+<span class="hl">    rte_power_ethdev_pmgmt_queue_enable: err=-95, port=0</span>
+    Port 0: softly parse packet type info</pre>
+    </div>
+
+    <!-- ============================================================ 13 -->
+    <h2 id="profiling"><span class="sec-num">13</span>Profiling: where does the time go?</h2>
+    <p>The tool of choice on real hardware is <code>perf</code> (<code>doc/guides/prog_guide/profile_app.rst</code>): <code>perf top -C 2</code> shows the hottest functions on the polling CPU live; <code>perf record -C 2 -g -- sleep 5</code> then <code>perf report</code> gives a call graph; <code>perf stat -e cycles,instructions,cache-misses,branch-misses -C 2 -- sleep 5</code> gives the counters behind them (instructions per cycle below 1 means a memory-bound loop, above 2 a compute-bound one). On Intel, <code>perf stat --topdown</code> or VTune classify stalls into front-end, back-end (memory or core), bad speculation and retiring. Build with <code>-g</code> (the meson default <code>debugoptimized</code> does) so the reports have symbols. None of this works on this VM: no <code>perf</code> binary and no PMU (section 2).</p>
+    <p>What remains is a <span class="key-term">sampling profiler</span> built from <code>gdb</code>, the "poor man's profiler": attach to the process, print every thread's stack, detach, repeat. The function on top of the stack is where the CPU was. <code>pmp_profile.sh</code> does that 20 times on testpmd forwarding between two net_null ports and counts:</p>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt (pmp_profile.sh)</span></div>
+<pre>took 20 samples in 6.2 s
+
+flat profile of dpdk-worker1 (20 samples)
+   self% total%  function
+      0%   100%  start_thread
+      0%   100%  start_pkt_forward_on_core
+      0%   100%  run_pkt_fwd_on_lcore
+      0%   100%  pkt_burst_io_forward
+      0%   100%  eal_worker_thread_loop
+      0%   100%  eal_thread_loop
+      0%   100%  clone3
+<span class="hl">     45%    55%  eth_null_tx</span>
+<span class="hl">     45%    45%  eth_null_rx</span>
+     10%    10%  rte_pktmbuf_free_bulk
+
+folded stacks (flamegraph.pl input: 'frames count'):
+<span class="hl">  clone3;start_thread;eal_worker_thread_loop;eal_thread_loop;start_pkt_forward_on_core;run_pkt_fwd_on_lcore;pkt_burst_io_forward;eth_null_tx 9</span>
+<span class="hl">  clone3;start_thread;eal_worker_thread_loop;eal_thread_loop;start_pkt_forward_on_core;run_pkt_fwd_on_lcore;pkt_burst_io_forward;eth_null_rx 9</span>
+<span class="hl">  clone3;start_thread;eal_worker_thread_loop;eal_thread_loop;start_pkt_forward_on_core;run_pkt_fwd_on_lcore;pkt_burst_io_forward;eth_null_tx;rte_pktmbuf_free_bulk 2</span></pre>
+    </div>
+    <p class="output-caption">The forwarding thread spends its time in the two PMD burst functions and in freeing mbufs, as expected for io forwarding with a PMD that does no real work. The folded stacks are the input format of <code>flamegraph.pl</code> and speedscope. With 20 samples the percentages have an error of &plusmn;10 points; and every sample stops the process for milliseconds, so this profiler is fine for "where", useless for "how many cycles". For that, use the TSC around regions, as in all the labs here.</p>
+
+    <!-- ============================================================ 14 -->
+    <h2 id="honest"><span class="sec-num">14</span>Measuring honestly: latency percentiles, loss and benchmarks</h2>
+    <p>"Our forwarder does 30 Mpps at 5 &micro;s latency" says almost nothing. At what offered load? With what loss? Is 5 &micro;s the mean, the median, the 99th percentile? Measured how? This section builds the tools to answer, and shows the traps with real numbers.</p>
+    <h3 id="percentiles">Percentiles, not means</h3>
+    <p><code>latency_hist.c</code> is a generator and a receiver in one process. lcore 0 sends 64-byte packets on a precise schedule (one every 1/<em>rate</em> seconds) into a net_ring port; lcore 1 receives them and records each packet's latency into a histogram with 8 buckets per power of two (constant relative precision, the idea behind HdrHistogram). It prints percentiles: p50 is the median, p99 the value 99% of packets beat, p99.9 one in a thousand. Here at 200,000 packets per second on a quiet system:</p>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt (latency_hist at 200 kpps, quiet)</span></div>
+<pre><span class="prompt">$ </span><span class="cmd">./latency_hist -l 0-1 --no-pci --no-huge -m 128 --file-prefix=ch22-lat --vdev=net_ring0 -- --rate 200000 --hist</span>
+latency_hist: 200000 pkt/s for 3 s, generator lcore 0 -&gt; net_ring -&gt; receiver lcore 1; dynfield offset 96
+sent 596260, received 596260, dropped at tx 0 (+0 during warm-up), generator late 11516 times, slots skipped after generator stalls 3740
+RESULT rate=200000 sent=596260 rx=596260 drops=0 p99_us=24.27
+<span class="hl">from INTENDED send time  n=556332   mean     2.60 us  p50     0.76  p90     0.95  p99    24.27  p99.9    388.36  max   1413.94 us</span>
+  bucket (us)                 count  log10 bar
+  [    0.379,     0.759)     328601  ##################################
+  [    0.759,     1.517)     205943  ################################
+  [    1.517,     3.034)       2623  #####################
+  [    3.034,     6.068)       2838  #####################
+  [    6.068,    12.136)       5156  #######################
+  [   12.136,    24.273)       5678  #######################
+  [   24.273,    48.545)       1722  ####################
+  [   48.545,    97.090)       1032  ###################
+  [   97.090,   194.181)       1115  ###################
+  [  194.181,   388.361)       1129  ###################
+  [  388.361,   776.723)        398  ################
+  [  776.723,  1553.446)         97  ############
+<span class="hl">from ACTUAL send time    n=556332   mean     2.07 us  p50     0.71  p90     0.85  p99     9.10  p99.9    388.36  max   1413.91 us</span></pre>
+    </div>
+    <p class="output-caption">Most packets take under 1.5 &micro;s (the p50 is 0.76 &micro;s), yet the mean is 2.60 &micro;s, because a few hundred packets waited 0.4 to 1.4 ms, while the hypervisor ran something else instead of one of our vCPUs. A mean mixes the two populations into a number that describes neither. Percentiles are bucket upper edges: accurate to one-eighth of an octave.</p>
+
+    <div class="widget" id="w-hist">
+      <div class="widget-head"><span class="widget-title">Latency histogram explorer (real data from latency_hist)</span><span class="badge">interactive</span></div>
+      <div class="ctl-row">
+        <label>offered rate <select id="lh-rate"><option value="200000" selected>200 kpps</option><option value="1000000">1 Mpps</option></select></label>
+        <label><input type="checkbox" id="lh-noisy"> busy loop on the receiver's CPU</label>
+        <label><input type="checkbox" id="lh-mean"> show the mean</label>
+      </div>
+      <div class="widget-body"><svg viewBox="0 0 640 270" role="img" aria-label="Latency histogram, log scales, with percentile markers"></svg></div>
+      <div class="stat-row">
+        <div class="stat"><div class="stat-label">p50</div><div class="stat-value" id="lh-p50">-</div><div class="stat-unit">&micro;s</div></div>
+        <div class="stat"><div class="stat-label">p99</div><div class="stat-value" id="lh-p99">-</div><div class="stat-unit">&micro;s</div></div>
+        <div class="stat"><div class="stat-label">p99.9</div><div class="stat-value" id="lh-p999">-</div><div class="stat-unit">&micro;s</div></div>
+        <div class="stat"><div class="stat-label">max</div><div class="stat-value" id="lh-max">-</div><div class="stat-unit">&micro;s</div></div>
+        <div class="stat"><div class="stat-label">mean</div><div class="stat-value" id="lh-mean-v">-</div><div class="stat-unit">&micro;s</div></div>
+        <div class="stat"><div class="stat-label">dropped</div><div class="stat-value" id="lh-drops">-</div><div class="stat-unit">ring full</div></div>
+      </div>
+      <p class="w-note">Both axes are logarithmic: each bar is one bucket of <code>--hist</code> output (8 sub-buckets per octave merged into octaves). Tick "busy loop": at 200 kpps nothing is dropped, but p99 jumps from 24.27 &micro;s to 4271.98 &micro;s. At 1 Mpps the same neighbour makes the ring overflow.</p>
+    </div>
+    <p>With the busy loop on the receiver's CPU, the scheduler gives each of the two threads a time slice of a few milliseconds in turn. Packets that arrive while the receiver is switched out wait for the rest of the slice:</p>
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>Case</th><th class="num">p50 &micro;s</th><th class="num">p99 &micro;s</th><th class="num">p99.9 &micro;s</th><th class="num">max &micro;s</th><th class="num">mean &micro;s</th><th class="num">dropped</th></tr></thead>
+      <tbody>
+        <tr><td>200 kpps, quiet</td><td class="num">0.76</td><td class="num">24.27</td><td class="num">388.36</td><td class="num">1413.94</td><td class="num">2.60</td><td class="num">0</td></tr>
+        <tr><td>200 kpps, busy loop on CPU 1</td><td class="num">72.82</td><td class="num">4271.98</td><td class="num">4271.98</td><td class="num">4816.86</td><td class="num">1022.86</td><td class="num">0</td></tr>
+        <tr><td>1 Mpps, quiet</td><td class="num">0.66</td><td class="num">18.20</td><td class="num">631.09</td><td class="num">2360.48</td><td class="num">3.28</td><td class="num">2546</td></tr>
+        <tr><td>1 Mpps, busy loop on CPU 1</td><td class="num">0.66</td><td class="num">4271.98</td><td class="num">7767.23</td><td class="num">8020.59</td><td class="num">728.66</td><td class="num">1043666</td></tr>
+      </tbody>
+    </table></div>
+    <p>At 1 Mpps with the neighbour, the 1024-entry ring fills within about a millisecond of the receiver being switched out, and a third of all packets are dropped. The p50 still looks perfect (0.66 &micro;s), because it is computed only over packets that got through. <strong>Latency without loss is meaningless</strong>: always report both, at a stated offered load.</p>
+
+    <h3 id="co">Coordinated omission</h3>
+    <p>Each packet carries two timestamps: the <em>intended</em> send time (the schedule, stored in a dynamic mbuf field registered with <code>rte_mbuf_dyn_tx_timestamp_register()</code>, the field a PMD would use for scheduled Tx) and the <em>actual</em> one (read just before the send). Compare the two lines of the quiet 200 kpps output: p99 24.27 &micro;s from the intended time, 9.10 from the actual one. When the generator itself is delayed, the packets it should have sent during the delay are sent late, and measuring from the actual send time pretends they were never late. This is <span class="key-term">coordinated omission</span> (Gil Tene's term): a measuring system that waits for the system under test silently omits exactly the bad samples. A load generator must keep its schedule and measure from it. The generator in <code>latency_hist</code> also refuses to send a backlog after its <em>own</em> stalls (it counts "slots skipped"), so that a burst the generator caused is not blamed on the receiver.</p>
+    <div class="code-block">
+      <div class="code-head"><span class="file">code/latency_hist.c (generator loop)</span><span class="lang">C</span></div>
+<pre><code class="language-c">	while (next &lt; end) {
+		struct rte_mbuf *m;
+		uint64_t now = rte_rdtsc();
+
+		if (now &lt; next)
+			continue;                         /* wait for the schedule */
+		if (now - next &gt; period)
+			late++;                           /* behind schedule */
+		if (now - next &gt; 64 * period) {
+			/* The GENERATOR was stalled (descheduled) for more than
+			 * 64 packet times. A hardware tester never stalls; if we
+			 * sent the backlog now, the burst would overflow the ring
+			 * and we would blame the receiver. Skip those slots and
+			 * report them separately. */
+			uint64_t miss = (now - next) / period;
+
+			gen_skipped += miss;
+			next += miss * period;
+		}
+		m = rte_pktmbuf_alloc(pool);
+		if (m == NULL) {
+			drops++;
+		} else {
+			uint64_t *p = (uint64_t *)rte_pktmbuf_append(m, 64);
+
+			*RTE_MBUF_DYNFIELD(m, ts_off, uint64_t *) = next;  /* intended */
+			p[0] = rte_rdtsc();                                  /* actual */
+			if (rte_eth_tx_burst(0, 0, &amp;m, 1) == 1)
+				sent++;
+			else {
+				/* ring full: the receiver fell behind. Count it
+				 * only after the warm-up, like the histograms */
+				if (next &gt;= warm_tsc)
+					drops++;
+				else
+					warm_drops++;
+				rte_pktmbuf_free(m);
+			}
+		}
+		next += period;
+	}</code></pre>
+    </div>
+
+    <h3 id="ndr">Throughput means the zero-loss rate</h3>
+    <p>RFC 2544 defines <strong>throughput</strong> as the highest rate at which the device forwards every frame offered, found by trials of fixed length and a binary search on the rate. It is also called the no-drop rate (NDR). Because a single lost packet fails a trial, NDR on a shared machine is dominated by rare stalls; FD.io CSIT therefore also publishes the <span class="key-term">PDR</span>, the partial-drop rate with at most 0.5% loss. <code>loss_search.sh</code> runs both searches against <code>latency_hist</code> with 400 cycles of work per packet in the receiver (about 5.9 Mpps if it is never interrupted), 5 trials of 1 s per probe, and a probe passes only if <em>all</em> trials pass:</p>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt (loss_search.sh)</span></div>
+<pre>DUT: net_ring loopback, receiver spends 400 TSC cycles per packet (~5.9 Mpps if never interrupted)
+
+NDR (no-drop rate, RFC 2544 throughput): pass = every trial loses &lt;= 0 ppm; 5 trials x 1 s per probe; [100000, 12000000] pps
+probe   rate (pps)  drops per trial                                p99 (us)  verdict
+    1      6050000   1382989 793566 745688 756780 784700            2330.17  FAIL (worst 241204 ppm) -&gt; lower
+    2      3075000   0 0 0 0 527                                      16.69  FAIL (worst 172 ppm) -&gt; lower
+    3      1587500   0 18729 0 1397 0                                218.45  FAIL (worst 12122 ppm) -&gt; lower
+    4       843750   1688 0 5480 0 234                                97.09  FAIL (worst 6508 ppm) -&gt; lower
+    5       471875   726 0 0 0 0                                      22.76  FAIL (worst 1539 ppm) -&gt; lower
+    6       285937   0 0 0 0 0                                        27.31  PASS (worst 0 ppm) -&gt; higher
+<span class="hl">NDR (no-drop rate, RFC 2544 throughput) = 285937 pps (0.29 Mpps), interval now [285937, 471875]</span>
+
+PDR (partial-drop rate, loss &lt;= 0.5%): pass = every trial loses &lt;= 5000 ppm; 5 trials x 1 s per probe; [100000, 12000000] pps
+probe   rate (pps)  drops per trial                                p99 (us)  verdict
+    1      6050000   696211 736467 747500 787408 814907              267.00  FAIL (worst 143770 ppm) -&gt; lower
+    2      3075000   0 1650 1869 0 0                                  21.24  PASS (worst 612 ppm) -&gt; higher
+    3      4562500   23426 111143 0 0 32519                          267.00  FAIL (worst 24938 ppm) -&gt; lower
+    4      3818750   24182 11991 0 0 0                                72.82  FAIL (worst 6470 ppm) -&gt; lower
+    5      3446875   0 512 0 0 5697                                   39.44  PASS (worst 1666 ppm) -&gt; higher
+    6      3632812   12125 0 0 0 0                                    19.72  PASS (worst 3410 ppm) -&gt; higher
+<span class="hl">PDR (partial-drop rate, loss &lt;= 0.5%) = 3632812 pps (3.63 Mpps), interval now [3632812, 3818750]</span></pre>
+    </div>
+    <p class="output-caption">The receiver could do almost 6 Mpps when nothing interrupts it, and most 1 s trials at 3 Mpps lose nothing, yet the NDR is only 0.29 Mpps: some trial at every higher rate hit a stall long enough to overflow the ring. The PDR, 3.63 Mpps, describes the steady-state capacity. Neither number is "wrong"; they answer different questions, and a report must say which one it gives. Note the drop counts per trial: zeros next to thousands, at the same rate. That is the variance a single run hides.</p>
+    <div class="callout note"><div class="callout-title">Why not two testpmd instances as generator?</div><p>testpmd cannot pace in software. <code>set txtimes</code> needs a NIC with send-on-timestamp (<code>RTE_ETH_TX_OFFLOAD_SEND_ON_TIMESTAMP</code>), and <code>set port ... queue ... rate</code> needs a hardware rate limiter. A software generator on the same host shares caches and CPUs with the device under test. Real labs use a hardware-timed generator: TRex or pktgen-dpdk on a separate machine with its own NIC, or a commercial tester, connected through cables, not a software switch.</p></div>
+
+    <h3 id="report">A checklist for numbers you publish</h3>
+    <ol>
+      <li><strong>Setup</strong>: CPU model and clock, turbo and C-state settings, NIC, firmware and driver, DPDK version and build options, kernel command line, NUMA placement, lcores and their hyper-thread siblings.</li>
+      <li><strong>Traffic</strong>: frame sizes (64 B and IMIX at least), number of flows (one flow hits one RSS queue and keeps all tables in cache), offered rate, trial length, warm-up.</li>
+      <li><strong>Method</strong>: NDR and PDR with the loss criterion; latency percentiles at a stated fraction of NDR (commonly 10%, 50%, 90%), from the intended send time; at least 5 repetitions with median, min and max.</li>
+      <li><strong>Topology</strong>: name it. <code>doc/guides/howto/pvp_reference_benchmark.rst</code> describes PVP (physical port, VM, physical port): the generator sends into a NIC, the host's vhost-user switch forwards into a VM running testpmd, and back out. Your numbers are only comparable with numbers from the same topology.</li>
+      <li><strong>Noise</strong>: isolated CPUs, interrupts moved away, nothing else on the cores (run <code>isolation_check.sh</code> during the test), and for the LLC, consider Intel CAT (<code>doc/guides/sample_app_ug/l2_forward_cat.rst</code>) to stop neighbours from evicting your working set.</li>
+    </ol>
+
+    <!-- ============================================================ 15 -->
+    <h2 id="vmlimits"><span class="sec-num">15</span>What this VM can and cannot show you</h2>
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>Topic</th><th>Here</th><th>On bare metal with a physical NIC</th></tr></thead>
+      <tbody>
+        <tr><td>Cache layout, prefetch, branches, SIMD</td><td class="vm-yes">yes</td><td>Same mechanisms; absolute numbers differ by CPU.</td></tr>
+        <tr><td>Batching</td><td class="vm-part">partly</td><td>Fixed costs include MMIO doorbell writes (100s of cycles each) and descriptor write-back; batching matters more.</td></tr>
+        <tr><td>DDIO (NIC writes into LLC)</td><td class="vm-no">no</td><td>Packet headers usually arrive in LLC, so the first touch is an LLC hit, not a DRAM miss; heavy load can still push them out.</td></tr>
+        <tr><td>NUMA</td><td class="vm-no">no (1 node)</td><td>Remote access costs 30 to 50% more; a NIC polled from the wrong socket loses throughput.</td></tr>
+        <tr><td>PMU, <code>perf</code>, <code>rte_pmu</code></td><td class="vm-no">no</td><td>Counters for cycles, instructions, misses; top-down analysis.</td></tr>
+        <tr><td>Frequency scaling, uncore, MONITOR</td><td class="vm-no">no</td><td>All three work with the right drivers and CPU.</td></tr>
+        <tr><td>Rx interrupts</td><td class="vm-part">tap only</td><td>MSI-X per queue via VFIO; interrupt moderation adds tens of microseconds; the re-poll matters.</td></tr>
+        <tr><td>Isolation</td><td class="vm-part">diagnosis only</td><td><code>isolcpus</code>, <code>nohz_full</code>, IRQ affinity can be set; no steal time.</td></tr>
+        <tr><td>Latency and loss</td><td class="vm-part">method only</td><td>Hardware generator, hardware timestamps (PTP-synchronised NIC clocks), microsecond-quiet cores.</td></tr>
+      </tbody>
+    </table></div>
+    <p>Intel's <code>doc/guides/linux_gsg/nic_perf_intel_platform.rst</code> lists the BIOS and Linux settings for a physical benchmark; it is the starting checklist when you move to real hardware.</p>
+
+    <!-- ============================================================ -->
+    <h2 id="pitfalls">Common pitfalls</h2>
+    <ul>
+      <li><strong>Optimising without a measurement.</strong> Find the bottleneck first (section 2 tools, profiler of section 13), and keep the measurement to prove the change helped. Most "optimisations" in a fast path make no difference or make it worse.</li>
+      <li><strong>Benchmarks that the compiler deletes.</strong> A loop whose result is never used can be removed; a constant input can be folded. Use a sink like <code>keep()</code> and inputs read from memory.</li>
+      <li><strong>One run.</strong> On this VM, single runs differed by up to 2&times; (see the min/max columns). Report the median of at least five, with min and max.</li>
+      <li><strong>Plain <code>rte_rdtsc()</code> to close a timed region.</strong> It can execute before the work completes, and two cores' reads can appear reversed: use <code>rte_rdtsc_precise()</code> at the edges and never subtract into a negative.</li>
+      <li><strong>Prefetching too late, too early or what is hot.</strong> Sweep the distance; there is a U-curve. Do not prefetch on top of the hardware prefetcher's sequential patterns.</li>
+      <li><strong>Expecting <code>likely()</code> to fix a data-dependent branch.</strong> It changes code layout, not the predictor (section 6).</li>
+      <li><strong>Shipping a <code>-march=native</code> build.</strong> SIGILL on the first older CPU. Use a generic baseline plus run-time checked <code>target</code> functions.</li>
+      <li><strong>Ignoring <code>--force-max-simd-bitwidth</code></strong> in your own vector code. Check <code>rte_vect_get_max_simd_bitwidth()</code> like DPDK's own libraries do.</li>
+      <li><strong>Two polling lcores on hyper-thread siblings, or on the CPU where the NIC's interrupts and kernel threads land.</strong> Check with <code>cpu_layout.py</code> and <code>isolation_check.sh</code>.</li>
+      <li><strong>Sleeping without the re-poll</strong>, and without a timeout (section 11).</li>
+      <li><strong>Calling <code>rte_power_freq_*()</code> after <code>rte_power_init()</code> failed:</strong> crash in 26.11. Treat every power API's return code as "this platform may not have it".</li>
+      <li><strong>Reporting a mean latency, or latency without loss, or throughput without a loss criterion.</strong></li>
+      <li><strong>A generator that waits for the receiver</strong> (coordinated omission), or one that shares the receiver's CPUs.</li>
+    </ul>
+
+    <!-- ============================================================ -->
+    <h2 id="check">Check your understanding</h2>
+    <div class="quiz" data-quiz>
+      <div class="quiz-head">Five questions</div>
+      <div class="q" data-answer="2" data-explain="100 Gb/s of 64-byte frames is 148.8 Mpps (84 bytes on the wire each). 3.0e9 / 148.8e6 = 20 cycles. One DRAM miss (~440 cycles here) is 20 packets' budget.">
+        <div class="q-text">A 3.0 GHz core must forward 64-byte frames at 100 Gb/s line rate. Roughly what is its cycle budget per packet?</div>
+        <div class="q-opts"><button class="q-opt">about 200 cycles</button><button class="q-opt">about 67 cycles</button><button class="q-opt">about 20 cycles</button><button class="q-opt">about 2 cycles</button></div>
+      </div>
+      <div class="q" data-answer="1" data-explain="At distance 16384 the prefetched lines (1 MB) no longer fit the nearer caches, and with 4 KB pages many prefetches miss the TLB and are dropped. The useful window is between the latency (too close) and the capacity (too far): the U-curve.">
+        <div class="q-text">In <code>prefetch_lab</code> with 4 KB pages, distance 64 gave 13.2 cycles per element but distance 16384 gave 42.4, almost as slow as no prefetch. Why?</div>
+        <div class="q-opts"><button class="q-opt">The prefetch instruction is more expensive for distant addresses</button><button class="q-opt">The lines are evicted before use, or the prefetch is dropped on a TLB miss</button><button class="q-opt">The hardware prefetcher is disabled by software prefetches</button></div>
+      </div>
+      <div class="q" data-answer="0" data-explain="The default maximum SIMD bitwidth on x86 is 256. Code that respects the limit picks AVX2 even on an AVX-512 CPU, until --force-max-simd-bitwidth=512 raises it.">
+        <div class="q-text">On an AVX-512 machine with default EAL options, which checksum path does <code>branch_simd_lab</code> select, and why?</div>
+        <div class="q-opts"><button class="q-opt">AVX2, because rte_vect_get_max_simd_bitwidth() returns 256 by default</button><button class="q-opt">AVX-512, because the CPU flag is set</button><button class="q-opt">Scalar, because target attributes disable vector code</button></div>
+      </div>
+      <div class="q" data-answer="2" data-explain="A packet landing between the last empty poll and the arm generates no new interrupt on many NICs; re-polling after arming catches it. Without it the core sleeps until another packet or the timeout.">
+        <div class="q-text">Why does an Rx-interrupt loop poll the queue once more right after <code>rte_eth_dev_rx_intr_enable()</code>?</div>
+        <div class="q-opts"><button class="q-opt">To clear the interrupt status register</button><button class="q-opt">Because the first poll after configuration always returns 0</button><button class="q-opt">A packet that arrived before arming may raise no interrupt, so the core could sleep with work waiting</button></div>
+      </div>
+      <div class="q" data-answer="1" data-explain="The NDR requires zero loss in every trial, so a single descheduling stall at any rate fails it. The PDR tolerates 0.5% loss and reflects the steady capacity. Both are valid; a report must say which it gives.">
+        <div class="q-text"><code>loss_search.sh</code> found NDR 0.29 Mpps and PDR 3.63 Mpps for the same receiver. What explains the gap?</div>
+        <div class="q-opts"><button class="q-opt">The binary search did not converge</button><button class="q-opt">Rare stalls (scheduling, the hypervisor) cause a few drops at most rates; zero-loss tolerates none of them</button><button class="q-opt">The PDR counts packets twice</button></div>
+      </div>
+    </div>
+
+    <!-- ============================================================ -->
+    <h2 id="exercises">Exercises</h2>
+    <div class="exercise">
+      <div class="box-title">Exercise 1 <span class="tag easy">easy</span> Prefetch in mini_l2fwd</div>
+      <p>Add prefetching to chapter 10's <code>mini_l2fwd</code>: after <code>rte_eth_rx_burst()</code>, prefetch the packet data of the first few packets, and while processing packet <em>i</em> prefetch packet <em>i + 3</em>. Add a <code>--prefetch 0|1</code> option and compare five alternating runs of each on a net_ring pair. Predict first: will it help on net_ring, where the packets just went round a ring in cache?</p>
+      <details><summary>Hint</summary><p>Prefetch <code>rte_pktmbuf_mtod(m[j], void *)</code>, the data, not the mbuf. Keep the burst loop's structure: a "prefetch the first N" loop, a main loop that prefetches ahead, and a tail loop without prefetch.</p></details>
+      <details><summary>Solution</summary><p><code>code/solutions/mini_l2fwd_prefetch.c</code> (built with chapter 10's headers). Section 11 of <code>expected_output.txt</code>:</p>
+<pre>5 runs each, alternating, 1 s each; Mpps = port 0 rx in the final line:
+  --prefetch 0: runs 34.61 27.35 33.79 24.85 26.38  -&gt; median 27.35 Mpps (min 24.85, max 34.61)
+  --prefetch 1: runs 35.71 40.16 33.42 34.05 41.27  -&gt; median 35.71 Mpps (min 33.42, max 41.27)</pre>
+      <p>It helps here, by about 30% (with large run-to-run variance), even though the 1023 frames cycle within a few hundred KB. The prefetches overlap L2 and LLC accesses with the MAC swap of the previous packets. On a physical NIC without DDIO the gain is larger, because the first touch would go to DRAM.</p></details>
+    </div>
+    <div class="exercise">
+      <div class="box-title">Exercise 2 <span class="tag medium">medium</span> Which Rx path did the PMD pick?</div>
+      <p>Write a small program that starts a <code>net_virtio_user</code> port (with a vhost-user backend such as testpmd's <code>net_vhost</code>, or <code>path=/dev/vhost-net</code> if available) and prints <code>rte_eth_rx_burst_mode_get()</code> and <code>rte_eth_tx_burst_mode_get()</code>. Run it with <code>--force-max-simd-bitwidth=128</code>, 256 and 512, and with the devargs <code>vectorized=1</code>, <code>packed_vq=1</code>, <code>in_order=1</code> and <code>mrg_rxbuf=0</code> in different combinations. Which combinations select a vectorised path?</p>
+      <details><summary>Hint</summary><p>Read <code>virtio_dev_configure()</code> and <code>set_rxtx_funcs()</code> in <code>drivers/net/virtio/virtio_ethdev.c</code>. Nothing is vectorised without <code>vectorized=1</code>. The packed-ring path needs AVX512F, <code>VIRTIO_F_IN_ORDER</code>, <code>VERSION_1</code>, <code>rte_vect_get_max_simd_bitwidth() &gt;= 512</code> and no mergeable buffers; on a split ring, in-order mode disables vector Rx, and mergeable buffers or Rx offloads do too. Ch23 explains vector Rx paths in detail.</p></details>
+    </div>
+    <div class="exercise">
+      <div class="box-title">Exercise 3 <span class="tag medium">medium</span> Explain the re-poll race from counters</div>
+      <p>In section 5 of <code>expected_output.txt</code>, the run with <code>--gap-us 30000</code> and re-poll shows <code>arms 83 re-poll hits 67 wakeups 1 timeouts 15</code>. Without re-poll: <code>wakeups 68</code>. Account for every arm in both runs, explain why the average latency is about 16 ms in both, and explain why the run without re-poll still shows no extra delay. What would you expect on a NIC that raises interrupts only for descriptors written while armed?</p>
+      <details><summary>Hint</summary><p>Every arm ends in exactly one of: re-poll hit, wake-up, timeout. 67 + 1 + 15 = 83. The latency comes from the 30 ms busy-wait: a packet that arrives during it waits until it ends, on average about 15 ms. Then read the <code>EPOLLET</code> registration in <code>lib/eal/linux/eal_interrupts.c</code> and tap's no-op <code>rx_intr_enable</code>.</p></details>
+    </div>
+    <div class="exercise">
+      <div class="box-title">Exercise 4 <span class="tag medium">medium</span> Design a latency experiment</div>
+      <p>You must report the latency of an L3 forwarder on a two-port 25G NIC. Write a one-page test plan: generator and its timestamps, topology, frame sizes and flows, offered loads (as fractions of the NDR you first measure), trial length and repetitions, which percentiles, how you treat loss, how you check for noise during the run, and what you would put in the report's setup section. Explain how your plan avoids coordinated omission.</p>
+    </div>
+    <div class="exercise">
+      <div class="box-title">Exercise 5 <span class="tag stretch">stretch</span> Isolate CPUs 2 and 3</div>
+      <p>For a 4-CPU host that will run a DPDK application on CPUs 2-3 (lcore 2 main, lcore 3 polling), write the kernel command line that keeps the scheduler, timer ticks, RCU callbacks and device interrupts off CPUs 2-3 and reserves 1 GB of 2 MB hugepages. Then list the run-time checks you would perform after reboot (files to read, commands to run), and what <code>isolation_check.sh</code> should then report.</p>
+      <details><summary>Solution</summary><p><code>isolcpus=domain,managed_irq,2-3 nohz_full=2-3 rcu_nocbs=2-3 irqaffinity=0-1 hugepagesz=2M hugepages=512</code> (and on Intel, optionally <code>intel_pstate=disable</code> or a fixed-frequency profile plus <code>processor.max_cstate=1</code> for the lowest latency, at a power cost). After reboot: <code>cat /sys/devices/system/cpu/isolated</code> and <code>.../nohz_full</code> both print <code>2-3</code>; <code>cat /proc/cmdline</code>; disable or configure <code>irqbalance</code> (<code>IRQBALANCE_BANNED_CPULIST=2-3</code>); check <code>/proc/irq/*/smp_affinity_list</code>; <code>grep Huge /proc/meminfo</code>. Run the application with <code>-l 2-3</code>; <code>isolation_check.sh &lt;pid&gt; 10</code> should show near-zero <code>LOC</code> counts on CPU 3 (nohz_full stops the tick when one task runs), no device interrupts on 2-3 and no other threads on them, apart from per-CPU kernel threads that sleep. Chapter 29 turns this into a deployment recipe.</p></details>
+    </div>
+
+    <!-- ============================================================ -->
+    <section class="summary-box">
+      <div class="box-title">Summary</div>
+      <ul>
+        <li>Start with the cycle budget: clock divided by packet rate (181 cycles at 10G, 18 at 100G for 64-byte frames at 2.7 GHz). One DRAM miss costs more than the 100G budget.</li>
+        <li>Measure with the TSC (<code>rte_rdtsc_precise</code> at region edges), testpmd's <code>--record-core-cycles</code> and <code>--record-burst-stats</code>, and lcore usage telemetry; report medians of at least five runs with min and max.</li>
+        <li>Batching shares fixed per-call costs; the minimum is around 16 to 32 packets, larger bursts grow the cache footprint.</li>
+        <li>Memory first: keep hot fields in one cache line, keep the working set small, use hugepages for large tables, and prefetch unavoidable misses at a distance found by measurement.</li>
+        <li><code>likely()</code> arranges code, it does not fix unpredictable branches; SIMD paths must respect <code>rte_vect_get_max_simd_bitwidth()</code> and CPU flags; <code>rte_memcpy</code> wins for small variable copies, <code>memcpy</code> for large ones.</li>
+        <li>Place lcores, mempools and NICs on one NUMA node, avoid hyper-thread siblings, isolate the polling CPUs, and verify the isolation.</li>
+        <li>Rx interrupts trade latency for idle CPU: arm, re-poll, sleep with a timeout. The power APIs depend on platform features; check every return code.</li>
+        <li>Publish percentiles with loss at a stated load, measured from the intended send time; throughput is a zero-loss (NDR) or bounded-loss (PDR) rate, from a hardware-timed generator.</li>
+      </ul>
+    </section>
+
+    <section class="references">
+      <h2 id="references">References</h2>
+      <ol>
+        <li>Performance Optimization Guidelines <span class="src-path">doc/guides/prog_guide/perf_opt_guidelines.rst</span>; Writing Efficient Code <span class="src-path">doc/guides/prog_guide/writing_efficient_code.rst</span></li>
+        <li>Power Management <span class="src-path">doc/guides/prog_guide/power_man.rst</span>; L3 Forwarding with Power Management sample <span class="src-path">doc/guides/sample_app_ug/l3_forward_power_man.rst</span>, <span class="src-path">examples/l3fwd-power/main.c</span></li>
+        <li>Profile Your Application <span class="src-path">doc/guides/prog_guide/profile_app.rst</span></li>
+        <li>How to get best performance with NICs on Intel platforms <span class="src-path">doc/guides/linux_gsg/nic_perf_intel_platform.rst</span></li>
+        <li>PVP reference benchmark <span class="src-path">doc/guides/howto/pvp_reference_benchmark.rst</span>; L2 Forwarding with Cache Allocation Technology <span class="src-path">doc/guides/sample_app_ug/l2_forward_cat.rst</span></li>
+        <li><span class="src-path">lib/eal/include/generic/rte_prefetch.h</span>, <span class="src-path">lib/eal/include/rte_common.h</span> (<code>__rte_cache_aligned</code>, <code>RTE_CACHE_GUARD</code>, <code>__rte_hot</code>), <span class="src-path">lib/eal/include/rte_branch_prediction.h</span></li>
+        <li><span class="src-path">lib/eal/include/generic/rte_vect.h</span> (<code>rte_vect_get_max_simd_bitwidth</code>), <span class="src-path">lib/eal/include/generic/rte_cpuflags.h</span>, <span class="src-path">lib/eal/x86/include/rte_memcpy.h</span></li>
+        <li><span class="src-path">lib/power/rte_power_pmd_mgmt.h</span>, <span class="src-path">lib/power/rte_power_cpufreq.h</span>, <span class="src-path">lib/power/rte_power_uncore.h</span>, <span class="src-path">lib/power/rte_power_qos.h</span>, <span class="src-path">lib/eal/include/generic/rte_power_intrinsics.h</span></li>
+        <li><span class="src-path">lib/pmu/rte_pmu.h</span></li>
+        <li><span class="src-path">lib/eal/include/rte_interrupts.h</span>, <span class="src-path">lib/eal/include/rte_epoll.h</span>, <span class="src-path">lib/eal/linux/eal_interrupts.c</span>, <span class="src-path">drivers/net/tap/tap_intr.c</span></li>
+        <li><span class="src-path">usertools/cpu_layout.py</span>; <span class="src-path">app/test-pmd/noisy_vnf.c</span>; testpmd user guide, run-time options <code>--record-core-cycles</code>, <code>--record-burst-stats</code> <span class="src-path">doc/guides/testpmd_app_ug/run_app.rst</span></li>
+        <li>RFC 2544, Benchmarking Methodology for Network Interconnect Devices; RFC 8219 (NDR/PDR terminology for IPv6 transition, used by FD.io CSIT); FD.io CSIT methodology documentation (MLRsearch).</li>
+        <li>Gil Tene, "How NOT to Measure Latency" (coordinated omission) and HdrHistogram; Ulrich Drepper, "What Every Programmer Should Know About Memory" (2007); Intel 64 and IA-32 Architectures Optimization Reference Manual.</li>
+        <li>Linux kernel documentation: <code>admin-guide/kernel-parameters.txt</code> (<code>isolcpus</code>, <code>nohz_full</code>, <code>rcu_nocbs</code>, <code>irqaffinity</code>), <code>timers/no_hz.rst</code>, <code>power/pm_qos_interface.rst</code>.</li>
+      </ol>
+    </section>
+
+    <nav class="chapter-nav" aria-label="Chapter navigation">
+      <a class="prev" href="../21-qos-meter-sched/index.html"><span class="dir">&larr; Previous</span><span class="ttl">21 &middot; QoS: Metering, Policing and Scheduling</span></a>
+      <a class="index" href="../../index.html">Course index</a>
+      <a class="next" href="../23-inside-a-pmd/index.html"><span class="dir">Next &rarr;</span><span class="ttl">23 &middot; Inside a Poll Mode Driver</span></a>
+    </nav>
+  </main>
+</div>
+<footer class="site-footer">DPDK from Zero to Expert: Building Fast Packet Processing in User Space &middot; DPDK 26.11</footer>
+
+<script>window.CH22_DATA = {"burst":[[1,124.99,124.28,125.8],[4,42.83,42.17,43.56],[8,29.31,29.07,29.81],[16,26.65,25.99,28.26],[32,28.67,25.98,30.26],[64,30.18,28.43,31.42],[128,30.83,30.39,31.42]],"burst_ch8":[[1,49.61],[2,33.88],[4,21.36],[8,17.84],[16,23.94],[32,25.24],[64,28.86],[128,29.6]],"ladder":[[32,1.58,1.57,1.64],[64,4.46,4.45,4.5],[128,4.48,4.46,4.53],[256,4.47,4.47,4.54],[512,4.91,4.89,4.94],[1024,5.86,5.77,6.55],[2048,19.32,18.89,19.78],[4096,34.1,33.76,34.34],[8192,35.63,35.53,35.74],[16384,39.19,39.19,40.09],[32768,46.9,44.22,86.06],[65536,142.44,71.6,150.99],[131072,140.15,124.65,150.62],[262144,162.55,151.16,173.32]],"pf4k":[[0,50.2,48.2,72.5],[1,41.9,37.5,44.9],[2,32.0,30.4,42.1],[4,24.9,23.5,25.4],[8,20.2,16.4,22.4],[12,19.7,17.2,20.6],[16,15.3,14.9,16.7],[24,14.7,14.0,14.9],[32,13.6,13.2,13.8],[64,13.2,13.1,13.3],[256,14.3,14.2,14.8],[1024,18.4,18.3,18.5],[4096,21.5,21.0,36.6],[16384,42.4,41.6,48.6],[65536,44.6,43.3,45.8]],"pfhuge":[[0,42.7,37.4,63.7],[1,36.0,33.5,36.3],[2,23.9,23.6,27.2],[4,25.0,21.9,26.2],[8,13.8,13.2,17.6],[12,11.8,11.5,12.5],[16,11.8,11.1,12.1],[24,11.4,11.2,11.6],[32,11.5,11.2,11.8],[64,11.2,11.1,11.5],[256,11.5,11.3,11.7],[1024,12.6,12.5,12.8],[4096,14.3,14.2,14.5],[16384,43.4,30.9,44.8],[65536,33.9,32.8,45.4]],"lat":{"200000_quiet":{"b":[[0.379,0.759,328601],[0.759,1.517,205943],[1.517,3.034,2623],[3.034,6.068,2838],[6.068,12.136,5156],[12.136,24.273,5678],[24.273,48.545,1722],[48.545,97.09,1032],[97.09,194.181,1115],[194.181,388.361,1129],[388.361,776.723,398],[776.723,1553.446,97]],"rate":200000,"drops":0,"mean":2.6,"p50":0.76,"p90":0.95,"p99":24.27,"p999":388.36,"max":1413.94,"p99act":9.1},"200000_noisy":{"b":[[0.379,0.759,108152],[0.759,1.517,160405],[1.517,3.034,1725],[3.034,6.068,1426],[6.068,12.136,2370],[12.136,24.273,2443],[24.273,48.545,1850],[48.545,97.09,3627],[97.09,194.181,6913],[194.181,388.361,13898],[388.361,776.723,27518],[776.723,1553.446,54976],[1553.446,3106.892,109986],[3106.892,6213.784,64711]],"rate":200000,"drops":0,"mean":1022.86,"p50":72.82,"p90":3495.25,"p99":4271.98,"p999":4271.98,"max":4816.86,"p99act":4271.98},"1000000_quiet":{"b":[[0.19,0.379,3632],[0.379,0.759,2180406],[0.759,1.517,489867],[1.517,3.034,10190],[3.034,6.068,16487],[6.068,12.136,27034],[12.136,24.273,30270],[24.273,48.545,5182],[48.545,97.09,2765],[97.09,194.181,2734],[194.181,388.361,2999],[388.361,776.723,1927],[776.723,1553.446,715],[1553.446,3106.892,1590]],"rate":1000000,"drops":2546,"mean":3.28,"p50":0.66,"p90":0.85,"p99":18.2,"p999":631.09,"max":2360.48,"p99act":4.93},"1000000_noisy":{"b":[[0.19,0.379,7],[0.379,0.759,1278202],[0.759,1.517,41968],[1.517,3.034,5142],[3.034,6.068,8716],[6.068,12.136,12846],[12.136,24.273,18538],[24.273,48.545,12138],[48.545,97.09,4184],[97.09,194.181,601],[194.181,388.361,585],[388.361,776.723,580],[776.723,1553.446,400],[1553.446,3106.892,26063],[3106.892,6213.784,325852],[6213.784,12427.567,3069]],"rate":1000000,"drops":1043666,"mean":728.66,"p50":0.66,"p90":3883.61,"p99":4271.98,"p999":7767.23,"max":8020.59,"p99act":4271.98}},"tokens":[{"n":"rx+tx, burst 32","short":"rx+tx","cyc":29,"c":"c5","src":"testpmd io --record-core-cycles at burst 32 (section 3)"},{"n":"L1 hit","short":"L1","cyc":4,"c":"c2","src":"layout_lab sweep, 32 KB"},{"n":"L2 hit","short":"L2","cyc":12,"c":"c2","src":"layout_lab sweep, 256 KB"},{"n":"LLC hit","short":"LLC","cyc":106,"c":"c3","src":"layout_lab sweep, 16 MB"},{"n":"DRAM + TLB miss","short":"DRAM","cyc":439,"c":"c4","src":"layout_lab sweep, 256 MB, 4 KB pages"},{"n":"hash lookup (hot table)","short":"hash","cyc":42,"c":"c1","src":"layout_lab hash+update, 16 Ki flows"},{"n":"branch mispredict","short":"mispr.","cyc":20,"c":"c4","src":"branch_simd_lab part A: (random - sorted) / 0.5"},{"n":"uncontended atomic add","short":"atomic","cyc":13,"c":"c6","src":"ch14 counters.c, padded fetch_add: 12.81"},{"n":"contended atomic (3 cores)","short":"shared atomic","cyc":165,"c":"c4","src":"ch14 counters.c, shared fetch_add: 165.29"},{"n":"IPv4 checksum, scalar","short":"cksum","cyc":7,"c":"c7","src":"branch_simd_lab part B, rte_ipv4_cksum"}]};</script>
+<script src="../../assets/course.js"></script>
+<script src="ch22.js"></script>
+</body>
+</html>

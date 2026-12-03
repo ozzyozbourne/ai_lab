@@ -1,0 +1,461 @@
+=== 1. mp_ipc: one memzone, identical addresses, rte_mp IPC ===
+$ ./mp_ipc -l 0 -m 64 --no-pci --file-prefix=ch16-ipc --proc-type=primary &
+$ ls /run/dpdk/ch16-ipc   # the runtime directory the primary created
+config dpdk_telemetry.v2 fbarray_memseg-2048k-0-0 fbarray_memzone hugepage_info mp_socket 
+$ ls /dev/hugepages | grep -c ch16-ipcmap_   # its hugepage files
+32
+$ ./mp_ipc -l 1 --no-pci --file-prefix=ch16-ipc --proc-type=auto
+EAL: Auto-detected process type: SECONDARY
+EAL: Multi-process socket /var/run/dpdk/ch16-ipc/mp_socket_4059_279a4895970
+EAL: Selected IOVA mode 'PA'
+[S] pid 4059 memzone 'ch16_shared' va=0x1041fdf00 (primary stored 0x1041fdf00) -> SAME address
+[S] text: 'written by primary pid 4038'
+[S] dpdk_buf 0x1041fde40 -> 'rte_malloc buffer of the primary'
+[S] heap_buf 0x555b545d01f0 is primary-private heap memory (not dereferenced)
+[S] &on_ping here=0x55e4f33d8e20, primary stored 0x555b3b8f5e20 -> DIFFERENT: function pointers are not shareable
+[S] primary alive: 1
+[S] request 'ch16_ping': nb_sent=1 nb_received=1 reply='pong #1 to 'ping 0' from primary pid 4038'
+[S] request 'ch16_ping': nb_sent=1 nb_received=1 reply='pong #2 to 'ping 1' from primary pid 4038'
+EAL: Fail to recv reply for request /var/run/dpdk/ch16-ipc/mp_socket:ch16_nobody
+[S] request 'ch16_nobody': rte_errno=110 (Connection timed out), nb_sent=1 nb_received=0
+[S] got broadcast 'ch16_bye': primary is shutting down
+[S] done
+--- primary output:
+EAL: Multi-process socket /var/run/dpdk/ch16-ipc/mp_socket
+EAL: Selected IOVA mode 'PA'
+[P] pid 4038 memzone 'ch16_shared' va=0x1041fdf00 iova=0x11e1fdf00 len=128
+[P] dpdk_buf=0x1041fde40 heap_buf=0x555b545d01f0 &on_ping=0x555b3b8f5e20
+[P] action 'ch16_ping' registered, waiting for a secondary...
+EAL: Cannot find action: ch16_nobody
+[P] memzone text now: 'overwritten by secondary pid 4059'
+[P] broadcast 'ch16_bye': nb_sent=1 nb_received=1
+[P]   reply 0: bye from secondary pid 4059
+[P] served 2 ping(s), exiting
+$ ls /dev/hugepages | grep -c ch16-ipcmap_   # after a CLEAN exit
+32
+
+=== 2. mp_pipeline: shared ring + mempool, producer and consumer processes ===
+$ ./mp_pipeline -l 0 -m 64 --no-pci --file-prefix=ch16-pipe --proc-type=primary -- 4 &
+$ ./mp_pipeline -l 1 --no-pci --file-prefix=ch16-pipe --proc-type=secondary -- 2.5
+EAL: Multi-process socket /var/run/dpdk/ch16-pipe/mp_socket_4078_27aaacbb2b2
+EAL: Selected IOVA mode 'PA'
+[S] pid 4078 found pool=0x1041e9d80 ring=0x10389dd00 ctl=0x10389dc40 (same addresses as the primary)
+[S] consumed=26924327 seq_gaps=0
+[S] consumed=52817855 seq_gaps=0
+[S] stopping: consumed=66608519 seq_gaps=0
+--- primary output:
+EAL: Multi-process socket /var/run/dpdk/ch16-pipe/mp_socket
+EAL: Selected IOVA mode 'PA'
+[P] pid 4070 created pool=0x1041e9d80 ring=0x10389dd00 ctl=0x10389dc40, producing for 4 s
+[P] produced=2807568 ring_count=160 consumers=1
+[P] produced=29942275 ring_count=192 consumers=1
+[P] produced=55905501 ring_count=192 consumers=1
+[P] done: produced=66609542 consumed=66608519 drained_from_ring=1023 ring_full_events=13635
+[P] pool 'ch16_pool': size=4095 avail=4095 in_use=0
+[P] RESULT: no mbufs leaked
+
+=== 3. mp_pipeline: SIGKILL the primary while the secondary runs ===
+$ ./mp_pipeline -l 0 -m 64 --no-pci --file-prefix=ch16-kill --proc-type=primary -- 10 &
+$ ./mp_pipeline -l 1 --no-pci --file-prefix=ch16-kill --proc-type=secondary -- 10 &
+$ kill -9 <primary pid>
+./run.sh: line 92:  4110 Killed                  timeout -s INT -k 5 "${T:-20}" stdbuf -oL "$@" > "$log" 2>&1
+--- primary output (killed):
+EAL: Multi-process socket /var/run/dpdk/ch16-kill/mp_socket
+EAL: Selected IOVA mode 'PA'
+[P] pid 4112 created pool=0x1041e9d80 ring=0x10389ddc0 ctl=0x10389dd00, producing for 10 s
+[P] produced=2319321 ring_count=160 consumers=1
+[P] produced=26917568 ring_count=160 consumers=1
+[P] produced=51032500 ring_count=0 consumers=1
+--- secondary output:
+EAL: Multi-process socket /var/run/dpdk/ch16-kill/mp_socket_4118_27d457d86e6
+EAL: Selected IOVA mode 'PA'
+[S] pid 4118 found pool=0x1041e9d80 ring=0x10389ddc0 ctl=0x10389dd00 (same addresses as the primary)
+[S] consumed=24675649 seq_gaps=0
+[S] consumed=48475002 seq_gaps=0
+[S] PRIMARY IS GONE (rte_eal_primary_proc_alive()=0): stopping. consumed=53070316, ring still holds 0 mbufs
+[S] shared memory is still mapped here, but nobody can re-create the group: exit and restart everything
+$ ls /dev/hugepages | grep -c ch16-killmap_   # left behind by the killed primary
+32
+
+=== 4. Exercise 1 solution: restart the secondary, check for leaks ===
+--- round: secondary restarts, mode=clean ---
+$ ./mp_pipeline -l 1 --no-pci --file-prefix=ch16-restart --proc-type=secondary -- 0.8    # run 1
+[S] pid 4155 found pool=0x1041e9d80 ring=0x10389dc40 ctl=0x10389db80 (same addresses as the primary)
+[S] stopping: consumed=21261843 seq_gaps=0
+$ ./mp_pipeline -l 1 --no-pci --file-prefix=ch16-restart --proc-type=secondary -- 0.8    # run 2
+[S] pid 4163 found pool=0x1041e9d80 ring=0x10389dc40 ctl=0x10389db80 (same addresses as the primary)
+[S] stopping: consumed=16857693 seq_gaps=0
+$ ./mp_pipeline -l 1 --no-pci --file-prefix=ch16-restart --proc-type=secondary -- 0.8    # run 3
+[S] pid 4171 found pool=0x1041e9d80 ring=0x10389dc40 ctl=0x10389db80 (same addresses as the primary)
+[S] stopping: consumed=23567386 seq_gaps=0
+[P] done: produced=61687945 consumed=61686922 drained_from_ring=1023 ring_full_events=24983
+[P] pool 'ch16_pool': size=4095 avail=4095 in_use=0
+[P] RESULT: no mbufs leaked
+--- round: secondary restarts, mode=leak ---
+$ ./mp_pipeline -l 1 --no-pci --file-prefix=ch16-restart --proc-type=secondary -- 0.8    # run 1
+[S] pid 4194 found pool=0x1041e9d80 ring=0x10389ddc0 ctl=0x10389dd00 (same addresses as the primary)
+[S] stopping: consumed=24945715 seq_gaps=0
+$ ./mp_pipeline -l 1 --no-pci --file-prefix=ch16-restart --proc-type=secondary -- 0.8    # run 2
+[S] pid 4202 found pool=0x1041e9d80 ring=0x10389ddc0 ctl=0x10389dd00 (same addresses as the primary)
+[S] stopping: consumed=22360095 seq_gaps=0
+$ ./mp_pipeline -l 1 --no-pci --file-prefix=ch16-restart --proc-type=secondary -- 0.8 leak   # run 3
+[S] pid 4210 found pool=0x1041e9d80 ring=0x10389ddc0 ctl=0x10389dd00 (same addresses as the primary)
+[S] leak mode: exiting while holding 32 mbufs
+[S] stopping: consumed=1024 seq_gaps=0
+[P] done: produced=47307857 consumed=47306802 drained_from_ring=1023 ring_full_events=31261
+[P] pool 'ch16_pool': size=4095 avail=4063 in_use=32
+[P] RESULT: LEAK of 32 mbufs (someone exited holding them)
+
+=== 5. Exercise 2 solution: asynchronous IPC with a timeout ===
+$ ./mp_ipc -l 0 -m 64 --no-pci --file-prefix=ch16-async --proc-type=primary &
+$ ./solutions/mp_ipc_async -l 1 --no-pci --file-prefix=ch16-async --proc-type=secondary
+EAL: Multi-process socket /var/run/dpdk/ch16-async/mp_socket_4239_286139a5c4e
+EAL: Selected IOVA mode 'PA'
+[A] request_async('ch16_ping', timeout 1000 ms) returned at once
+[A] request_async('ch16_nobody', timeout 300 ms) returned at once
+[A] callback for 'ch16_ping': nb_sent=1 nb_received=1 reply='pong #1 to 'async ping' from primary pid 4225'
+[A] callback for 'ch16_nobody': nb_sent=1 nb_received=0 -> TIMED OUT
+[A] both callbacks done after 300 ms; the main loop ran millions of iterations meanwhile
+EAL: Cannot find action: ch16_bye
+--- primary output:
+EAL: Multi-process socket /var/run/dpdk/ch16-async/mp_socket
+EAL: Selected IOVA mode 'PA'
+[P] pid 4225 memzone 'ch16_shared' va=0x1041fdf00 iova=0x1203fdf00 len=128
+[P] dpdk_buf=0x1041fde40 heap_buf=0x55886edccfe0 &on_ping=0x558831136e20
+[P] action 'ch16_ping' registered, waiting for a secondary...
+EAL: Cannot find action: ch16_nobody
+[P] memzone text now: 'written by primary pid 4225'
+EAL: Fail to recv reply for request /var/run/dpdk/ch16-async/mp_socket_4239_286139a5c4e:ch16_bye
+[P] broadcast failed: Connection timed out
+[P] served 1 ping(s), exiting
+
+=== 6. dpdk-hotplug_mp: a secondary attaches a vdev, the primary sees it ===
+$ (commands: list at t=2,5,7 s) | $E/dpdk-hotplug_mp -l 0 -m 32 --no-pci --file-prefix=ch16-hp &
+$ (attach net_null5; list; detach net_null5; list) | $E/dpdk-hotplug_mp -l 1 --no-pci --proc-type=secondary --file-prefix=ch16-hp
+EAL: Multi-process socket /var/run/dpdk/ch16-hp/mp_socket_4266_2885b8c2920
+EAL: Selected IOVA mode 'PA'
+example> attach net_null5
+attached device net_null5
+example> list
+list all etherdev
+0	net_null5
+example> detach net_null5
+detached device net_null5
+example> list
+list all etherdev
+example> quit
+detaching...
+--- primary output:
+EAL: Multi-process socket /var/run/dpdk/ch16-hp/mp_socket
+EAL: Selected IOVA mode 'PA'
+example> list
+list all etherdev
+example> list
+list all etherdev
+0	net_null5
+example> list
+list all etherdev
+example> quit
+
+=== 7. pcapng_write: the pcapng library in one process ===
+$ ./pcapng_write -l 0 --no-pci --no-huge -m 128 --file-prefix=ch16-png --vdev=net_null0 -- /tmp/tmp.XOyJuVpTmc/demo.pcapng
+EAL: Multi-process socket /var/run/dpdk/ch16-png/mp_socket
+EAL: Selected IOVA mode 'VA'
+rte_pcapng_mbuf_size(64)=212  rte_pcapng_mbuf_size(1514)=1664
+add_interface wrote 112 bytes
+pkt 0: original pkt_len=60 -> copy pkt_len=124 segs=1
+pkt 1: original pkt_len=68 -> copy pkt_len=116 segs=1
+pkt 2: original pkt_len=76 -> copy pkt_len=124 segs=1
+pkt 3: original pkt_len=84 -> copy pkt_len=132 segs=1
+pkt 4: original pkt_len=92 -> copy pkt_len=92 segs=1
+pkt 5: original pkt_len=100 -> copy pkt_len=92 segs=1
+pkt 6: original pkt_len=108 -> copy pkt_len=92 segs=1
+pkt 7: original pkt_len=116 -> copy pkt_len=92 segs=1
+write_packets wrote 864 bytes
+write_stats wrote 80 bytes
+wrote /tmp/tmp.XOyJuVpTmc/demo.pcapng
+
+rte_pcapng_copy()+free of a 1514-byte frame, 5 runs x 200000 pkts (TSC 2700000000 Hz)
+  snaplen=64  : median 51 ns/pkt (min 50, max 54)
+  snaplen=128 : median 51 ns/pkt (min 49, max 52)
+  snaplen=all : median 66 ns/pkt (min 66, max 86)
+$ python3 -I pcapng_dump.py demo.pcapng 8
+SHB len=108 magic=0x1a2b3c4d v1.0 comment='written by chapter 16' shb_hardware='x86 VM' shb_os='Linux' shb_userappl='ch16 pcapng_write'
+IDB len=112 id=0 linktype=1 snaplen=0 if_tsresol=9 if_name='ch16-port0' if_description='net_null0 demo port' if_MACaddr=8a:15:a9:c8:36:cc if_hardware='vdev-net_null0' if_filter='udp'
+EPB len=124 if=0 ts=1796322600561293092 caplen=60 origlen=60 udp 1000->53 epb_flags=dir=in epb_queue=0 comment='first packet'
+EPB len=116 if=0 ts=1796322600561294659 caplen=68 origlen=68 udp 1001->53 epb_flags=dir=out epb_queue=1
+EPB len=124 if=0 ts=1796322600561295218 caplen=76 origlen=76 udp 1002->53 epb_flags=dir=in epb_queue=0
+EPB len=132 if=0 ts=1796322600561295763 caplen=84 origlen=84 udp 1003->53 epb_flags=dir=out epb_queue=1
+EPB len=92 if=0 ts=1796322600561296188 caplen=42 origlen=92 udp 1004->53 epb_flags=dir=in epb_queue=0
+EPB len=92 if=0 ts=1796322600561296754 caplen=42 origlen=100 udp 1005->53 epb_flags=dir=out epb_queue=1
+EPB len=92 if=0 ts=1796322600561297159 caplen=42 origlen=108 udp 1006->53 epb_flags=dir=in epb_queue=0
+EPB len=92 if=0 ts=1796322600561297528 caplen=42 origlen=116 udp 1007->53 epb_flags=dir=out epb_queue=1
+ISB len=80 if=0 comment='end of demo' isb_starttime=1796322600561230474 isb_ifrecv=8 isb_ifdrop=0
+blocks: SHB=1, IDB=1, EPB=8, ISB=1 | file bytes=1164, captured packet bytes=456
+
+=== 8. dpdk-dumpcap: capture from a running testpmd primary ===
+wrote 64 frames of 60 bytes to /tmp/tmp.XOyJuVpTmc/in.pcap
+$ dpdk-testpmd -l 0-1 --no-pci -m 64 --file-prefix=ch16-dc --vdev=net_pcap0,rx_pcap=in.pcap,infinite_rx=1 -- --total-num-mbufs=8192 --stats-period 1 --forward-mode=macswap &
+$ dpdk-dumpcap --file-prefix=ch16-dc -D
+ETHDEV: Device 0000:00:08.0 is not driven by the primary process
+EAL: Failed to probe device 0000:00:08.0
+0. net_pcap0
+$ dpdk-dumpcap --file-prefix=ch16-dc -i 0 -f 'udp src port 1003' -d
+ETHDEV: Device 0000:00:08.0 is not driven by the primary process
+EAL: Failed to probe device 0000:00:08.0
+cBPF program (16 insns)
+(000) ldh      [12]
+(001) jeq      #0x86dd          jt 2	jf 6
+(002) ldb      [20]
+(003) jeq      #0x11            jt 4	jf 15
+(004) ldh      [54]
+(005) jeq      #0x3eb           jt 14	jf 15
+(006) jeq      #0x800           jt 7	jf 15
+(007) ldb      [23]
+(008) jeq      #0x11            jt 9	jf 15
+(009) ldh      [20]
+(010) jset     #0x1fff          jt 15	jf 11
+(011) ldxb     4*([14]&0xf)
+(012) ldh      [x + 14]
+(013) jeq      #0x3eb           jt 14	jf 15
+(014) ret      #2176
+(015) ret      #0
+
+eBPF program (27 insns)
+ L0:	xor r0, r0
+ L1:	xor r7, r7
+ L2:	mov r6, r1
+ L3:	ldh r0, [12]
+ L4:	jne r0, #0x86dd, L10
+ L5:	ldb r0, [20]
+ L6:	jne r0, #0x11, L25
+ L7:	ldh r0, [54]
+ L8:	jeq r0, #0x3eb, L23
+ L9:	ja L25
+ L10:	jne r0, #0x800, L25
+ L11:	ldb r0, [23]
+ L12:	jne r0, #0x11, L25
+ L13:	ldh r0, [20]
+ L14:	jset r0, #0x1fff, L25
+ L15:	mov r8, r0
+ L16:	ldb r0, [14]
+ L17:	and32 r0, #0xf
+ L18:	lsh32 r0, #0x2
+ L19:	mov r7, r0
+ L20:	mov r0, r8
+ L21:	ldh r0, [r7 + 14]
+ L22:	jne r0, #0x3eb, L25
+ L23:	mov32 r0, #0x880
+ L24:	exit
+ L25:	mov32 r0, #0x0
+ L26:	exit
+$ dpdk-dumpcap --file-prefix=ch16-dc --lcore=2 -i 0 -c 20 -f 'udp src port 1003' -w /tmp/tmp.XOyJuVpTmc/cap.pcapng
+ETHDEV: Device 0000:00:08.0 is not driven by the primary process
+EAL: Failed to probe device 0000:00:08.0
+File: /tmp/tmp.XOyJuVpTmc/cap.pcapng
+Capturing on 'net_pcap0'
+Packets captured: 0 32 
+Packets received/dropped on interface 'net_pcap0': 2272/0 (100.0)
+$ python3 -I pcapng_dump.py cap.pcapng 3
+SHB len=96 magic=0x1a2b3c4d v1.0 shb_os='Linux 6.18.44-fc-v1157' shb_userappl='dpdk-dumpcap 1.0 (DPDK 26.11.0)'
+IDB len=112 id=0 linktype=1 snaplen=0 if_tsresol=9 if_name='dpdk:0' if_MACaddr=02:70:63:61:70:00 if_speed=10000000000 if_hardware='vdev-net_pcap0' if_filter='udp src port 1003'
+EPB len=108 if=0 ts=1796322603818521920 caplen=60 origlen=60 udp 1003->53 epb_flags=dir=in epb_queue=0
+EPB len=108 if=0 ts=1796322603818522012 caplen=60 origlen=60 udp 1003->53 epb_flags=dir=in epb_queue=0
+EPB len=108 if=0 ts=1796322603818522286 caplen=60 origlen=60 udp 1003->53 epb_flags=dir=in epb_queue=0
+EPB ...
+ISB len=64 if=0 isb_starttime=1796322603818341435 isb_ifrecv=2272 isb_ifdrop=0
+blocks: SHB=1, IDB=1, EPB=32, ISB=1 | file bytes=3728, captured packet bytes=1920
+$ ls /run/dpdk/ch16-dc   # a secondary's mp_socket_<pid>_<tsc> appears while it runs, and goes away
+config dpdk_telemetry.v2 fbarray_memseg-2048k-0-0 fbarray_memzone hugepage_info mp_socket 
+--- testpmd (primary), last statistics block:
+  ######################## NIC statistics for port 0  ########################
+  RX-packets: 187641824  RX-missed: 0          RX-bytes:  11258509440
+  RX-errors: 0
+  RX-nombuf:  0         
+  TX-packets: 187171904  TX-errors: 0          TX-bytes:  11230314240
+
+  Throughput (since last show)
+  Rx-pps:     94456928          Rx-bps:  45339325632
+  Tx-pps:     94456896          Tx-bps:  45339310272
+$ ls /dev/hugepages | grep -c ch16-dcmap_   # testpmd stopped by SIGINT
+32
+
+=== 9. dpdk-proc-info: statistics from a secondary ===
+$ dpdk-testpmd -l 0-1 --no-pci -m 64 --file-prefix=ch16-pi --vdev=net_null0 --vdev=net_null1 -- --total-num-mbufs=8192 --stats-period 1 &
+$ dpdk-proc-info --file-prefix=ch16-pi --no-pci -- --stats
+
+  ######################## NIC statistics for port 0  ########################
+  RX-packets: 322194080   RX-errors:  0           RX-bytes:  20620421120
+  RX-nombuf:  0         
+  TX-packets: 321332352   TX-errors:  0           TX-bytes:  20565270528
+  ############################################################################
+
+  ######################## NIC statistics for port 1  ########################
+  RX-packets: 322200480   RX-errors:  0           RX-bytes:  20620830720
+  RX-nombuf:  0         
+  TX-packets: 321334176   TX-errors:  0           TX-bytes:  20565387264
+  ############################################################################
+$ dpdk-proc-info --file-prefix=ch16-pi --no-pci -- -p 1 --xstats=hide_zero
+###### NIC extended statistics for port 0  #########
+####################################################
+rx_good_packets: 323655168
+tx_good_packets: 322793440
+rx_good_bytes: 20713930752
+tx_good_bytes: 20658780160
+rx_q0_packets: 323655168
+rx_q0_bytes: 20713930752
+tx_q0_packets: 322793440
+tx_q0_bytes: 20658780160
+####################################################
+# --stats and --xstats together: proc-info prints only --stats (if/else in app/proc-info/main.c)
+$ dpdk-proc-info --file-prefix=ch16-pi --no-pci -- -p 1 --stats --xstats
+
+  ######################## NIC statistics for port 0  ########################
+  RX-packets: 325079008   RX-errors:  0           RX-bytes:  20805056512
+  RX-nombuf:  0         
+  TX-packets: 324217280   TX-errors:  0           TX-bytes:  20749905920
+  ############################################################################
+$ dpdk-proc-info --file-prefix=ch16-pi --no-pci -- --show-mempool=mb_pool_0
+========== show - MEMPOOL ==========
+  - Name: mb_pool_0 on socket 0
+  - flags:
+	  -- No spread (n)
+	  -- No cache align (n)
+	  -- SP put (n), SC get (n)
+	  -- Pool created (y)
+	  -- No IOVA config (n)
+	  -- Not used for IO (n)
+  - Size 8192 Cache 250 element 2304
+  - header 64 trailer 0
+  - private data size 128
+  - memezone - socket 0
+  - Count: avail (8160), in use (32)
+  - ops_index 1 ops_name ring_mp_mc
+$ dpdk-proc-info --file-prefix=ch16-pi --no-pci -- --show-ring
+========== show - RING ==========
+ring <MP_mb_pool_0>@0x1037225c0
+  flags=0
+  size=16384
+  capacity=16383
+  used=7930
+  avail=8453
+  cons.sync_type=MT
+  cons.head=1265887
+  cons.tail=1265887
+  prod.sync_type=MT
+  prod.head=1273817
+  prod.tail=1273817
+
+=== 10. capture_cost.sh: forwarding rate while dumpcap is attached ===
+== A. 60-byte frames: testpmd io, 1 forwarding lcore, dumpcap on lcore 2 ==
+phase (dumpcap filter/snaplen)       median      min      max   n     received    dropped
+                                       Mpps     Mpps     Mpps       by dumpcap   by pdump
+no capture (baseline)                105.18    97.11   105.28   5            -          -
+filter matches 0%, -s 64              12.89    12.22    13.17   5    199340416          0
+filter matches 12.5%, -s 64            8.40     8.18     8.93   5    134802304       3811
+filter matches 100%, -s 64             4.05     2.71     5.11   5     65032064     551265
+no filter (all), -s 64                 4.39     3.32     4.57   5     64923680     720881
+no capture again (detached)          105.29   105.08   105.32   5            -          -
+
+== B. 1514-byte frames: the snap length matters for big packets ==
+phase (dumpcap filter/snaplen)       median      min      max   n     received    dropped
+                                       Mpps     Mpps     Mpps       by dumpcap   by pdump
+no capture (baseline)                 25.61    25.58    25.63   5            -          -
+filter matches 12.5%, -s 64            6.81     6.74     6.86   5    102475872      14945
+filter matches 100%, -s 64             3.39     3.29     3.47   5     53699456     108616
+filter matches 100%, -s 1514           2.04     2.01     2.16   5     33255520       5445
+
+(wrote capture_cost.csv)
+
+=== 11. mp_errors.sh: multi-process start-up errors ===
+=== E1. A secondary with no primary ===
+$ ./mp_ipc -l 1 --no-pci --file-prefix=ch16-err-none --proc-type=secondary
+EAL: Cannot open '/var/run/dpdk/ch16-err-none/config' for rte_mem_config
+EAL: Cannot init config
+rte_eal_init failed: Success
+[exit status 1]
+
+=== E2. Tools against a --no-huge primary ===
+(primary: dpdk-testpmd -l 0-1 --no-pci --no-huge -m 256 --file-prefix=ch16-err-nohuge ...)
+$ dpdk-dumpcap --file-prefix=ch16-err-nohuge -D
+EAL: Failed to open shared memory!
+EAL: Cannot get hugepage information.
+EAL: Error - exiting with code: 1
+EAL init failed: is primary process running?
+EAL: Cannot destroy local memory map
+EAL: Could not release memory subsystem data
+EAL: Could not detach fbarray: No such file or directory
+[exit status 1]
+$ dpdk-proc-info --file-prefix=ch16-err-nohuge --no-pci -- --stats
+EAL: Failed to open shared memory!
+EAL: Cannot get hugepage information.
+EAL: PANIC in main():
+Cannot init EAL
+0: dpdk-proc-info (rte_dump_stack+0x42) [55c5ec6f9ba2]
+1: dpdk-proc-info (__rte_panic+0xd0) [55c5ec4dcbec]
+2: dpdk-proc-info (55c5ec461000+0x56f98) [55c5ec4b7f98]
+3: /lib/x86_64-linux-gnu/libc.so.6 (7f44c6000000+0x2a1ca) [7f44c602a1ca]
+4: /lib/x86_64-linux-gnu/libc.so.6 (__libc_start_main+0x8b) [7f44c602a28b]
+5: dpdk-proc-info (_start+0x25) [55c5ec50fc05]
+[exit status 134]
+
+=== E3. An --in-memory primary (no shared files, IPC disabled) ===
+primary output:
+EAL: Selected IOVA mode 'PA'
+EAL: No free 1048576 kB hugepages reported on node 0
+[P] pid 5537 memzone 'ch16_shared' va=0x1143ffdf00 iova=0x11f5fdf00 len=128
+[P] dpdk_buf=0x1143ffde40 heap_buf=0x55d742510fe0 &on_ping=0x55d72f77be20
+EAL: Error - exiting with code: 1
+action_register: Operation not supported
+$ ./mp_ipc -l 1 --no-pci --file-prefix=ch16-err-inmem --proc-type=secondary
+EAL: Cannot open '/var/run/dpdk/ch16-err-inmem/config' for rte_mem_config
+EAL: Cannot init config
+rte_eal_init failed: Success
+[exit status 1]
+
+=== E4. Primary and secondary both on lcore 0 (overlapping -l) ===
+No error is printed. The race on the shared per-lcore mempool cache is
+timing dependent, so we try 3 times and print what each attempt saw.
+[exit status 0]
+attempt 1: secondary: [S] stopping: consumed=14401827 seq_gaps=0
+attempt 1: primary:   [P] pool 'ch16_pool': size=4095 avail=4095 in_use=0
+[exit status 0]
+attempt 2: secondary: [S] stopping: consumed=14595877 seq_gaps=0
+attempt 2: primary:   [P] pool 'ch16_pool': size=4095 avail=4095 in_use=0
+[exit status 0]
+attempt 3: secondary: [S] stopping: consumed=14862176 seq_gaps=0
+attempt 3: primary:   [P] pool 'ch16_pool': size=4095 avail=4095 in_use=0
+(the same run with the secondary on -l 1 always reports seq_gaps=0)
+
+=== E5. The primary loses its config lock, --proc-type=auto becomes a 2nd primary ===
+$ ./mp_ipc -l 1 --no-pci --file-prefix=ch16-err-lock --proc-type=auto
+EAL: Auto-detected process type: PRIMARY
+EAL: Multi-process socket /var/run/dpdk/ch16-err-lock/mp_socket
+EAL: Selected IOVA mode 'PA'
+EAL: Cannot allocate memzone list
+EAL: Cannot init memzone
+rte_eal_init failed: No such device
+[exit status 1]
+a correct --proc-type=secondary now, against the damaged runtime files:
+$ ./mp_ipc -l 2 --no-pci --file-prefix=ch16-err-lock --proc-type=secondary
+[exit status 124]
+(exit status 124 = killed by timeout: the secondary hung while attaching)
+primary output:
+EAL: Multi-process socket /var/run/dpdk/ch16-err-lock/mp_socket
+EAL: Selected IOVA mode 'PA'
+[P] pid 5626 memzone 'ch16_shared' va=0x1041fdf00 iova=0x11dffdf00 len=128
+[P] dpdk_buf=0x1041fde40 heap_buf=0x55f8fee63380 &on_ping=0x55f8cc425e20
+[P] lockbug: rte_eal_primary_proc_alive() in the primary returned 0 and released our config lock
+[P] action 'ch16_ping' registered, waiting for a secondary...
+
+=== E6. Two explicit primaries with one prefix ===
+$ ./mp_ipc -l 1 -m 64 --no-pci --file-prefix=ch16-err-two --proc-type=primary
+EAL: Cannot create lock on '/var/run/dpdk/ch16-err-two/config'. Is another primary process running?
+EAL: Cannot init config
+rte_eal_init failed: Success
+[exit status 1]
+
+=== Hugepage hygiene ===
+hugepage files left by ch16-err-* runs before cleanup: 32
+
+=== done; hugepage files left by ch16 runs: 0 (trap cleans up) ===

@@ -1,0 +1,2805 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>18 Routing and Classification | DPDK from Zero to Expert</title>
+<meta name="description" content="Longest-prefix match with DIR-24-8 (rte_lpm, LPM6), the RIB/FIB split, RCU-safe route updates, multi-field classification with rte_acl, and the l3fwd sample in lpm, fib, acl and em modes, all run on DPDK 26.11.">
+<link rel="stylesheet" href="../../assets/course.css">
+<style>
+  /* ---- chapter 18 specific ---- */
+  .w-out { font-size: .9rem; padding: .45rem .7rem; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-2); margin-top: .5rem; min-height: 2.6em; overflow-wrap: anywhere; }
+  .prefix-btns { display: flex; flex-wrap: wrap; gap: .3rem; margin: .4rem 0; }
+  .prefix-btns .btn { font-family: var(--font-mono); font-size: .78rem; }
+  .prefix-btns .btn[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--heading); }
+  .ctl-row { display: flex; flex-wrap: wrap; gap: .5rem 1rem; align-items: center; margin: .4rem 0; font-size: .88rem; }
+  .ctl-row input[type=text], .ctl-row select { font: inherit; font-family: var(--font-mono); padding: .2rem .4rem; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); }
+  .ctl-row input[type=text] { width: 9.5rem; }
+  .dp-rules { font-family: var(--font-mono); font-size: .78rem; color: var(--text-muted); overflow-wrap: anywhere; }
+  .acl-matrix { margin-top: .6rem; overflow-x: auto; }
+  .acl-matrix td, .acl-matrix th { font-size: .8rem; }
+  .acl-chip { display: inline-block; padding: 0 .4rem; border-radius: 4px; border: 1px solid var(--border); background: var(--surface-2); font-family: var(--font-mono); font-size: .75rem; }
+  .acl-chip.c2 { background: var(--c2-soft); border-color: var(--c2); }
+  .acl-chip.c4 { background: var(--c4-soft); border-color: var(--c4); }
+  .acl-chip.c5 { background: var(--c5-soft); border-color: var(--c5); }
+  .acl-chip.c7 { background: var(--c7-soft); border-color: var(--c7); }
+  .bars { margin-top: .4rem; font-size: .82rem; }
+  .bar-row { display: grid; grid-template-columns: minmax(9rem, 15rem) 1fr 3.6rem; gap: .5rem; align-items: center; padding: .12rem .3rem; }
+  .bar-track { height: .8rem; background: var(--surface-2); border: 1px solid var(--border); border-radius: 3px; overflow: hidden; }
+  .bar-fill { display: block; height: 100%; background: var(--c2); }
+  .bar-val { font-family: var(--font-mono); text-align: right; }
+  @media (max-width: 560px) { .bar-row { grid-template-columns: 7.5rem 1fr 3rem; font-size: .72rem; } }
+  .flagtbl td:first-child { font-family: var(--font-mono); font-size: .84rem; white-space: nowrap; }
+</style>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <button class="btn small toc-toggle" type="button" aria-label="Table of contents">&#9776;</button>
+  <a class="brand" href="../../index.html"><span>DPDK</span> Zero to Expert</a>
+  <span class="crumb">Chapter 18 &middot; Routing and Classification</span>
+  <button class="btn small theme-toggle" type="button">Theme</button>
+  <div class="progress-bar"></div>
+</header>
+
+<div class="page">
+  <nav class="sidebar" data-auto-toc aria-label="On this page"></nav>
+
+  <main id="main" class="content">
+    <nav class="chapter-nav" aria-label="Chapter navigation">
+      <a class="prev" href="../17-hash-exact-match/index.html"><span class="dir">&larr; Previous</span><span class="ttl">17 &middot; Exact-Match Lookup</span></a>
+      <a class="index" href="../../index.html">Course index</a>
+      <a class="next" href="../19-offloads-gso-gro-frag/index.html"><span class="dir">Next &rarr;</span><span class="ttl">19 &middot; Offloads and Packet Transforms</span></a>
+    </nav>
+
+    <header class="chapter-header">
+      <div class="chapter-kicker">Chapter 18</div>
+      <h1>Routing and Classification: LPM, RIB, FIB, ACL and l3fwd</h1>
+      <p class="chapter-subtitle">A router has to answer two questions for every packet: <em>where does it go?</em> (longest-prefix match on the destination address) and <em>is it allowed, and in which class?</em> (a match on several header fields at once). After this chapter you can build both lookups with DPDK 26.11's <code>rte_lpm</code>, <code>rte_fib</code>, <code>rte_rib</code> and <code>rte_acl</code>, explain exactly which memory each lookup touches, change routes safely while other cores keep forwarding, and run and read the shipped <code>l3fwd</code> sample in all four lookup modes.</p>
+      <ul class="meta-row">
+        <li><span class="badge level-advanced">Advanced</span></li>
+        <li><span class="badge">~150 min</span></li>
+        <li><span class="badge">Prerequisites: ch14, ch15, ch17</span></li>
+        <li><span class="tag api">rte_lpm.h</span></li>
+        <li><span class="tag api">rte_rib.h</span></li>
+        <li><span class="tag api">rte_fib.h</span></li>
+        <li><span class="tag api">rte_acl.h</span></li>
+      </ul>
+    </header>
+
+    <section class="objectives">
+      <div class="box-title">Learning objectives</div>
+      <ul>
+        <li>Explain why routing needs longest-prefix match and not the exact match of ch17.</li>
+        <li>Describe DIR-24-8 entry by entry: tbl24, tbl8 groups, prefix expansion, the two-read worst case, how a delete re-expands the covering prefix, and why the table costs 64 MiB even with one route.</li>
+        <li>Use <code>rte_lpm</code> (create config, add, delete, lookup, bulk, x4, the 24-bit next hop) and <code>rte_lpm6</code> with <code>struct rte_ipv6_addr</code>.</li>
+        <li>Explain the RIB/FIB split: a tree for the control plane (<code>rte_rib_*</code>: lookup, parent, <code>get_nxt</code> walks, per-node extension) and flat arrays for the data plane (<code>rte_fib</code> DIR24_8 with 1/2/4/8-byte next hops, default next hop, FIB6 TRIE).</li>
+        <li>Show, with a measured race, why route deletes need RCU, and attach QSBR with <code>rte_lpm_rcu_qsbr_add</code> / <code>rte_fib_rcu_qsbr_add</code>.</li>
+        <li>Define ACL fields, rules, priorities and categories; build and classify; pick a classify algorithm; avoid the byte-order and category traps.</li>
+        <li>Run <code>dpdk-l3fwd</code> on pcap ports with <code>--lookup=lpm|fib|acl|em</code>, explain every flag, and predict the fate of each packet.</li>
+        <li>Build <code>dpdk-test-fib</code> and <code>dpdk-test-acl</code> from <code>app/</code> sources and read their output.</li>
+      </ul>
+    </section>
+
+    <section class="tools-box">
+      <div class="box-title">Tools for this chapter</div>
+      <ul>
+        <li><code>code/run.sh</code>: builds and runs everything below (about 40 s). Output: <code>code/expected_output.txt</code>.</li>
+        <li><code>$DPDK_SRC/build/examples/dpdk-l3fwd</code> (prebuilt, not on <code>PATH</code>; <code>run.sh</code> calls it as <code>$E/dpdk-l3fwd</code>).</li>
+        <li><code>dpdk-test-fib</code>, <code>dpdk-test-acl</code>: not built in this DPDK install, so the chapter <code>Makefile</code> compiles them from <code>app/test-fib/main.c</code> and <code>app/test-acl/main.c</code>.</li>
+        <li><code>gen_pcap.py</code>, <code>pcap_summary.py</code>, <code>solutions/mkpcap_em.py</code>, <code>gen_acl_input.py</code>: tiny Python helpers (no scapy) that write and summarise pcap and rule files.</li>
+        <li>Virtual devices only: two <code>net_pcap</code> ports. No veths, taps or hugepages; every run uses <code>--no-pci --no-huge</code> and a unique <code>--file-prefix=ch18-*</code>.</li>
+      </ul>
+    </section>
+
+    <!-- ================================================================ -->
+    <h2 id="lpm-why"><span class="sec-num">1</span>Why routing needs longest-prefix match</h2>
+    <p>In ch17 every key was looked up <em>exactly</em>: a 5-tuple either is in the hash table or it is not. A routing table is different. It holds <span class="key-term">prefixes</span>: <code>10.0.0.0/8</code> means "every address whose first 8 bits are 00001010". A router with a million destinations does not store a million host routes; it stores a few hundred thousand prefixes, and they <em>overlap</em>. A packet to 10.1.1.200 is covered by <code>10.0.0.0/8</code>, <code>10.1.0.0/16</code>, <code>10.1.1.0/24</code> and <code>10.1.1.128/25</code>. The rule is simple: the most specific route wins. That is <span class="key-term">longest-prefix match</span> (LPM).</p>
+
+    <figure class="diagram">
+      <svg viewBox="0 0 720 220" role="img" aria-labelledby="f-lpm-t">
+        <title id="f-lpm-t">Four overlapping prefixes all cover 10.1.1.200; the /25 is the longest and wins</title>
+        <text class="svg-label bold" x="20" y="22">address 10.1.1.200 = 00001010 . 00000001 . 00000001 . 11001000</text>
+        <rect class="svg-box c7" x="20" y="40" width="680" height="30"/>
+        <text class="svg-label mono" x="30" y="60">10.0.0.0/8      -&gt; next hop 1   (matches: first 8 bits equal)</text>
+        <rect class="svg-box c1" x="80" y="78" width="620" height="30"/>
+        <text class="svg-label mono" x="90" y="98">10.1.0.0/16     -&gt; next hop 2   (matches: 16 bits)</text>
+        <rect class="svg-box c2" x="140" y="116" width="560" height="30"/>
+        <text class="svg-label mono" x="150" y="136">10.1.1.0/24     -&gt; next hop 3   (matches: 24 bits)</text>
+        <rect class="svg-box c3 svg-highlight" x="200" y="154" width="500" height="30"/>
+        <text class="svg-label mono bold" x="210" y="174">10.1.1.128/25   -&gt; next hop 4   (matches: 25 bits) WINS</text>
+        <text class="svg-label small muted" x="20" y="210">A hash table (ch17) cannot answer this: it would need one probe per possible prefix length (33 for IPv4, 129 for IPv6).</text>
+      </svg>
+      <figcaption><span class="fig-num"></span>Longest-prefix match. All four routes cover the address; the one with the most matching leading bits decides the next hop.</figcaption>
+    </figure>
+
+    <p>The naive ways to do LPM are slow: scanning a list of prefixes costs O(routes); walking a binary trie bit by bit costs up to 32 dependent memory reads, each a likely cache miss. At 10 GbE line rate a core has about 180 cycles per 64-byte packet (ch1), so DPDK needs something with a small, fixed number of memory reads. The answer is an old idea from hardware routers, DIR-24-8.</p>
+
+    <!-- ================================================================ -->
+    <h2 id="dir24"><span class="sec-num">2</span>DIR-24-8: two arrays, at most two reads</h2>
+    <p>Observation: most routes on the Internet are /24 or shorter. So spend memory to make those one read: allocate an array with one entry per possible top-24-bit value. That is <span class="key-term">tbl24</span>, 2<sup>24</sup> = 16,777,216 entries. The top 24 bits of the address <em>are</em> the index; no hashing, no comparing. For the rare routes longer than /24, the tbl24 entry instead points to a <span class="key-term">tbl8 group</span>: 256 entries, indexed by the last 8 bits.</p>
+
+    <figure class="diagram">
+      <svg viewBox="0 0 720 290" role="img" aria-labelledby="f-dir-t">
+        <title id="f-dir-t">DIR-24-8 layout: address split 24 plus 8 bits, tbl24 array, tbl8 groups, entry bit layout</title>
+        <rect class="svg-box c1" x="20" y="14" width="390" height="30"/>
+        <text class="svg-label center bold" x="215" y="30">top 24 bits = tbl24 index</text>
+        <rect class="svg-box c3" x="410" y="14" width="130" height="30"/>
+        <text class="svg-label center bold" x="475" y="30">low 8 bits</text>
+        <text class="svg-label small muted" x="550" y="34">32-bit IPv4 (host order)</text>
+        <rect class="svg-box c7" x="20" y="74" width="300" height="150"/>
+        <text class="svg-label bold" x="30" y="94">tbl24: 2^24 entries x 4 B = 64 MiB</text>
+        <rect class="svg-slot full" x="40" y="106" width="260" height="22"/>
+        <text class="svg-label small mono" x="48" y="121">[0x0a0000] valid depth=8 nh=1</text>
+        <rect class="svg-slot full" x="40" y="132" width="260" height="22"/>
+        <text class="svg-label small mono" x="48" y="147">[0x0a0100] valid depth=16 nh=2</text>
+        <rect class="svg-box c5" x="40" y="158" width="260" height="22"/>
+        <text class="svg-label small mono" x="48" y="173">[0x0a0101] valid_group=1 -&gt; grp 0</text>
+        <rect class="svg-slot" x="40" y="184" width="260" height="22"/>
+        <text class="svg-label small mono" x="48" y="199">[0xc0a800] valid=0 (miss)</text>
+        <path class="svg-arrow c1" d="M215,44 L215,104"/>
+        <rect class="svg-box c3" x="400" y="74" width="300" height="150"/>
+        <text class="svg-label bold" x="410" y="94">tbl8: number_tbl8s groups x 256 x 4 B</text>
+        <rect class="svg-slot full" x="420" y="106" width="260" height="22"/>
+        <text class="svg-label small mono" x="428" y="121">group 0 [0..127]   depth=24 nh=3</text>
+        <rect class="svg-slot full" x="420" y="132" width="260" height="22"/>
+        <text class="svg-label small mono" x="428" y="147">group 0 [128..255] depth=25 nh=4</text>
+        <rect class="svg-slot" x="420" y="158" width="260" height="22"/>
+        <text class="svg-label small mono" x="428" y="173">group 1 [0..255]   free</text>
+        <path class="svg-arrow c5" d="M300,169 C350,169 360,120 418,118"/>
+        <path class="svg-arrow c3" d="M475,44 C520,60 560,70 560,104"/>
+        <text class="svg-label bold" x="20" y="250">one entry (struct rte_lpm_tbl_entry, 32 bits):</text>
+        <rect class="svg-box c2" x="20" y="258" width="400" height="26"/>
+        <text class="svg-label center small mono" x="220" y="272">next_hop : 24   (or tbl8 group index)</text>
+        <rect class="svg-box c4" x="420" y="258" width="70" height="26"/>
+        <text class="svg-label center small mono" x="455" y="272">valid:1</text>
+        <rect class="svg-box c5" x="490" y="258" width="110" height="26"/>
+        <text class="svg-label center small mono" x="545" y="272">valid_group:1</text>
+        <rect class="svg-box c7" x="600" y="258" width="100" height="26"/>
+        <text class="svg-label center small mono" x="650" y="272">depth:6</text>
+      </svg>
+      <figcaption><span class="fig-num"></span>DIR-24-8 as implemented in <code>lib/lpm/rte_lpm.h</code>. A lookup reads tbl24 once; only if that entry has <code>valid_group=1</code> does it read one tbl8 entry. The next hop is 24 bits wide because the other 8 bits of the entry are flags and the depth.</figcaption>
+    </figure>
+
+    <p>Three ideas make it work:</p>
+    <ul>
+      <li><strong>Prefix expansion.</strong> A route shorter than /24 does not fit one entry, so it is <em>copied</em> into every entry it covers: a /16 writes 2<sup>24-16</sup> = 256 entries, a /8 writes 65,536. Each entry also stores the route's <code>depth</code>.</li>
+      <li><strong>Depth decides overwrites.</strong> Adding a route only overwrites entries whose stored depth is smaller or equal. That is how a /20 added <em>after</em> a /24 leaves the /24's entry alone: the longest match is precomputed into the table.</li>
+      <li><strong>Delete needs the rules.</strong> When you delete a route, its entries must fall back to the next-longest route that covers them. The table itself cannot tell you which route that is, so <code>rte_lpm</code> keeps a separate rules table, and (as we will see) <code>rte_fib</code> keeps a whole RIB.</li>
+    </ul>
+
+    <h3 id="dir24-tour">Step through it: predict, then step</h3>
+    <p>The widget models exactly what <code>rte_lpm</code> does inside 10.0.0.0/8 (65,536 tbl24 entries, modelled entry by entry) with only 4 tbl8 groups, so the counts it prints are real counts. It replays the same sequence as <code>code/dir24_visual.c</code>, whose real output follows. Hover a cell to see its fields; outlined cells are the ones the last operation wrote.</p>
+    <div class="widget" id="w-dir-tour">
+      <div class="widget-head"><span class="widget-title">DIR-24-8: add, look up, delete</span><span class="badge">predict, then step</span></div>
+      <div class="widget-body">
+        <svg viewBox="0 0 720 290" role="img" aria-label="tbl24 window and four tbl8 groups being written by route adds and deletes"></svg>
+        <div class="w-out" aria-live="polite"></div>
+      </div>
+    </div>
+
+    <h3 id="dir24-xray">The same thing in C: an x-ray of <code>struct rte_lpm</code></h3>
+    <p><code>dir24_visual.c</code> creates an LPM with <code>number_tbl8s = 4</code>, snapshots both tables before every add/delete and prints the runs of entries that changed. It reads <code>lpm-&gt;tbl24</code> and <code>lpm-&gt;tbl8</code> directly. <code>struct rte_lpm</code> is visible in the header but marked <code>@internal</code>: fine for an x-ray, never for an application. The lookup tracer mirrors the inline <code>rte_lpm_lookup()</code> and then calls the real function to prove they agree:</p>
+    <div class="code-block">
+  <div class="code-head"><span class="file">code/dir24_visual.c</span><span class="lang">C</span></div>
+<pre data-lines data-start="114" data-hl="117-118,121-122"><code class="language-c">/* Walk a lookup the way rte_lpm_lookup() does, printing each read. */
+static void trace_lookup(const struct rte_lpm *lpm, uint32_t ip)
+{
+	char a[20], e[64];
+	uint32_t idx24 = ip &gt;&gt; 8, nh;
+	const struct rte_lpm_tbl_entry *t24 = &amp;lpm-&gt;tbl24[idx24];
+
+	ip_str(ip, a);
+	entry_str(t24, 1, e);
+	printf(&quot;  lookup %-14s read 1: tbl24[0x%06x] %s\n&quot;, a, idx24, e);
+	if (t24-&gt;valid &amp;&amp; t24-&gt;valid_group) {
+		uint32_t idx8 = t24-&gt;next_hop * 256 + (ip &amp; 0xff);
+		entry_str(&amp;lpm-&gt;tbl8[idx8], 0, e);
+		printf(&quot;  %-21s read 2: tbl8[group %u][%u] %s\n&quot;, &quot;&quot;, t24-&gt;next_hop,
+		       ip &amp; 0xff, e);
+	}
+	int r = rte_lpm_lookup(lpm, ip, &amp;nh);   /* the real API must agree */
+	if (r == 0)
+		printf(&quot;  %-21s =&gt; next hop %u\n&quot;, &quot;&quot;, nh);
+	else
+		printf(&quot;  %-21s =&gt; miss (rte_lpm_lookup returned %d)\n&quot;, &quot;&quot;, r);
+}</code></pre>
+</div>
+    <div class="terminal" data-copy>
+  <div class="term-bar"><span class="title">code/expected_output.txt</span></div>
+<pre><span class="prompt">$ </span><span class="cmd">./dir24_visual -l 0 --no-pci --no-huge -m 256 --file-prefix=ch18-dir</span>
+tbl24 = 16777216 entries x 4 B = 64 MiB, tbl8 = 4 groups x 256 entries
+
+=== 1. Add four nested routes ===
+rte_lpm_add(10.0.0.0/8, nh=1) = 0   (tbl8 groups in use: 0/4)
+    tbl24[0x0a0000..0x0affff]   65536 entries := {valid=1 depth=8 nh=1}
+    tbl8 : no change
+
+rte_lpm_add(10.1.0.0/16, nh=2) = 0   (tbl8 groups in use: 0/4)
+    tbl24[0x0a0100..0x0a01ff]     256 entries := {valid=1 depth=16 nh=2}
+    tbl8 : no change
+
+rte_lpm_add(10.1.1.0/24, nh=3) = 0   (tbl8 groups in use: 0/4)
+    tbl24[0x0a0101..0x0a0101]       1 entries := {valid=1 depth=24 nh=3}
+    tbl8 : no change
+
+rte_lpm_add(10.1.1.128/25, nh=4) = 0   (tbl8 groups in use: 1/4)
+<span class="hl">    tbl24[0x0a0101..0x0a0101]       1 entries := {valid=1 group=1 -&gt; tbl8 group 0}</span>
+<span class="hl">    tbl8  group 0: ALLOCATED (in-use flag set)</span>
+    tbl8 [group 0,   0..127]  128 entries := {valid=1 depth=24 nh=3}
+    tbl8 [group 0, 128..255]  128 entries := {valid=1 depth=25 nh=4}
+
+=== 2. Lookups: one read, or two when tbl24 points to a tbl8 group ===
+  lookup 10.200.3.4     read 1: tbl24[0x0ac803] {valid=1 depth=8 nh=1}
+<span class="ok">                        =&gt; next hop 1</span>
+  lookup 10.1.7.7       read 1: tbl24[0x0a0107] {valid=1 depth=16 nh=2}
+<span class="ok">                        =&gt; next hop 2</span>
+<span class="hl">  lookup 10.1.1.5       read 1: tbl24[0x0a0101] {valid=1 group=1 -&gt; tbl8 group 0}</span>
+<span class="hl">                        read 2: tbl8[group 0][5] {valid=1 depth=24 nh=3}</span>
+<span class="ok">                        =&gt; next hop 3</span>
+<span class="hl">  lookup 10.1.1.200     read 1: tbl24[0x0a0101] {valid=1 group=1 -&gt; tbl8 group 0}</span>
+<span class="hl">                        read 2: tbl8[group 0][200] {valid=1 depth=25 nh=4}</span>
+<span class="ok">                        =&gt; next hop 4</span>
+  lookup 192.168.0.1    read 1: tbl24[0xc0a800] {valid=0}
+                        =&gt; miss (rte_lpm_lookup returned -2)
+
+=== 3. A shorter prefix added later does not overwrite longer ones ===
+rte_lpm_add(10.1.0.0/20, nh=5) = 0   (tbl8 groups in use: 1/4)
+    tbl24[0x0a0100..0x0a0100]       1 entries := {valid=1 depth=20 nh=5}
+    tbl24[0x0a0102..0x0a010f]      14 entries := {valid=1 depth=20 nh=5}
+    tbl8 : no change
+
+=== 4. Deletes re-expand the covering prefix ===
+rte_lpm_delete(10.1.1.128/25) = 0   (tbl8 groups in use: 0/4)
+    tbl24[0x0a0101..0x0a0101]       1 entries := {valid=1 depth=24 nh=3}
+<span class="hl">    tbl8  group 0: FREED (in-use flag cleared; other entries keep old data)</span>
+    tbl8 [group 0,   0..  0]    1 entries := {valid=0}
+    tbl8 [group 0, 128..255]  128 entries := {valid=1 depth=24 nh=3}
+
+rte_lpm_delete(10.1.1.0/24) = 0   (tbl8 groups in use: 0/4)
+    tbl24[0x0a0101..0x0a0101]       1 entries := {valid=1 depth=20 nh=5}
+    tbl8 : no change
+  lookup 10.1.1.200     read 1: tbl24[0x0a0101] {valid=1 depth=20 nh=5}
+<span class="ok">                        =&gt; next hop 5</span>
+
+=== 5. Run out of tbl8 groups ===
+rte_lpm_add(172.16.0.16/28) = 0  (groups in use 1/4)
+rte_lpm_add(172.16.1.16/28) = 0  (groups in use 2/4)
+rte_lpm_add(172.16.2.16/28) = 0  (groups in use 3/4)
+rte_lpm_add(172.16.3.16/28) = 0  (groups in use 4/4)
+<span class="err">rte_lpm_add(172.16.4.16/28) = -28 (-ENOSPC: no free tbl8 group)  (groups in use 4/4)</span></pre>
+</div>
+    <p class="output-caption">What to notice: the /8 writes 65,536 entries, the /16 256, the /24 exactly one. The /25 turns the 10.1.1.x entry into a group pointer and fills the whole group (128 entries with the /24's next hop, 128 with the /25's). A lookup that lands in a group costs two reads; everything else costs one. The /20 added later skips 10.1.1.x. Deleting the /25 frees the group: only its in-use flag (entry 0) is cleared, the other entries <em>keep their old data</em> (remember that for section 5). Deleting the /24 re-expands the /20 into its entry. With 4 groups, the fifth /28 in a new /24 fails with <code>-ENOSPC</code> (-28).</p>
+
+    <h3 id="dir24-paint">Free play: the DIR-24-8 painter</h3>
+    <p>Toggle routes on and off, then look up any address. Try to make <code>rte_lpm_add</code> fail with <code>-ENOSPC</code> (you need a fifth /24 that holds a route longer than /24), and try deleting a /24 that sits under a /20.</p>
+    <div class="widget" id="w-dir-paint">
+      <div class="widget-head"><span class="widget-title">DIR-24-8 painter</span><span class="badge">interactive</span></div>
+      <div class="widget-body">
+        <div class="prefix-btns" aria-label="routes to add or delete"></div>
+        <div class="ctl-row">
+          <label>address <input type="text" id="dp-ip" value="10.1.1.200" aria-label="IPv4 address to look up"></label>
+          <button class="btn small primary" type="button" id="dp-look">Look up</button>
+          <button class="btn small" type="button" id="dp-clear">Delete all</button>
+        </div>
+        <svg viewBox="0 0 720 290" role="img" aria-label="tbl24 window and tbl8 groups"></svg>
+        <div class="w-out" aria-live="polite"></div>
+        <div class="dp-rules"></div>
+      </div>
+    </div>
+
+    <div class="callout note"><div class="callout-title">Why 64 MiB even for one route</div><p><code>tbl24</code> is a fixed array inside <code>struct rte_lpm</code> (<code>alignas(RTE_CACHE_LINE_SIZE) struct rte_lpm_tbl_entry tbl24[RTE_LPM_TBL24_NUM_ENTRIES]</code>), so <code>rte_lpm_create()</code> always allocates 2<sup>24</sup> &times; 4 B = 64 MiB, plus <code>number_tbl8s</code> &times; 1 KiB. That is the price of the one-read lookup. With hugepages the whole table is covered by 32 TLB entries of 2 MiB (ch4), which is why DPDK can afford it.</p></div>
+
+    <!-- ================================================================ -->
+    <h2 id="lpm-api"><span class="sec-num">3</span>The <code>rte_lpm</code> API</h2>
+    <div class="table-wrap">
+      <table class="compact">
+        <thead><tr><th>Call</th><th>What it does</th></tr></thead>
+        <tbody>
+          <tr><td><code>rte_lpm_create(name, socket, &amp;cfg)</code></td><td><code>struct rte_lpm_config { max_rules; number_tbl8s; flags; }</code> (<code>flags</code> is unused). Returns NULL and sets <code>rte_errno</code> on failure.</td></tr>
+          <tr><td><code>rte_lpm_add(lpm, ip, depth, next_hop)</code></td><td><code>ip</code> in <strong>host</strong> byte order, depth 1..32. Adding an existing prefix replaces its next hop. <code>-ENOSPC</code> when no tbl8 group (or rule slot) is free.</td></tr>
+          <tr><td><code>rte_lpm_delete(lpm, ip, depth)</code>, <code>rte_lpm_delete_all</code></td><td>Remove one route, re-expanding the covering rule; or everything.</td></tr>
+          <tr><td><code>rte_lpm_is_rule_present(lpm, ip, depth, &amp;nh)</code></td><td>Exact check in the rules table (not a lookup).</td></tr>
+          <tr><td><code>rte_lpm_lookup(lpm, ip, &amp;nh)</code></td><td>Inline. 0 and the next hop, or <code>-ENOENT</code>.</td></tr>
+          <tr><td><code>rte_lpm_lookup_bulk(lpm, ips, nhs, n)</code></td><td>Each result has <code>RTE_LPM_LOOKUP_SUCCESS</code> (0x01000000) set on a hit: mask with 0x00ffffff.</td></tr>
+          <tr><td><code>rte_lpm_lookupx4(lpm, xmm_t ip, hop[4], defv)</code></td><td>Four addresses in one SSE/NEON register; misses get <code>defv</code>. This is what <code>l3fwd_lpm_sse.h</code> uses.</td></tr>
+          <tr><td><code>rte_lpm_rcu_qsbr_add(lpm, &amp;rcu_cfg)</code></td><td>Attach an RCU QSBR variable so tbl8 groups are reused safely (section 5).</td></tr>
+          <tr><td><code>rte_lpm_free(lpm)</code></td><td>Free tables and rules.</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>The first part of <code>lpm_fib.c</code> creates one table of each kind. Note the FIB has a <code>default_nh</code> where the LPM has a "miss":</p>
+    <div class="code-block">
+  <div class="code-head"><span class="file">code/lpm_fib.c</span><span class="lang">C</span></div>
+<pre data-lines data-start="281" data-hl="282-283,286-287,289,293"><code class="language-c">	/* --- the three tables ------------------------------------------- */
+	struct rte_lpm_config lc = { .max_rules = 2048, .number_tbl8s = 512 };
+	struct rte_lpm *lpm = rte_lpm_create(&quot;ch18_lpm&quot;, SOCKET_ID_ANY, &amp;lc);
+	struct rte_fib_conf fc = {
+		.type = RTE_FIB_DIR24_8,
+		.default_nh = NO_ROUTE,          /* returned on a miss */
+		.max_routes = 2048,
+		.dir24_8 = { .nh_sz = RTE_FIB_DIR24_8_4B, .num_tbl8 = 512 },
+	};
+	struct rte_fib *fib = rte_fib_create(&quot;ch18_fib&quot;, SOCKET_ID_ANY, &amp;fc);
+	struct rte_rib_conf rc = { .ext_sz = 0, .max_nodes = 4096 };
+	struct rte_rib *rib = rte_rib_create(&quot;ch18_rib&quot;, SOCKET_ID_ANY, &amp;rc);
+	if (lpm == NULL || fib == NULL || rib == NULL)
+		rte_exit(EXIT_FAILURE, &quot;create failed: %s\n&quot;, rte_strerror(rte_errno));</code></pre>
+</div>
+    <p>The lookup methods it times. <code>rte_lpm_lookupx4</code> takes an <code>xmm_t</code>; on x86 that is <code>__m128i</code>, loaded with <code>_mm_loadu_si128</code>. The FIB has <em>only</em> a bulk lookup:</p>
+    <div class="code-block">
+  <div class="code-head"><span class="file">code/lpm_fib.c</span><span class="lang">C</span></div>
+<pre data-lines data-start="108" data-hl="114,118,123-124,128"><code class="language-c">static uint64_t run_once(enum method m, struct rte_lpm *lpm, struct rte_fib *fib,
+			 struct rte_rib *rib)
+{
+	uint64_t t0 = rte_rdtsc_precise();
+	switch (m) {
+	case LPM_SINGLE:                          /* one call per address */
+		for (int i = 0; i &lt; NB_LOOKUP; i++)
+			rte_lpm_lookup(lpm, ips[i], &amp;nh32[i]);
+		break;
+	case LPM_BULK:                            /* 32 addresses per call */
+		for (int i = 0; i &lt; NB_LOOKUP; i += BURST)
+			rte_lpm_lookup_bulk(lpm, &amp;ips[i], &amp;nh32[i], BURST);
+		break;
+	case LPM_X4:                              /* 4 addresses in one SSE reg */
+		for (int i = 0; i &lt; NB_LOOKUP; i += 4) {
+			xmm_t v = _mm_loadu_si128((const __m128i *)&amp;ips[i]);
+			rte_lpm_lookupx4(lpm, v, &amp;nh32[i], UINT32_MAX);
+		}
+		break;
+	case FIB_BULK:                            /* FIB has only a bulk API */
+		for (int i = 0; i &lt; NB_LOOKUP; i += BURST)
+			rte_fib_lookup_bulk(fib, &amp;ips[i], &amp;nh64[i], BURST);
+		break;
+	case RIB_TREE:                            /* control-plane tree walk */
+		for (int i = 0; i &lt; NB_LOOKUP; i++)
+			nh64[i] = (uintptr_t)rte_rib_lookup(rib, ips[i]);
+		break;
+	}
+	return rte_rdtsc_precise() - t0;
+}</code></pre>
+</div>
+
+    <h3 id="lpm6">LPM6 in 26.11</h3>
+    <p><code>rte_lpm6</code> applies the same idea to 128-bit addresses: a tbl24 for the first 3 bytes, then chained tbl8 groups, one per further byte, so a lookup takes 1 to 14 reads. In 26.11 every IPv6 address argument is a <code>struct rte_ipv6_addr</code> (from <code>rte_ip6.h</code>, built with the <code>RTE_IPV6()</code> macro), not a <code>uint8_t[16]</code>. LPM6 next hops are 21 bits wide.</p>
+    <div class="code-block">
+  <div class="code-head"><span class="file">code/lpm_fib.c</span><span class="lang">C</span></div>
+<pre data-lines data-start="249" data-hl="252-255,258,260"><code class="language-c">static void lpm6_demo(void)
+{
+	struct rte_lpm6_config c = { .max_rules = 16, .number_tbl8s = 64 };
+	struct rte_lpm6 *l6 = rte_lpm6_create(&quot;demo6&quot;, SOCKET_ID_ANY, &amp;c);
+	struct rte_ipv6_addr p48 = RTE_IPV6(0x2001, 0xdb8, 0x18, 0, 0, 0, 0, 0);
+	struct rte_ipv6_addr p64 = RTE_IPV6(0x2001, 0xdb8, 0x18, 0x1, 0, 0, 0, 0);
+	struct rte_ipv6_addr a = RTE_IPV6(0x2001, 0xdb8, 0x18, 0x1, 0, 0, 0, 0x99);
+	struct rte_ipv6_addr b = RTE_IPV6(0x2001, 0xdb8, 0x18, 0x2, 0, 0, 0, 0x99);
+	uint32_t nh;
+	rte_lpm6_add(l6, &amp;p48, 48, 6);
+	rte_lpm6_add(l6, &amp;p64, 64, 7);
+	printf(&quot;\n=== 3c. LPM6 with struct rte_ipv6_addr ===\n&quot;);
+	printf(&quot;  routes 2001:db8:18::/48 -&gt; 6, 2001:db8:18:1::/64 -&gt; 7\n&quot;);
+	int r = rte_lpm6_lookup(l6, &amp;a, &amp;nh);
+	printf(&quot;  lookup 2001:db8:18:1::99 -&gt; rc=%d nh=%u\n&quot;, r, r == 0 ? nh : 0);
+	r = rte_lpm6_lookup(l6, &amp;b, &amp;nh);
+	printf(&quot;  lookup 2001:db8:18:2::99 -&gt; rc=%d nh=%u\n&quot;, r, r == 0 ? nh : 0);
+	rte_lpm6_free(l6);
+}</code></pre>
+</div>
+
+    <!-- ================================================================ -->
+    <h2 id="rib-fib"><span class="sec-num">4</span>RIB and FIB: the control plane / data plane split</h2>
+    <p>Routers separate two jobs. The <span class="key-term">RIB</span> (routing information base) is where the control plane (a BGP or OSPF daemon, or your own code) keeps every route with its metadata, answers questions like "what covers this prefix?" and walks subtrees. It changes often and is read rarely. The <span class="key-term">FIB</span> (forwarding information base) is the flattened copy the data plane reads for every packet. It must be fast and compact; it does not need to answer questions.</p>
+    <p>DPDK has both as libraries. <code>rte_rib</code> is a path-compressed binary tree of prefixes. <code>rte_fib</code> is a pluggable data-plane table that <em>owns</em> a RIB: every <code>rte_fib_add()</code> first updates the RIB (the single source of truth), then calls the data-plane type's modify function, which uses the RIB to find covering routes and rewrites only the array entries that change.</p>
+
+    <figure class="diagram">
+      <svg viewBox="0 0 720 230" role="img" aria-labelledby="f-split-t">
+        <title id="f-split-t">Control lcore updates rte_fib, which updates its RIB tree then its DIR24_8 arrays; worker lcores only read the arrays</title>
+        <rect class="svg-box c6" x="10" y="20" width="150" height="70"/>
+        <text class="svg-label center bold" x="85" y="45">control lcore</text>
+        <text class="svg-label center small" x="85" y="65">routing daemon, CLI,</text>
+        <text class="svg-label center small" x="85" y="80">netlink listener (ch30)</text>
+        <path class="svg-arrow c6" d="M160,55 L226,55"/>
+        <text class="svg-label small mono" x="12" y="108">rte_fib_add/delete</text>
+        <rect class="svg-box dashed" x="230" y="10" width="300" height="210"/>
+        <text class="svg-label bold" x="240" y="30">struct rte_fib</text>
+        <rect class="svg-box c2" x="245" y="42" width="130" height="80"/>
+        <text class="svg-label center bold" x="310" y="62">RIB tree</text>
+        <text class="svg-label center small" x="310" y="80">rte_fib_get_rib()</text>
+        <text class="svg-label center small" x="310" y="96">lookup, parent,</text>
+        <text class="svg-label center small" x="310" y="111">get_nxt, ext area</text>
+        <path class="svg-arrow c2" d="M375,82 L398,82"/>
+        <text class="svg-label small" x="250" y="145">1. insert/remove the node</text>
+        <text class="svg-label small" x="250" y="162">2. find covering route (parent)</text>
+        <text class="svg-label small" x="250" y="179">3. rewrite only changed entries</text>
+        <rect class="svg-box c3" x="400" y="42" width="120" height="80"/>
+        <text class="svg-label center bold" x="460" y="62">DIR24_8</text>
+        <text class="svg-label center small" x="460" y="80">tbl24 + tbl8</text>
+        <text class="svg-label center small" x="460" y="96">nh_sz 1/2/4/8 B</text>
+        <text class="svg-label center small" x="460" y="111">(or DUMMY = RIB)</text>
+        <rect class="svg-box c1" x="580" y="20" width="130" height="40"/>
+        <text class="svg-label center" x="645" y="40">worker lcore 1</text>
+        <rect class="svg-box c1" x="580" y="70" width="130" height="40"/>
+        <text class="svg-label center" x="645" y="90">worker lcore 2</text>
+        <rect class="svg-box c1" x="580" y="120" width="130" height="40"/>
+        <text class="svg-label center" x="645" y="140">worker lcore 3</text>
+        <path class="svg-arrow c1 flow" d="M578,40 L522,72"/>
+        <path class="svg-arrow c1 flow" d="M578,90 L522,84"/>
+        <path class="svg-arrow c1 flow" d="M578,140 L522,100"/>
+        <text class="svg-label small mono" x="540" y="190">rte_fib_lookup_bulk</text>
+        <text class="svg-label small muted" x="540" y="206">reads arrays only</text>
+      </svg>
+      <figcaption><span class="fig-num"></span>One writer, many readers. Writers go through the RIB; readers never touch it. Because the readers run concurrently with the writer, deletes need RCU (section 5).</figcaption>
+    </figure>
+
+    <h3 id="rib-api">The RIB API</h3>
+    <div class="table-wrap">
+      <table class="compact">
+        <thead><tr><th>Call</th><th>Purpose</th></tr></thead>
+        <tbody>
+          <tr><td><code>rte_rib_create(name, socket, &amp;conf)</code></td><td><code>struct rte_rib_conf { size_t ext_sz; int max_nodes; }</code>: bytes of user data per node, size of the node pool.</td></tr>
+          <tr><td><code>rte_rib_insert(rib, ip, depth)</code> / <code>rte_rib_remove</code></td><td>Add a node (returns it) / remove one. Then <code>rte_rib_set_nh(node, nh)</code> (next hops are <code>uint64_t</code>).</td></tr>
+          <tr><td><code>rte_rib_lookup(rib, ip)</code></td><td>Longest-prefix match by walking the tree: correct but slow (measured below).</td></tr>
+          <tr><td><code>rte_rib_lookup_exact(rib, ip, depth)</code>, <code>rte_rib_lookup_parent(node)</code></td><td>Find a prefix; find the route that covers a route.</td></tr>
+          <tr><td><code>rte_rib_get_nxt(rib, ip, depth, last, flag)</code></td><td>Iterator over the more-specific routes under ip/depth. <code>RTE_RIB_GET_NXT_ALL</code>: all of them; <code>RTE_RIB_GET_NXT_COVER</code>: only the first level. Pass the previous result as <code>last</code>, NULL to start.</td></tr>
+          <tr><td><code>rte_rib_get_ip/_depth/_nh</code>, <code>rte_rib_get_ext(node)</code></td><td>Read a node; <code>get_ext</code> returns a pointer to its <code>ext_sz</code> bytes (metrics, backup next hop, admin distance...).</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3 id="fib-api">The FIB API</h3>
+    <p><code>struct rte_fib_conf</code> picks the data-plane type and its size:</p>
+    <ul>
+      <li><code>type</code>: <code>RTE_FIB_DIR24_8</code> (DIR-24-8 arrays) or <code>RTE_FIB_DUMMY</code> (lookups walk the RIB; useful for testing).</li>
+      <li><code>default_nh</code>: returned for addresses with no route. There is no "miss" return code.</li>
+      <li><code>max_routes</code>, <code>rib_ext_sz</code>: passed to the internal RIB.</li>
+      <li><code>dir24_8.nh_sz</code>: <code>RTE_FIB_DIR24_8_1B</code>, <code>_2B</code>, <code>_4B</code> or <code>_8B</code> per entry. The top bit of each entry flags "this is a tbl8 index", so the largest next hop is 2<sup>8&middot;nh_sz&minus;1</sup>&minus;1 (127 for 1 B), and <code>num_tbl8</code> may not exceed it either. Memory is 2<sup>24</sup> &times; nh_sz for tbl24: 16 MiB with 1 B entries, 128 MiB with 8 B entries.</li>
+      <li><code>flags</code>: <code>RTE_FIB_F_LOOKUP_NETWORK_ORDER</code> makes <code>rte_fib_lookup_bulk()</code> accept addresses straight from the packet (big endian). Adds and deletes stay in host order.</li>
+    </ul>
+    <p>Lookups: <code>rte_fib_lookup_bulk(fib, ips, next_hops, n)</code> only. <code>rte_fib_select_lookup(fib, type)</code> picks the implementation: <code>RTE_FIB_LOOKUP_DIR24_8_SCALAR_MACRO</code>, <code>_SCALAR_INLINE</code>, <code>_SCALAR_UNI</code>, <code>_VECTOR_AVX512</code> or <code>RTE_FIB_LOOKUP_DEFAULT</code> (the best one the CPU and the EAL's max SIMD bitwidth allow). For IPv6, <code>rte_fib6_create()</code> offers <code>RTE_FIB6_DUMMY</code> and <code>RTE_FIB6_TRIE</code> (<code>RTE_FIB6_TRIE_2B/4B/8B</code>), with the same shape of API taking <code>struct rte_ipv6_addr</code>.</p>
+
+    <h3 id="ribfib-anim">Watch the two halves stay in sync</h3>
+    <p>Each route change below goes through three phases: the RIB walk (the covering prefix is found), the RIB update, and the DIR24_8 rewrite (only the outlined entries change). Watch the deletes: the parent node found in the tree is what refills the freed array entries.</p>
+    <div class="widget" id="w-ribfib">
+      <div class="widget-head"><span class="widget-title">RIB tree &harr; FIB arrays</span><span class="badge">animation</span></div>
+      <div class="widget-body">
+        <svg viewBox="0 0 720 300" role="img" aria-label="RIB prefix tree on the left, DIR24_8 tbl24 and tbl8 cells on the right, updated route by route"></svg>
+        <div class="w-out" aria-live="polite"></div>
+      </div>
+      <div class="controls"></div>
+    </div>
+    <p class="small muted">The tree is drawn as a containment tree (each prefix under the longest prefix that covers it), which is what <code>rte_rib_lookup_parent()</code> and <code>rte_rib_get_nxt()</code> expose. Internally <code>rte_rib</code> is a binary trie that also has intermediate nodes without a route (see <code>doc/guides/prog_guide/img/rib_internals.svg</code>).</p>
+
+    <h3 id="lpm-fib-run">Running <code>lpm_fib.c</code>: same routes, same answers</h3>
+    <p>The program measures memory first (one table at a time, so <code>-m 256</code> is enough), then installs 1000 random routes in an LPM, a FIB and a stand-alone RIB and compares 1,048,576 lookups:</p>
+    <div class="terminal" data-copy>
+  <div class="term-bar"><span class="title">code/expected_output.txt</span></div>
+<pre><span class="prompt">$ </span><span class="cmd">./lpm_fib -l 0 --no-pci --no-huge -m 256 --file-prefix=ch18-lpm</span>
+=== 0. Memory footprint (DPDK heap bytes, empty tables) ===
+  LPM  (1024 rules, 256 tbl8 groups)               64.3 MiB
+  LPM  (1024 rules, 65536 tbl8 groups)            128.0 MiB
+<span class="err">FIB: FIB dataplane struct m_fib memory allocation failed with err -22</span>
+<span class="err">  FIB  DIR24_8 nh_sz=1B, 256 tbl8: create failed, rte_errno=22 (num_tbl8 &gt; max next hop); retry with 127</span>
+  FIB  DIR24_8 nh_sz=1B (127 tbl8)                 16.2 MiB
+  FIB  DIR24_8 nh_sz=2B (256 tbl8)                 32.3 MiB
+  FIB  DIR24_8 nh_sz=4B (256 tbl8)                 64.4 MiB
+  FIB  DIR24_8 nh_sz=8B (256 tbl8)                128.7 MiB
+  LPM6 (1024 rules, 65536 tbl8 groups)            129.1 MiB
+  FIB6 TRIE 4B (32768 tbl8)                        96.3 MiB
+  RIB  (4096 nodes)                                 0.3 MiB
+
+=== 1. 1000 routes in LPM, FIB (DIR24_8, 4B) and RIB ===
+  depth histogram: /16:24 /17:23 /18:20 /19:25 /20:34 /21:20 /22:21 /23:15 /24:559 /25:41 /26:33 /27:34 /28:30 /29:41 /30:35 /32:45
+<span class="hl">  1048576 lookups: 1048576 agree in all three (180685 hits, 867891 misses)</span>
+
+=== 2. One address that hits, one that misses ===
+  10.179.243.1 lpm: rc=0 nh=1 | fib: nh=1 | rib: node found
+<span class="hl">  192.0.2.1    lpm: rc=-2 nh=0 | fib: nh=0 (default_nh) | rib: NULL</span>
+
+=== 3. rte_fib_get_rib(): the FIB&#x27;s control-plane copy ===
+<span class="hl">  rte_rib_get_nxt(0.0.0.0/0, ALL) visits 1000 routes</span>
+  first routes under 10.7.0.0/16 (RTE_RIB_GET_NXT_ALL):
+    10.7.20.92/30 nh=806
+    10.7.23.192/27 nh=154
+    10.7.27.0/27 nh=79
+    10.7.31.72/29 nh=839
+    ... 260 routes in total under 10.7.0.0/16
+
+=== 3b. tbl8 groups: a /28 needs one, an LPM with number_tbl8s=1 has one ===
+  add 192.0.2.0/28      -&gt; 0
+  add 192.0.2.16/28     -&gt; 0 (same /24: same group)
+<span class="err">  add 198.51.100.0/28   -&gt; -28 (-ENOSPC = -28)</span>
+  add 198.51.100.0/24   -&gt; 0 (/24 and shorter never need tbl8)
+<span class="err">  add 203.0.113.0/24 nh=0x1000005 -&gt; 0 (accepted!)</span>
+<span class="err">  lookup 203.0.113.9 -&gt; nh=0x5 (next hop field is only 24 bits)</span>
+<span class="err">  FIB 1B: add nh=127 -&gt; 0, add nh=200 -&gt; -22 (FIB checks: max nh = 2^(8*nh_sz-1)-1)</span>
+
+=== 3c. LPM6 with struct rte_ipv6_addr ===
+  routes 2001:db8:18::/48 -&gt; 6, 2001:db8:18:1::/64 -&gt; 7
+  lookup 2001:db8:18:1::99 -&gt; rc=0 nh=7
+  lookup 2001:db8:18:2::99 -&gt; rc=0 nh=6</pre>
+</div>
+    <p class="output-caption">What to notice: all three agree on every one of the 1M lookups. A miss is <code>-2</code> (<code>-ENOENT</code>) for LPM, <code>default_nh</code> for FIB, NULL for RIB. The FIB's own RIB holds exactly the 1000 routes we added, and <code>get_nxt</code> lists the long prefixes under 10.7.0.0/16. The 1-byte FIB refused 256 tbl8 groups (<code>EINVAL</code>: more groups than the largest next hop) and refuses next hop 200, while <code>rte_lpm_add</code> silently accepted next hop 0x1000005 and stored only 0x5. LPM6 picks the /64 over the /48.</p>
+
+    <p>The memory numbers as a chart (the ACL bar comes from <code>acl_5tuple.c</code> below):</p>
+    <figure class="diagram">
+      <div class="bars" id="mem-bars" role="img" aria-label="Heap memory in MiB per table type"></div>
+      <figcaption><span class="fig-num"></span>Heap bytes per empty table, measured with <code>rte_malloc_get_socket_stats()</code> before and after create (MiB). tbl24 dominates: 2<sup>24</sup> entries times the entry size. Smaller next hops buy memory; more tbl8 groups cost 1 KiB (LPM) or 256 &times; nh_sz (FIB) each.</figcaption>
+    </figure>
+
+    <h3 id="lpm-cost">What a lookup costs</h3>
+    <p>Two address sets, five runs each, median with min and max. Numbers are TSC cycles per lookup <em>throughput</em> on this shared 4-vCPU VM, not latency: the CPU overlaps independent lookups.</p>
+    <div class="terminal" data-copy>
+  <div class="term-bar"><span class="title">code/expected_output.txt</span></div>
+<pre>=== 4. Lookup cost ===
+TSC 2700000000 Hz, max SIMD bitwidth 256, 1048576 lookups per run
+
+[inside 10/8: cache-friendly] cycles per lookup: median (min, max) of 5 runs
+  lpm single rte_lpm_lookup             1.6  (min   1.6, max   1.8)
+  lpm bulk   rte_lpm_lookup_bulk/32     1.9  (min   1.7, max  12.8)
+  lpm x4     rte_lpm_lookupx4           3.4  (min   3.3, max  14.0)
+  fib bulk  DIR24_8_SCALAR_MACRO        2.5  (min   2.3, max   2.9)
+  fib bulk  DIR24_8_SCALAR_INLINE       2.9  (min   2.9, max   3.1)
+  fib bulk  DIR24_8_SCALAR_UNI          3.0  (min   3.0, max   3.2)
+<span class="err">  fib bulk  DIR24_8_VECTOR_AVX512    not available (rte_fib_select_lookup = -22)</span>
+<span class="hl">  fib bulk  LOOKUP_DEFAULT              2.2  (min   2.2, max  12.6)</span>
+<span class="hl">  rib tree   rte_rib_lookup           166.3  (min 145.9, max 167.0)</span>
+
+[random IPv4: tbl24 cache misses] cycles per lookup: median (min, max) of 5 runs
+  lpm single rte_lpm_lookup            23.5  (min  22.5, max  34.5)
+  lpm bulk   rte_lpm_lookup_bulk/32    21.8  (min  21.6, max  32.1)
+  lpm x4     rte_lpm_lookupx4          24.5  (min  23.5, max  35.0)
+  fib bulk  DIR24_8_SCALAR_MACRO       36.3  (min  24.9, max  41.3)
+  fib bulk  DIR24_8_SCALAR_INLINE      26.8  (min  23.2, max  38.9)
+  fib bulk  DIR24_8_SCALAR_UNI         25.1  (min  23.6, max  37.0)
+<span class="err">  fib bulk  DIR24_8_VECTOR_AVX512    not available (rte_fib_select_lookup = -22)</span>
+<span class="hl">  fib bulk  LOOKUP_DEFAULT             23.9  (min  22.8, max  36.5)</span>
+<span class="hl">  rib tree   rte_rib_lookup             3.8  (min   3.7, max  14.0)</span></pre>
+</div>
+    <p>And with AVX-512 allowed (<code>--force-max-simd-bitwidth=512</code>), which unlocks the FIB's vector lookup:</p>
+    <div class="terminal" data-copy>
+  <div class="term-bar"><span class="title">code/expected_output.txt</span></div>
+<pre><span class="prompt">$ </span><span class="cmd">./lpm_fib -l 0 --no-pci --no-huge -m 256 --file-prefix=ch18-lpm --force-max-simd-bitwidth=512 -- perf</span>
+TSC 2700000000 Hz, max SIMD bitwidth 512, 1048576 lookups per run
+
+[inside 10/8: cache-friendly] cycles per lookup: median (min, max) of 5 runs
+  lpm single rte_lpm_lookup             1.6  (min   1.5, max   2.2)
+  lpm bulk   rte_lpm_lookup_bulk/32     2.1  (min   1.7, max   2.5)
+  lpm x4     rte_lpm_lookupx4           3.4  (min   3.4, max   4.1)
+  fib bulk  DIR24_8_SCALAR_MACRO        2.4  (min   2.3, max   2.8)
+  fib bulk  DIR24_8_SCALAR_INLINE       2.9  (min   2.9, max   3.3)
+  fib bulk  DIR24_8_SCALAR_UNI          3.0  (min   3.0, max   3.1)
+<span class="hl">  fib bulk  DIR24_8_VECTOR_AVX512       1.7  (min   1.6, max   1.7)</span>
+<span class="hl">  fib bulk  LOOKUP_DEFAULT              1.7  (min   1.6, max   1.7)</span>
+  rib tree   rte_rib_lookup            84.2  (min  83.6, max  84.3)
+
+[random IPv4: tbl24 cache misses] cycles per lookup: median (min, max) of 5 runs
+  lpm single rte_lpm_lookup            11.3  (min  11.1, max  17.0)
+  lpm bulk   rte_lpm_lookup_bulk/32    11.4  (min  11.4, max  11.5)
+  lpm x4     rte_lpm_lookupx4          12.8  (min  12.7, max  12.8)
+  fib bulk  DIR24_8_SCALAR_MACRO       12.1  (min  11.6, max  18.0)
+  fib bulk  DIR24_8_SCALAR_INLINE      11.7  (min  11.6, max  12.2)
+  fib bulk  DIR24_8_SCALAR_UNI         11.8  (min  11.7, max  12.2)
+<span class="hl">  fib bulk  DIR24_8_VECTOR_AVX512      14.9  (min  14.8, max  15.0)</span>
+<span class="hl">  fib bulk  LOOKUP_DEFAULT             14.9  (min  14.8, max  15.0)</span>
+  rib tree   rte_rib_lookup             3.7  (min   3.6, max   3.7)</pre>
+</div>
+    <p class="output-caption">How to read it. Inside 10/8 the touched part of tbl24 is 256 KiB and stays in cache: LPM and FIB both answer in about 2 to 3 cycles per address, the AVX-512 FIB path in about 1.7. On uniformly random addresses every lookup touches a random line of the 64 MiB tbl24: the cost jumps to the 11 to 25 cycle range (memory-bound, and noisier because other jobs share this VM) and the vector path no longer wins. <code>rte_rib_lookup</code> is 50 to 100 times slower on real routes: it is a pointer-chasing tree walk, which is why it belongs to the control plane. (On random addresses it looks fast only because almost all of them leave the tree at the root.) <code>rte_lpm_lookupx4</code> was not faster than the plain loop here: measure before you assume SIMD helps.</p>
+
+    <div class="callout tip"><div class="callout-title">LPM or FIB?</div><p>Choose <code>rte_fib</code> when you need next hops wider than 24 bits, a default next hop, network-order lookups, a RIB to query (show-route commands, PIC, metrics in the extension area) or the AVX-512 path. Choose <code>rte_lpm</code> for the simplest, smallest-API option with a single-address inline lookup and <code>lookupx4</code>. Exercise 1 compares adds: FIB adds were over 10 times faster than LPM adds with 100k routes here.</p></div>
+
+    <!-- ================================================================ -->
+    <h2 id="rcu"><span class="sec-num">5</span>Changing routes while lookups run: RCU</h2>
+    <p>Writes to tbl24 and tbl8 are single 32-bit atomic stores, so a reader never sees a half-written entry. The problem is the <em>gap</em> between a lookup's two reads. Here is the race, in the order it happens:</p>
+    <figure class="diagram">
+      <svg viewBox="0 0 720 260" role="img" aria-labelledby="f-race-t">
+        <title id="f-race-t">Timeline: a reader follows tbl24 to group 0, the writer frees group 0 and reuses it, the reader reads the wrong next hop</title>
+        <text class="svg-label bold" x="10" y="34">reader</text>
+        <text class="svg-label bold" x="10" y="120">writer</text>
+        <rect class="svg-box c1" x="80" y="16" width="190" height="34"/>
+        <text class="svg-label center small" x="175" y="33">1. tbl24[10.0.5] -&gt; group 0</text>
+        <rect class="svg-box c4" x="520" y="16" width="190" height="34"/>
+        <text class="svg-label center small" x="615" y="33">5. tbl8[0][200] -&gt; nh 2009</text>
+        <path class="svg-line dashed" d="M270,33 L520,33"/>
+        <text class="svg-label small center muted" x="395" y="66">still holds "group 0"</text>
+        <rect class="svg-box c6" x="150" y="102" width="170" height="34"/>
+        <text class="svg-label center small" x="235" y="119">2. delete 10.0.5.128/25</text>
+        <rect class="svg-box c6" x="330" y="102" width="120" height="34"/>
+        <text class="svg-label center small" x="390" y="119">3. free group 0</text>
+        <rect class="svg-box c6" x="460" y="102" width="250" height="34"/>
+        <text class="svg-label center small" x="585" y="119">4. add 10.0.9.128/25: reuses group 0</text>
+        <path class="svg-arrow c7" d="M80,156 L710,156"/>
+        <text class="svg-label small muted" x="676" y="150">time</text>
+        <text class="svg-label small" x="10" y="186">Without RCU: the reader answers 2009 (the route for 10.0.9.x) for an address in 10.0.5.x,</text>
+        <text class="svg-label small" x="10" y="204">or a false miss if it reads the group while it is being cleared.</text>
+        <text class="svg-label small" x="10" y="228">With RCU (QSBR): step 3 only puts group 0 in a defer queue; step 4 cannot reuse it until every</text>
+        <text class="svg-label small" x="10" y="246">reader has called rte_rcu_qsbr_quiescent() after step 1, i.e. has finished that lookup.</text>
+      </svg>
+      <figcaption><span class="fig-num"></span>The tbl8 reuse race. tbl24 is updated before the group is freed (with a release fence), so new lookups are safe; only lookups already in flight are at risk.</figcaption>
+    </figure>
+    <p>RCU and QSBR were introduced in ch14: readers periodically say "I hold no references now" (a <span class="key-term">quiescent state</span>) and a writer waits for, or defers work until, every reader has done so. The LPM and FIB libraries have the plumbing built in; you hand them a QSBR variable:</p>
+    <div class="code-block">
+  <div class="code-head"><span class="file">code/route_update_rcu.c</span><span class="lang">C</span></div>
+<pre data-lines data-start="126" data-hl="128-130,133-137,139"><code class="language-c">	if (strncmp(mode, &quot;none&quot;, 4) != 0) {
+		/* one reader thread -&gt; QSBR variable sized for 1 thread */
+		size_t sz = rte_rcu_qsbr_get_memsize(1);
+		qsv = rte_zmalloc(&quot;ch18_qsbr&quot;, sz, RTE_CACHE_LINE_SIZE);
+		rte_rcu_qsbr_init(qsv, 1);
+		struct rte_lpm_rcu_config rc = {
+			.v = qsv,
+			.mode = strcmp(mode, &quot;sync&quot;) == 0 ? RTE_LPM_QSBR_MODE_SYNC
+							  : RTE_LPM_QSBR_MODE_DQ,
+			/* dq_size, reclaim_thd, reclaim_max: 0 = library defaults */
+		};
+		if (rte_lpm_rcu_qsbr_add(lpm, &amp;rc) != 0)
+			rte_exit(EXIT_FAILURE, &quot;rte_lpm_rcu_qsbr_add failed\n&quot;);</code></pre>
+</div>
+    <p>Two modes. <code>RTE_LPM_QSBR_MODE_DQ</code> (the default, 0): a freed group goes into a defer queue and is reclaimed later (automatically when the queue passes <code>reclaim_thd</code>, or when an add finds no free group). <code>RTE_LPM_QSBR_MODE_SYNC</code>: the delete itself blocks in <code>rte_rcu_qsbr_synchronize()</code> until all readers are quiescent. FIB has the same thing as <code>rte_fib_rcu_qsbr_add()</code> with <code>RTE_FIB_QSBR_MODE_DQ/SYNC</code> (experimental in 26.11, hence <code>-DALLOW_EXPERIMENTAL_API</code>). The reader side is plain QSBR:</p>
+    <div class="code-block">
+  <div class="code-head"><span class="file">code/route_update_rcu.c</span><span class="lang">C</span></div>
+<pre data-lines data-start="75" data-hl="78-79,97-98,101-102"><code class="language-c">static int reader(void *arg __rte_unused)
+{
+	const unsigned int tid = 0;               /* our RCU thread id */
+	if (qsv != NULL) {
+		rte_rcu_qsbr_thread_register(qsv, tid);
+		rte_rcu_qsbr_thread_online(qsv, tid);
+	}
+	while (!rte_atomic_load_explicit(&amp;stop, rte_memory_order_relaxed)) {
+		for (int i = 0; i &lt; BATCH; i++) {
+			uint32_t k = rte_rand() % NB_K, nh;
+			uint32_t ip = RTE_IPV4(10, 0, k, 128 + rte_rand() % 128);
+			rs.lookups++;
+			int r = real_lookup ? rte_lpm_lookup(lpm, ip, &amp;nh)
+					    : slow_lookup(ip, &amp;nh);
+			if (r != 0)
+				rs.miss++;                    /* the /24 always exists! */
+			else if (nh == 1000 + k)
+				rs.ok24++;
+			else if (nh == 2000 + k)
+				rs.ok25++;
+			else
+				rs.wrong++;                   /* another k&#x27;s route */
+		}
+		/* &quot;I hold no references into the LPM tables right now&quot; */
+		if (qsv != NULL)
+			rte_rcu_qsbr_quiescent(qsv, tid);
+	}
+	if (qsv != NULL) {
+		rte_rcu_qsbr_thread_offline(qsv, tid);
+		rte_rcu_qsbr_thread_unregister(qsv, tid);
+	}
+	return 0;
+}</code></pre>
+</div>
+    <p><code>route_update_rcu.c</code> runs a writer that adds and deletes a /25 on top of 64 /24s as fast as it can, with only 4 tbl8 groups so they are reused at once, and a reader that checks every answer. Mode <code>none</code> uses a "slow reader" that pauses between its two reads to widen the window; mode <code>none-real</code> calls the real <code>rte_lpm_lookup()</code>:</p>
+    <div class="terminal" data-copy>
+  <div class="term-bar"><span class="title">code/expected_output.txt</span></div>
+<pre><span class="prompt">$ </span><span class="cmd">./route_update_rcu -l 0-1 --no-pci --no-huge -m 256 --file-prefix=ch18-rcu -- none</span>
+mode=none: 4 tbl8 groups, 64 /24 routes, reader pauses 64 x rte_pause() between its two reads, 2 s
+<span class="hl">  writer: 3613413 add+delete pairs (1494 cycles per pair), 0 adds refused with -ENOSPC</span>
+<span class="err">  reader: 52253888 lookups: 52083126 via /24, 232 via /25, 41143 WRONG next hop, 129387 false MISS</span>
+<span class="err">  verdict: readers saw a recycled tbl8 group</span>
+
+<span class="prompt">$ </span><span class="cmd">./route_update_rcu -l 0-1 --no-pci --no-huge -m 256 --file-prefix=ch18-rcu -- none-real</span>
+mode=none-real: 4 tbl8 groups, 64 /24 routes, reader uses rte_lpm_lookup(), 2 s
+<span class="hl">  writer: 3718703 add+delete pairs (1452 cycles per pair), 0 adds refused with -ENOSPC</span>
+<span class="err">  reader: 67839168 lookups: 67836981 via /24, 577 via /25, 27 WRONG next hop, 1583 false MISS</span>
+<span class="err">  verdict: readers saw a recycled tbl8 group</span>
+
+<span class="prompt">$ </span><span class="cmd">./route_update_rcu -l 0-1 --no-pci --no-huge -m 256 --file-prefix=ch18-rcu -- dq</span>
+mode=dq: 4 tbl8 groups, 64 /24 routes, reader pauses 64 x rte_pause() between its two reads, 2 s
+<span class="hl">  writer: 1012174 add+delete pairs (5335 cycles per pair), 23006531 adds refused with -ENOSPC</span>
+<span class="err">  reader: 81055488 lookups: 81044376 via /24, 11112 via /25, 0 WRONG next hop, 0 false MISS</span>
+<span class="ok">  verdict: every answer was correct</span>
+
+<span class="prompt">$ </span><span class="cmd">./route_update_rcu -l 0-1 --no-pci --no-huge -m 256 --file-prefix=ch18-rcu -- sync</span>
+mode=sync: 4 tbl8 groups, 64 /24 routes, reader pauses 64 x rte_pause() between its two reads, 2 s
+<span class="hl">  writer: 653053 add+delete pairs (8269 cycles per pair), 0 adds refused with -ENOSPC</span>
+<span class="err">  reader: 203340864 lookups: 203297855 via /24, 43009 via /25, 0 WRONG next hop, 0 false MISS</span>
+<span class="ok">  verdict: every answer was correct</span></pre>
+</div>
+    <p class="output-caption">What to notice: without RCU the reader gets wrong next hops and false misses, and it happens with the real <code>rte_lpm_lookup()</code> too, just less often (the window is a few nanoseconds instead of 64 pauses). With RCU, zero wrong answers in both modes. The costs are on the writer: in DQ mode many adds failed with <code>-ENOSPC</code> because all 4 groups were waiting for the slow reader to report quiescent (the writer must retry, or you size <code>number_tbl8s</code> for the churn); in SYNC mode every delete waits, so the writer completed far fewer updates per second. Counts vary from run to run on this shared VM.</p>
+
+    <div class="callout warning"><div class="callout-title">Readers that never report quiescent stall the writer</div><p>An lcore registered with the QSBR variable that stops calling <code>rte_rcu_qsbr_quiescent()</code> (stuck, or idle in a long sleep without going offline) blocks every SYNC delete forever and fills the DQ defer queue. Readers that sleep must call <code>rte_rcu_qsbr_thread_offline()</code> first (ch14).</p></div>
+
+    <!-- ================================================================ -->
+    <h2 id="acl"><span class="sec-num">6</span>ACL: matching many fields at once</h2>
+    <p>A firewall or QoS classifier asks a different question: which of N rules, each a combination of prefixes, port ranges and protocol masks, matches this packet, and if several do, which has the highest priority? A hash cannot do ranges, LPM looks at one field. <code>rte_acl</code> compiles a rule set into a set of tries that it walks one input byte at a time, many packets in parallel with SIMD.</p>
+
+    <h3 id="acl-fields">Step 1: describe the fields</h3>
+    <p>You tell the library where each field sits in the input bytes, how wide it is and how to compare it:</p>
+    <ul>
+      <li><code>type</code>: <code>RTE_ACL_FIELD_TYPE_MASK</code> (value and prefix length, for IP addresses), <code>RTE_ACL_FIELD_TYPE_RANGE</code> (low..high, for ports) or <code>RTE_ACL_FIELD_TYPE_BITMASK</code> (value and bit mask, for the protocol or TCP flags).</li>
+      <li><code>size</code>: 1, 2, 4 or 8 bytes. <code>offset</code>: byte offset from the data pointer you pass to classify.</li>
+      <li><code>field_index</code>: position in the rule's <code>field[]</code> array. <code>input_index</code>: the classifier reads the input in 4-byte chunks; fields with the same <code>input_index</code> share a chunk. The first field must be 1 byte wide and gets a chunk of its own; after that, group fields into 4-byte chunks (two 16-bit ports share one).</li>
+    </ul>
+    <figure class="diagram">
+      <svg viewBox="0 0 720 212" role="img" aria-labelledby="f-acl-t">
+        <title id="f-acl-t">IPv4 header bytes 0 to 23 with the five ACL fields and their input_index chunks</title>
+        <text class="svg-label small muted" x="20" y="18">data pointer = start of the IPv4 header (network byte order, as received); 28 px per byte</text>
+        <rect class="svg-slot" x="20" y="30" width="252" height="34"/>
+        <text class="svg-label center small" x="146" y="47">bytes 0-8: ver, len, id, frag, ttl</text>
+        <rect class="svg-box c4" x="272" y="30" width="28" height="34"/>
+        <text class="svg-label center small" x="286" y="47">9</text>
+        <rect class="svg-slot" x="300" y="30" width="56" height="34"/>
+        <text class="svg-label center small" x="328" y="47">csum</text>
+        <rect class="svg-box c1" x="356" y="30" width="112" height="34"/>
+        <text class="svg-label center small" x="412" y="47">12-15 src addr</text>
+        <rect class="svg-box c2" x="468" y="30" width="112" height="34"/>
+        <text class="svg-label center small" x="524" y="47">16-19 dst addr</text>
+        <rect class="svg-box c3" x="580" y="30" width="56" height="34"/>
+        <text class="svg-label center small" x="608" y="47">sport</text>
+        <rect class="svg-box c5" x="636" y="30" width="56" height="34"/>
+        <text class="svg-label center small" x="664" y="47">dport</text>
+        <text class="svg-label center small muted" x="608" y="78">20-21</text>
+        <text class="svg-label center small muted" x="664" y="78">22-23</text>
+        <text class="svg-label small mono" x="20" y="102">proto:&#160;BITMASK,&#160;1&#160;B,&#160;input_index&#160;0</text>
+        <path class="svg-arrow c4" d="M286,66 L286,98 L276,98"/>
+        <text class="svg-label small mono" x="20" y="126">src:&#160;&#160;&#160;MASK,&#160;&#160;&#160;&#160;4&#160;B,&#160;input_index&#160;1</text>
+        <path class="svg-arrow c1" d="M412,66 L412,122 L276,122"/>
+        <text class="svg-label small mono" x="20" y="150">dst:&#160;&#160;&#160;MASK,&#160;&#160;&#160;&#160;4&#160;B,&#160;input_index&#160;2</text>
+        <path class="svg-arrow c2" d="M524,66 L524,146 L276,146"/>
+        <text class="svg-label small mono" x="20" y="174">sport:&#160;RANGE,&#160;&#160;&#160;2&#160;B,&#160;input_index&#160;3</text>
+        <path class="svg-arrow c3" d="M602,86 L602,170 L276,170"/>
+        <text class="svg-label small mono" x="20" y="198">dport:&#160;RANGE,&#160;&#160;&#160;2&#160;B,&#160;input_index&#160;3</text>
+        <path class="svg-arrow c5" d="M670,86 L670,194 L276,194"/>
+        <text class="svg-label small muted" x="340" y="210">First field 1 B; then 4-byte chunks (both ports share chunk 3).</text>
+      </svg>
+      <figcaption><span class="fig-num"></span>The classic IPv4 5-tuple layout (the same as <code>doc/guides/prog_guide/packet_classif_access_ctrl.rst</code> and <code>l3fwd_acl.h</code>). The offsets assume no IP options; the ports are read right after a 20-byte header.</figcaption>
+    </figure>
+    <div class="code-block">
+  <div class="code-head"><span class="file">code/acl_5tuple.c</span><span class="lang">C</span></div>
+<pre data-lines data-start="39" data-hl="42-44,51-52,54-56"><code class="language-c">enum { F_PROTO, F_SRC, F_DST, F_SPORT, F_DPORT, NUM_FIELDS };
+
+static const struct rte_acl_field_def defs[NUM_FIELDS] = {
+	{ .type = RTE_ACL_FIELD_TYPE_BITMASK, .size = sizeof(uint8_t),
+	  .field_index = F_PROTO, .input_index = 0,
+	  .offset = offsetof(struct rte_ipv4_hdr, next_proto_id) },
+	{ .type = RTE_ACL_FIELD_TYPE_MASK, .size = sizeof(uint32_t),
+	  .field_index = F_SRC, .input_index = 1,
+	  .offset = offsetof(struct rte_ipv4_hdr, src_addr) },
+	{ .type = RTE_ACL_FIELD_TYPE_MASK, .size = sizeof(uint32_t),
+	  .field_index = F_DST, .input_index = 2,
+	  .offset = offsetof(struct rte_ipv4_hdr, dst_addr) },
+	{ .type = RTE_ACL_FIELD_TYPE_RANGE, .size = sizeof(uint16_t),
+	  .field_index = F_SPORT, .input_index = 3,
+	  .offset = sizeof(struct rte_ipv4_hdr) + offsetof(struct rte_udp_hdr, src_port) },
+	{ .type = RTE_ACL_FIELD_TYPE_RANGE, .size = sizeof(uint16_t),
+	  .field_index = F_DPORT, .input_index = 3,
+	  .offset = sizeof(struct rte_ipv4_hdr) + offsetof(struct rte_udp_hdr, dst_port) },
+};
+
+RTE_ACL_RULE_DEF(acl_rule5, NUM_FIELDS);   /* struct acl_rule5 { data; field[5]; } */</code></pre>
+</div>
+
+    <h3 id="acl-rules">Step 2: rules, priorities, categories</h3>
+    <p><code>RTE_ACL_RULE_DEF(name, n)</code> declares a rule type: a <code>struct rte_acl_rule_data</code> header followed by <code>n</code> <code>struct rte_acl_field</code> values. The header holds:</p>
+    <ul>
+      <li><code>priority</code>: when several rules match, the highest priority wins (1 .. <code>RTE_ACL_MAX_PRIORITY</code>).</li>
+      <li><code>userdata</code>: what classify returns for the winning rule. 0 is reserved: it means "no rule matched", so never use 0 as a verdict.</li>
+      <li><code>category_mask</code>: a bit per <span class="key-term">category</span>. Categories are independent result slots: one classify call returns the best match <em>per category</em>. Here category 0 is the firewall verdict and category 1 the QoS class, so one walk answers both questions. A rule can belong to several categories.</li>
+    </ul>
+    <p>Field values are given in <strong>host byte order</strong>: for MASK fields, <code>value</code> plus the prefix length in <code>mask_range</code>; for RANGE fields, low in <code>value</code> and high in <code>mask_range</code>; for BITMASK, value and mask.</p>
+    <div class="code-block">
+  <div class="code-head"><span class="file">code/acl_5tuple.c</span><span class="lang">C</span></div>
+<pre data-lines data-start="66" data-hl="73-75,78-79,84-85"><code class="language-c">/* Build a rule in HOST byte order: values and masks/ranges. */
+static struct acl_rule5 rule(uint32_t cats, int32_t prio, uint32_t userdata,
+			     uint8_t proto, uint8_t proto_mask,
+			     uint32_t src, uint8_t src_len, uint32_t dst, uint8_t dst_len,
+			     uint16_t sp_lo, uint16_t sp_hi, uint16_t dp_lo, uint16_t dp_hi)
+{
+	struct acl_rule5 r;
+	memset(&amp;r, 0, sizeof(r));
+	r.data.category_mask = cats;
+	r.data.priority = prio;              /* higher wins */
+	r.data.userdata = userdata;
+	r.field[F_PROTO].value.u8 = proto;
+	r.field[F_PROTO].mask_range.u8 = proto_mask;
+	r.field[F_SRC].value.u32 = src;
+	r.field[F_SRC].mask_range.u32 = src_len;   /* MASK type: prefix length */
+	r.field[F_DST].value.u32 = dst;
+	r.field[F_DST].mask_range.u32 = dst_len;
+	r.field[F_SPORT].value.u16 = sp_lo;
+	r.field[F_SPORT].mask_range.u16 = sp_hi;   /* RANGE type: upper bound */
+	r.field[F_DPORT].value.u16 = dp_lo;
+	r.field[F_DPORT].mask_range.u16 = dp_hi;
+	return r;
+}</code></pre>
+</div>
+
+    <h3 id="acl-build">Step 3: create, add, build, classify</h3>
+    <p>A <span class="key-term">context</span> (<code>rte_acl_create</code>) holds the rules. <code>rte_acl_build()</code> compiles them, with a <code>struct rte_acl_config</code> giving the number of categories, the field definitions and an optional <code>max_size</code> limit for the run-time structures. After the build the context is read-only for the data plane: <code>rte_acl_classify(ctx, data[], results[], num, categories)</code> takes an array of pointers to the input bytes and writes <code>num &times; categories</code> results.</p>
+    <div class="code-block">
+  <div class="code-head"><span class="file">code/acl_5tuple.c</span><span class="lang">C</span></div>
+<pre data-lines data-start="93" data-hl="96-97,102,107-108,110"><code class="language-c">static struct rte_acl_ctx *make_ctx(const char *name, const struct acl_rule5 *rules,
+				    uint32_t n, uint32_t ncat, size_t max_size, int *rc)
+{
+	struct rte_acl_param p = {
+		.name = name, .socket_id = SOCKET_ID_ANY,
+		.rule_size = RTE_ACL_RULE_SZ(NUM_FIELDS), .max_rule_num = n + 8,
+	};
+	struct rte_acl_ctx *ctx = rte_acl_create(&amp;p);
+	if (ctx == NULL)
+		rte_exit(EXIT_FAILURE, &quot;rte_acl_create(%s) failed\n&quot;, name);
+	*rc = rte_acl_add_rules(ctx, (const struct rte_acl_rule *)rules, n);
+	if (*rc != 0)
+		return ctx;
+	struct rte_acl_config cfg = { .num_categories = ncat,
+				      .num_fields = NUM_FIELDS, .max_size = max_size };
+	memcpy(cfg.defs, defs, sizeof(defs));
+	*rc = rte_acl_build(ctx, &amp;cfg);      /* compile the rules into tries */
+	return ctx;
+}</code></pre>
+</div>
+    <div class="terminal" data-copy>
+  <div class="term-bar"><span class="title">code/expected_output.txt</span></div>
+<pre><span class="prompt">$ </span><span class="cmd">./acl_5tuple -l 0 --no-pci --no-huge -m 256 --file-prefix=ch18-acl</span>
+=== 1. 8 rules, 2 categories: build rc=0 ===
+rte_acl_classify(..., categories=4) = 0
+  packet                                           cat0 fw  cat1 qos
+  web: 10.18.0.5 -&gt; 10.18.1.1 tcp 40000-&gt;443       ALLOW    best-eff
+<span class="hl">  telnet: 10.18.0.5 -&gt; 10.18.1.1 tcp -&gt;23          DROP     best-eff</span>
+<span class="hl">  sip: 10.18.0.7 -&gt; 10.18.1.9 udp -&gt;5060           ALLOW    voice   </span>
+<span class="hl">  blocked net: 192.0.2.99 -&gt; 10.18.1.1 udp -&gt;53    DROP     best-eff</span>
+  exception: 192.0.2.10 -&gt; 10.18.1.1 tcp -&gt;22      ALLOW    best-eff
+<span class="hl">  ftp-data: 10.18.0.5 -&gt; 10.18.1.1 tcp 20-&gt;6000    ALLOW    bulk    </span>
+<span class="hl">  mgmt telnet: 10.18.255.4 -&gt; 10.18.1.1 tcp -&gt;23   MGMT     MGMT    </span>
+
+=== 2. Pitfalls, with the real return codes ===
+<span class="err">  classify with categories=2          -&gt; -22 (-EINVAL: must be 1 or a multiple of 4)</span>
+<span class="err">  add &#x27;DROP udp 5060&#x27; after build      -&gt; 0; sip packet now: ALLOW (old tries)</span>
+<span class="hl">  rte_acl_build() again                -&gt; 0; sip packet now: DROP</span>
+<span class="hl">  src rule 192.0.2.0/24 given in network order -&gt; -, in host order -&gt; DROP</span></pre>
+</div>
+    <p class="output-caption">What to notice: telnet is dropped by the priority-100 rule; the blocked network is dropped by priority 200 except the priority-300 SSH exception; the management rule (priority 400, both categories) beats everything in both slots. The pitfalls are real return codes: <code>categories=2</code> is <code>-EINVAL</code> (classify categories must be 1 or a multiple of <code>RTE_ACL_RESULTS_MULTIPLIER</code>, 4 on x86, even if you built with 2; the extra slots read 0). Adding a rule after the build succeeds but changes nothing until you build again; a build always recompiles everything. A rule address written with <code>rte_cpu_to_be_32()</code> never matches.</p>
+
+    <div class="callout pitfall"><div class="callout-title">The ACL byte-order rule</div><p><strong>Rules in host order, input in network order.</strong> <code>rte_acl_classify</code> reads raw packet bytes (big endian) and the build converts the rules for you. LPM and FIB are the other way round: add and look up in host order (convert with <code>rte_be_to_cpu_32()</code>), unless the FIB was created with <code>RTE_FIB_F_LOOKUP_NETWORK_ORDER</code>.</p></div>
+
+    <h3 id="acl-update">Updating an ACL</h3>
+    <p>There is no incremental update. To change rules, build a <em>new</em> context in the control plane, publish its pointer to the workers (an atomic store with release order) and free the old context only after an RCU grace period, exactly the pattern from ch14. <code>l3fwd</code> and <code>ipsec-secgw</code> build once at start-up.</p>
+
+    <h3 id="acl-deep">Deep dive (optional): tries, node types and SIMD lanes</h3>
+    <details>
+      <summary>How <code>rte_acl_build</code> and <code>rte_acl_classify</code> work inside</summary>
+      <p>The builder (<code>lib/acl/acl_bld.c</code>) turns every rule into a byte-level trie: each level consumes one input byte, each edge is a byte range. Rules are merged into a DFA-like structure where a node remembers which rules are still possible. Wide ranges and many overlapping prefixes make it explode, so the builder splits the rule set into up to <code>RTE_ACL_MAX_TRIES</code> (8) tries of rules that combine well, and walks all of them for every packet; <code>num_tries=3</code> in the dump below means three walks. If the generated structures exceed <code>max_size</code>, the build retries with smaller node limits and finally fails with <code>-ERANGE</code>.</p>
+      <p>The generator (<code>acl_gen.c</code>) encodes nodes compactly: <em>DFA</em> nodes (a full 256-way table, for the first byte), <em>QRANGE</em> nodes (up to 4 ranges, compared with one SIMD instruction), <em>SINGLE</em> nodes and <em>MATCH</em> nodes holding per-category results. The runtimes (<code>acl_run_*.c</code>) process several packets in lockstep, one per SIMD lane: scalar 2 at a time, SSE 4 or 8, AVX2 16, AVX512x16 16 and AVX512x32 32 (<code>MAX_SEARCHES_*</code> in <code>acl_run.h</code>). Each step loads one input byte per lane and does one transition per lane, which hides the memory latency of one packet behind the others.</p>
+      <p>Which algorithm you get: <code>rte_acl_create</code> picks the best one the CPU supports within the EAL's max SIMD bitwidth (<code>--force-max-simd-bitwidth</code>); <code>rte_acl_set_ctx_classify(ctx, alg)</code> changes it and returns <code>-ENOTSUP</code> if the CPU or the bitwidth does not allow it. <code>rte_acl_classify_alg()</code> runs one algorithm for one call <em>without</em> that check.</p>
+    </details>
+
+    <p>The widget builds a real byte-wise trie from four rules on (protocol, destination address) and walks eight packets through it. Choose the number of lanes and watch how many steps the batch needs; the result table fills in per category.</p>
+    <div class="widget" id="w-acl">
+      <div class="widget-head"><span class="widget-title">ACL trie walk in SIMD lanes</span><span class="badge">animation</span></div>
+      <div class="widget-body">
+        <div class="ctl-row">
+          <label>lanes (algorithm)
+            <select id="acl-lanes" aria-label="number of SIMD lanes">
+              <option value="2">2 (scalar)</option>
+              <option value="4" selected>4 (SSE)</option>
+              <option value="8">8 (SSE x8)</option>
+              <option value="16">16 (AVX2, AVX512x16)</option>
+              <option value="32">32 (AVX512x32)</option>
+            </select>
+          </label>
+          <button class="btn small" type="button" id="acl-step">Step once</button>
+          <span class="small muted">R1 cat0 p30 DROP tcp&rarr;10.18.1/24 &middot; R2 cat0 p10 ALLOW any&rarr;10.18/16 &middot; R3 cat1 p20 VOICE udp&rarr;10.18/16 &middot; R4 cat1 p1 BEST-EFF any</span>
+        </div>
+        <svg viewBox="0 0 720 270" role="img" aria-label="Trie levels proto and four destination bytes; packets move one level per step"></svg>
+        <div class="w-out" aria-live="polite"></div>
+        <div class="acl-matrix"></div>
+      </div>
+      <div class="controls"></div>
+    </div>
+
+    <h3 id="acl-perf">Rule sets that need several tries, and every algorithm timed</h3>
+    <p>The second half of <code>acl_5tuple.c</code> builds 2000 random rules, first with a 64 KiB <code>max_size</code> (too small), then without a limit, and classifies 65,536 packets with each algorithm, checking that all algorithms give identical results:</p>
+    <div class="code-block">
+  <div class="code-head"><span class="file">code/acl_5tuple.c</span><span class="lang">C</span></div>
+<pre data-lines data-start="323" data-hl="325,333"><code class="language-c">		/* rte_acl_set_ctx_classify() checks CPU flags AND the EAL SIMD
+		 * limit; rte_acl_classify_alg() alone does not check either. */
+		rc = rte_acl_set_ctx_classify(ctx, alg[k].a);
+		if (rc != 0) {
+			printf(&quot;  %-10s %-4d %12s\n&quot;, alg[k].n, rc, &quot;not usable here&quot;);
+			continue;
+		}
+		uint64_t cyc[RUNS];
+		for (int r = 0; r &lt; RUNS; r++) {
+			uint64_t s = rte_rdtsc_precise();
+			for (int i = 0; i &lt; BIG_PKTS; i += 64)
+				rte_acl_classify(ctx, &amp;bdata[i], &amp;bres[i], 64, 1);</code></pre>
+</div>
+    <div class="terminal" data-copy>
+  <div class="term-bar"><span class="title">code/expected_output.txt</span></div>
+<pre>=== 3a. 2000 random rules: build with a 64 KiB max_size ===
+<span class="err">  rte_acl_build(max_size=64 KiB) = -34 (-ERANGE = -34)</span>
+
+=== 3b. 2000 rules, max_size=0 (no limit): build 250.6 ms, 40.85 MiB of heap ===
+acl context &lt;ch18_big&gt;@0x110306a00
+  socket_id=-1
+  alg=6
+  first_load_sz=4
+  max_rules=2008
+  rule_size=96
+  num_rules=2000
+  num_categories=1
+<span class="hl">  num_tries=3</span>
+
+=== 3c. classify 65536 packets (1 category), bursts of 64; max SIMD bitwidth 256 ===
+  algorithm  rc     cycles/pkt  (min, max of 5)   same results?
+  SCALAR     0           329.2  (324.8, 477.2)   yes
+  SSE        0           260.4  (256.7, 282.1)   yes
+  AVX2       0           319.7  (258.0, 327.7)   yes
+<span class="hl">  AVX512X16  0           153.1  (152.4, 154.5)   yes</span>
+<span class="err">  AVX512X32  -95  not usable here</span>
+<span class="err">  NEON       -95  not usable here</span>
+<span class="hl">  DEFAULT    0           155.5  (153.3, 156.6)   yes</span>
+  22350 of 65536 packets matched a rule</pre>
+</div>
+    <div class="terminal" data-copy>
+  <div class="term-bar"><span class="title">code/expected_output.txt</span></div>
+<pre><span class="prompt">$ </span><span class="cmd">./acl_5tuple -l 0 --no-pci --no-huge -m 256 --file-prefix=ch18-acl --force-max-simd-bitwidth=512 -- perf</span>
+
+=== 3b. 2000 rules, max_size=0 (no limit): build 221.0 ms, 40.85 MiB of heap ===
+
+=== 3c. classify 65536 packets (1 category), bursts of 64; max SIMD bitwidth 512 ===
+  algorithm  rc     cycles/pkt  (min, max of 5)   same results?
+  SCALAR     0           326.8  (324.2, 656.0)   yes
+  SSE        0           257.6  (257.2, 264.6)   yes
+  AVX2       0           255.0  (252.2, 260.9)   yes
+  AVX512X16  0           126.8  (124.5, 128.3)   yes
+<span class="hl">  AVX512X32  0            97.3  (95.5, 113.2)   yes</span>
+<span class="err">  NEON       -95  not usable here</span>
+<span class="hl">  DEFAULT    0            97.0  (95.1, 98.2)   yes</span>
+  22350 of 65536 packets matched a rule</pre>
+</div>
+    <p class="output-caption">What to notice: the default build here picked AVX512X16 (<code>alg=6</code>) at the default 256-bit SIMD limit, because the 16-lane AVX-512 path uses 256-bit registers. AVX512X32 needs <code>--force-max-simd-bitwidth=512</code> and then becomes the default and the fastest, about 3 times the scalar throughput. NEON is <code>-ENOTSUP</code> on x86. Every algorithm returned the same 65,536 results. The context for 2000 rules uses about 41 MiB and needed 3 tries.</p>
+
+    <!-- ================================================================ -->
+    <h2 id="l3fwd"><span class="sec-num">7</span>Putting it together: <code>l3fwd</code></h2>
+    <p><code>examples/l3fwd</code> is DPDK's reference IPv4/IPv6 forwarder and the benchmark everybody quotes. Per lcore it loops over its RX queues: <code>rte_eth_rx_burst</code>, look up each destination, rewrite the Ethernet header for the output port (destination MAC <code>02:00:00:00:00:0N</code> by default, source MAC of the port), decrement the TTL and patch the checksum, and queue the packet for TX. The lookup is pluggable:</p>
+    <div class="table-wrap">
+      <table class="compact">
+        <thead><tr><th>--lookup=</th><th>Table</th><th>Source</th><th>Default routes</th></tr></thead>
+        <tbody>
+          <tr><td><code>lpm</code> (default)</td><td><code>rte_lpm</code> + <code>rte_lpm6</code>; vector path uses <code>rte_lpm_lookupx4</code></td><td><code>l3fwd_lpm.c</code>, <code>l3fwd_lpm_sse.h</code></td><td>198.18.N.0/24 &rarr; port N (<code>lpm_default_v4.cfg</code>)</td></tr>
+          <tr><td><code>fib</code></td><td><code>rte_fib</code> DIR24_8 4 B, <code>default_nh</code> 999 = "use the RX port"</td><td><code>l3fwd_fib.c</code></td><td>same as lpm</td></tr>
+          <tr><td><code>em</code></td><td><code>rte_hash</code> on the 5-tuple (ch17), multi-lookup in groups</td><td><code>l3fwd_em.c</code>, <code>l3fwd_em_hlm*.h</code></td><td><code>em_default_v4.cfg</code>; 4M-entry hash</td></tr>
+          <tr><td><code>acl</code></td><td><code>rte_acl</code> with <code>@</code> (drop) and <code>R</code> (route) rules from <code>--rule_ipv4/--rule_ipv6</code></td><td><code>l3fwd_acl.c</code></td><td>none: rule files required</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3 id="l3fwd-flags">Every flag in our command line</h3>
+    <pre><code class="language-bash">$E/dpdk-l3fwd -l 1 --no-pci --no-huge -m 256 --file-prefix=ch18-l3 \
+  --vdev=net_pcap0,rx_pcap=in.pcap,tx_pcap=out0.pcap \
+  --vdev=net_pcap1,rx_pcap=in.pcap,tx_pcap=out1.pcap \
+  -- -p 0x3 --config='(0,0,1),(1,0,1)' --lookup=lpm --parse-ptype --disable-rss --relax-rx-offload</code></pre>
+    <div class="table-wrap">
+      <table class="compact flagtbl">
+        <thead><tr><th>Flag</th><th>Meaning, and why it is here</th></tr></thead>
+        <tbody>
+          <tr><td>-l 1</td><td>EAL: one lcore. l3fwd needs no extra main lcore: lcore 1 is both main and worker.</td></tr>
+          <tr><td>--no-huge -m 256</td><td>256 MiB of ordinary memory: enough for the 64 MiB LPM + LPM6 + mbufs. <code>em</code> mode needs <code>-m 1024</code> (its 4M-entry hash; below you can see <code>-m 256</code> fail).</td></tr>
+          <tr><td>--vdev=net_pcapN,rx_pcap=..,tx_pcap=..</td><td>Port N reads packets from a pcap file and writes what it transmits to another (ch9). Both ports replay the same <code>in.pcap</code>.</td></tr>
+          <tr><td>-p 0x3</td><td>Port mask: enable ports 0 and 1. A route to a port that is not in the mask is "disabled" (see the fate rule below).</td></tr>
+          <tr><td>--config='(port,queue,lcore),...'</td><td>Which lcore polls which RX queue. <code>(0,0,1),(1,0,1)</code>: lcore 1 polls queue 0 of both ports. With N queues per port, list N tuples per port and l3fwd configures RSS to spread flows over them (multi-queue and RSS: ch15).</td></tr>
+          <tr><td>--lookup=lpm|fib|em|acl</td><td>The lookup method (the table above).</td></tr>
+          <tr><td>--parse-ptype</td><td>Classify packets in software. l3fwd dispatches on <code>mbuf-&gt;packet_type</code> (IPv4 or IPv6) and refuses to start if the port does not fill it in. Hardware NICs do; vdevs do not. With the flag, l3fwd installs an RX callback that parses the headers.</td></tr>
+          <tr><td>--disable-rss</td><td>Do not ask for RSS. One queue per port here, and pcap has no RSS; l3fwd would otherwise request hash types the port cannot do.</td></tr>
+          <tr><td>--relax-rx-offload</td><td>l3fwd asks for RX IPv4/UDP/TCP checksum offload. pcap cannot do it, and <code>rte_eth_dev_configure</code> fails with <code>-EINVAL</code>. With the flag, l3fwd drops the offloads the port lacks (offloads: ch19).</td></tr>
+          <tr><td>--rule_ipv4=F --rule_ipv6=F</td><td>Rule files (acl mode needs both; lpm/fib/em use built-in defaults when they are missing).</td></tr>
+          <tr><td>others</td><td><code>-P</code> promiscuous, <code>--rx/tx-queue-size</code>, <code>--rx/tx-burst</code>, <code>--mbcache</code>, <code>--eth-dest=X,MAC</code>, <code>--max-pkt-len</code>, <code>--per-port-pool</code>, <code>--no-numa</code>, <code>--ipv6</code>, <code>--alg</code> (ACL algorithm), and <code>--mode=eventdev</code> with <code>--eventq-sched</code>/<code>--event-eth-rxqs</code>/<code>--event-vector</code> to run the same lookups as an event pipeline (ch25).</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>What happens without the two vdev flags, captured for real:</p>
+    <div class="terminal" data-copy>
+  <div class="term-bar"><span class="title">code/expected_output.txt</span></div>
+<pre>--- why the vdev flags: lpm WITHOUT --relax-rx-offload and --parse-ptype ---
+<span class="prompt">$ </span><span class="cmd">$E/dpdk-l3fwd ...same EAL args... -- -p 0x3 --config=&#x27;(0,0,1),(1,0,1)&#x27; --lookup=lpm --disable-rss</span>
+<span class="err">ETHDEV: Ethdev port_id=0 does not support Rx offloads IPV4_CKSUM,UDP_CKSUM,TCP_CKSUM</span>
+<span class="err">EAL: Error - exiting with code: 1</span>
+<span class="err">Cannot configure device: err=-22, port=0</span>
+Port 0 requested Rx offloads 0xe does not match Rx offloads capabilities 0x6001
+[exit status 1]
+<span class="prompt">$ </span><span class="cmd">$E/dpdk-l3fwd ...same EAL args... -- -p 0x3 --config=&#x27;(0,0,1),(1,0,1)&#x27; --lookup=lpm --disable-rss --relax-rx-offload</span>
+Port 0 requested Rx offloads 0xe does not match Rx offloads capabilities 0x6001
+Warning: modified Rx offload to 0x0 based on device capability
+Warning: modified Rx offload to 0x0 based on device capability
+<span class="err">Initializing rx queues on lcore 1 ... rxq=0,0,0 rxq=1,0,0 EAL: Error - exiting with code: 1</span>
+ptype check fails
+<span class="err">port 0 cannot parse packet type, please add --parse-ptype</span>
+[exit status 1]</pre>
+</div>
+
+    <h3 id="l3fwd-fate">The fate of every packet</h3>
+    <p><code>in.pcap</code> holds 1000 UDP packets: 250 each to 198.18.0.x, 198.18.1.x, 198.18.2.x and 198.18.3.x, TTL 64. Both ports receive the whole file, so 2000 packets enter. The default route table sends 198.18.N.0/24 to port N, but only ports 0 and 1 exist. l3fwd's rule for a lookup that returns a disabled or unknown port (and for an LPM miss, and for FIB's default next hop) is simple: <strong>send the packet back out of the port it arrived on</strong> (see <code>l3fwd_lpm.h</code>: <code>if (dst_port &gt;= RTE_MAX_ETHPORTS || (enabled_port_mask &amp; 1 &lt;&lt; dst_port) == 0) dst_port = portid;</code>).</p>
+    <figure class="diagram">
+      <svg viewBox="0 0 720 290" role="img" aria-labelledby="f-fate-t">
+        <title id="f-fate-t">Measured fate of the 2000 packets in lpm/fib, acl and em modes</title>
+        <text class="svg-label bold" x="10" y="20">lpm and fib (measured: identical)</text>
+        <rect class="svg-box c1" x="10" y="30" width="160" height="56"/>
+        <text class="svg-label center small" x="90" y="50">RX port 0: 1000 pkts</text>
+        <text class="svg-label center small" x="90" y="68">RX port 1: 1000 pkts</text>
+        <path class="svg-arrow c3" d="M170,46 L250,46"/>
+        <path class="svg-arrow c3" d="M170,70 L250,70"/>
+        <rect class="svg-box c2" x="252" y="30" width="200" height="56"/>
+        <text class="svg-label small mono" x="260" y="46">.0.x &rarr; port 0 (500)</text>
+        <text class="svg-label small mono" x="260" y="62">.1.x &rarr; port 1 (500)</text>
+        <text class="svg-label small mono" x="260" y="78">.2/.3.x: port 2/3 disabled</text>
+        <rect class="svg-box c5" x="470" y="30" width="240" height="56"/>
+        <text class="svg-label small" x="478" y="46">TX port 0: 1000 = 500 + 500 sent back</text>
+        <text class="svg-label small" x="478" y="62">TX port 1: 1000 = 500 + 500 sent back</text>
+        <text class="svg-label small muted" x="478" y="78">all with TTL 63, new MACs</text>
+        <path class="svg-arrow c3" d="M452,58 L468,58"/>
+        <text class="svg-label bold" x="10" y="122">acl (R rules: .0,.2 &rarr; 0; .1,.3 &rarr; 1; @ rule drops udp &rarr; .3.x dport 2000-2002)</text>
+        <rect class="svg-box c2" x="252" y="132" width="200" height="56"/>
+        <text class="svg-label small mono" x="260" y="148">.0.x, .2.x &rarr; port 0</text>
+        <text class="svg-label small mono" x="260" y="164">.1.x, .3.x &rarr; port 1</text>
+        <text class="svg-label small mono" x="260" y="180">@ match &rarr; drop (214)</text>
+        <rect class="svg-box c5" x="470" y="132" width="240" height="56"/>
+        <text class="svg-label small" x="478" y="148">TX port 0: 1000</text>
+        <text class="svg-label small" x="478" y="164">TX port 1: 786 = 1000 - 214 dropped</text>
+        <path class="svg-arrow c3" d="M170,160 L250,160"/>
+        <path class="svg-arrow c3" d="M452,160 L468,160"/>
+        <rect class="svg-box c4" x="400" y="194" width="60" height="22"/>
+        <text class="svg-label center small" x="430" y="206">drop</text>
+        <path class="svg-arrow c4" d="M352,188 L398,204"/>
+        <text class="svg-label bold" x="10" y="238">em with in.pcap: no 5-tuple is in the hash, every packet leaves by its RX port (1000 + 1000).</text>
+        <text class="svg-label bold" x="10" y="262">em with em.pcap (exercise 3): 198.18.0.x / .1.x hit &rarr; port 0 / 1; .2/.3 hit ports 2/3 &rarr; RX port.</text>
+        <text class="svg-label small muted" x="10" y="282">Every forwarded packet: TTL 64 &rarr; 63, dst MAC 02:00:00:00:00:0N, src MAC of TX port N.</text>
+      </svg>
+      <figcaption><span class="fig-num"></span>Packet fate in each mode, from <code>pcap_summary.py</code> on the real output files below.</figcaption>
+    </figure>
+    <div class="tabs">
+      <div class="tab-list">
+        <button class="tab-btn" data-tab="t-lpm">lpm</button>
+        <button class="tab-btn" data-tab="t-fib">fib</button>
+        <button class="tab-btn" data-tab="t-acl">acl</button>
+        <button class="tab-btn" data-tab="t-em">em</button>
+      </div>
+      <div class="tab-panel" data-tab="t-lpm"><div class="terminal" data-copy>
+  <div class="term-bar"><span class="title">code/expected_output.txt</span></div>
+<pre><span class="prompt">$ </span><span class="cmd">$E/dpdk-l3fwd -l 1 --no-pci --no-huge -m 256 --file-prefix=ch18-l3 \</span>
+    --vdev=net_pcap0,rx_pcap=in.pcap,tx_pcap=out0_lpm.pcap \
+    --vdev=net_pcap1,rx_pcap=in.pcap,tx_pcap=out1_lpm.pcap \
+    -- -p 0x3 --config=&#x27;(0,0,1),(1,0,1)&#x27; --lookup=lpm  \
+       --parse-ptype --disable-rss --relax-rx-offload
+L3FWD: Missing 1 or more rule files, using default instead
+<span class="ok">LPM: Adding route 198.18.0.0 / 24 (0) [net_pcap0]</span>
+<span class="ok">LPM: Adding route 198.18.1.0 / 24 (1) [net_pcap1]</span>
+<span class="ok">LPM: Adding route 2001:200:: / 64 (0) [net_pcap0]</span>
+<span class="ok">LPM: Adding route 2001:200:0:1:: / 64 (1) [net_pcap1]</span>
+--- packets written per TX port (dst MAC, dst /24, TTL): count
+out0_lpm.pcap 1000 pkts
+<span class="hl">    (&#x27;02:00:00:00:00:00&#x27;, &#x27;198.18.0.x&#x27;, &#x27;ttl=63&#x27;) 500</span>
+<span class="hl">    (&#x27;02:00:00:00:00:00&#x27;, &#x27;198.18.2.x&#x27;, &#x27;ttl=63&#x27;) 250</span>
+<span class="hl">    (&#x27;02:00:00:00:00:00&#x27;, &#x27;198.18.3.x&#x27;, &#x27;ttl=63&#x27;) 250</span>
+out1_lpm.pcap 1000 pkts
+<span class="hl">    (&#x27;02:00:00:00:00:01&#x27;, &#x27;198.18.1.x&#x27;, &#x27;ttl=63&#x27;) 500</span>
+<span class="hl">    (&#x27;02:00:00:00:00:01&#x27;, &#x27;198.18.2.x&#x27;, &#x27;ttl=63&#x27;) 250</span>
+<span class="hl">    (&#x27;02:00:00:00:00:01&#x27;, &#x27;198.18.3.x&#x27;, &#x27;ttl=63&#x27;) 250</span></pre>
+</div></div>
+      <div class="tab-panel" data-tab="t-fib"><div class="terminal" data-copy>
+  <div class="term-bar"><span class="title">code/expected_output.txt</span></div>
+<pre><span class="prompt">$ </span><span class="cmd">$E/dpdk-l3fwd -l 1 --no-pci --no-huge -m 256 --file-prefix=ch18-l3 \</span>
+    --vdev=net_pcap0,rx_pcap=in.pcap,tx_pcap=out0_fib.pcap \
+    --vdev=net_pcap1,rx_pcap=in.pcap,tx_pcap=out1_fib.pcap \
+    -- -p 0x3 --config=&#x27;(0,0,1),(1,0,1)&#x27; --lookup=fib  \
+       --parse-ptype --disable-rss --relax-rx-offload
+L3FWD: Missing 1 or more rule files, using default instead
+<span class="ok">FIB: Adding route 198.18.0.0 / 24 (0) [net_pcap0]</span>
+<span class="ok">FIB: Adding route 198.18.1.0 / 24 (1) [net_pcap1]</span>
+<span class="ok">FIB: Adding route 2001:200:: / 64 (0) [net_pcap0]</span>
+<span class="ok">FIB: Adding route 2001:200:0:1:: / 64 (1) [net_pcap1]</span>
+--- packets written per TX port (dst MAC, dst /24, TTL): count
+out0_fib.pcap 1000 pkts
+<span class="hl">    (&#x27;02:00:00:00:00:00&#x27;, &#x27;198.18.0.x&#x27;, &#x27;ttl=63&#x27;) 500</span>
+<span class="hl">    (&#x27;02:00:00:00:00:00&#x27;, &#x27;198.18.2.x&#x27;, &#x27;ttl=63&#x27;) 250</span>
+<span class="hl">    (&#x27;02:00:00:00:00:00&#x27;, &#x27;198.18.3.x&#x27;, &#x27;ttl=63&#x27;) 250</span>
+out1_fib.pcap 1000 pkts
+<span class="hl">    (&#x27;02:00:00:00:00:01&#x27;, &#x27;198.18.1.x&#x27;, &#x27;ttl=63&#x27;) 500</span>
+<span class="hl">    (&#x27;02:00:00:00:00:01&#x27;, &#x27;198.18.2.x&#x27;, &#x27;ttl=63&#x27;) 250</span>
+<span class="hl">    (&#x27;02:00:00:00:00:01&#x27;, &#x27;198.18.3.x&#x27;, &#x27;ttl=63&#x27;) 250</span></pre>
+</div></div>
+      <div class="tab-panel" data-tab="t-acl"><div class="terminal" data-copy>
+  <div class="term-bar"><span class="title">code/expected_output.txt</span></div>
+<pre><span class="prompt">$ </span><span class="cmd">$E/dpdk-l3fwd -l 1 --no-pci --no-huge -m 256 --file-prefix=ch18-l3 \</span>
+    --vdev=net_pcap0,rx_pcap=in.pcap,tx_pcap=out0_acl.pcap \
+    --vdev=net_pcap1,rx_pcap=in.pcap,tx_pcap=out1_acl.pcap \
+    -- -p 0x3 --config=&#x27;(0,0,1),(1,0,1)&#x27; --lookup=acl --rule_ipv4=acl_rules_v4.txt --rule_ipv6=acl_rules_v6.txt \
+       --parse-ptype --disable-rss --relax-rx-offload
+<span class="ok">Initializing port 0 ... L3FWDACL: IPv4 Route entries 4:</span>
+<span class="ok">L3FWDACL: IPv4 ACL entries 1:</span>
+<span class="ok">L3FWDACL: IPv6 Route entries 1:</span>
+<span class="ok">L3FWDACL: IPv6 ACL entries 0:</span>
+	1:0.0.0.0/0 198.18.0.0/24 0 : 65535 0 : 65535 0x0/0x0 0xffffffff-0x1ffffffe-0x1 
+	2:0.0.0.0/0 198.18.1.0/24 0 : 65535 0 : 65535 0x0/0x0 0xffffffff-0x1ffffffd-0x2 
+	3:0.0.0.0/0 198.18.2.0/24 0 : 65535 0 : 65535 0x0/0x0 0xffffffff-0x1ffffffc-0x1 
+	4:0.0.0.0/0 198.18.3.0/24 0 : 65535 0 : 65535 0x0/0x0 0xffffffff-0x1ffffffb-0x2 
+<span class="hl">	1:0.0.0.0/0 198.18.3.0/24 0 : 65535 2000 : 2002 0x11/0xff 0xffffffff-0x1fffffff-0xf0000000 </span>
+	1:0000:0000:0000:0000:0000:0000:0000:0000/0 0000:0000:0000:0000:0000:0000:0000:0000/0 0 : 65535 0 : 65535 0x0/0x0 0xffffffff-0x1fffffff-0x1 
+  alg=6
+  num_tries=1
+  alg=6
+  num_tries=1
+--- packets written per TX port (dst MAC, dst /24, TTL): count
+out0_acl.pcap 1000 pkts
+    (&#x27;02:00:00:00:00:00&#x27;, &#x27;198.18.0.x&#x27;, &#x27;ttl=63&#x27;) 500
+    (&#x27;02:00:00:00:00:00&#x27;, &#x27;198.18.2.x&#x27;, &#x27;ttl=63&#x27;) 500
+<span class="hl">out1_acl.pcap 786 pkts</span>
+    (&#x27;02:00:00:00:00:01&#x27;, &#x27;198.18.1.x&#x27;, &#x27;ttl=63&#x27;) 500
+    (&#x27;02:00:00:00:00:01&#x27;, &#x27;198.18.3.x&#x27;, &#x27;ttl=63&#x27;) 286</pre>
+</div>
+        <p class="small">The rule dump shows how l3fwd encodes rules: the three hex numbers are <code>category_mask-priority-userdata</code>. Route rules carry <code>port + 1</code> as userdata (0 means "no match"), the drop rule carries <code>0xf0000000</code>, the ACL_DENY_SIGNATURE, and earlier lines get higher priority.</p></div>
+      <div class="tab-panel" data-tab="t-em"><div class="terminal" data-copy>
+  <div class="term-bar"><span class="title">code/expected_output.txt</span></div>
+<pre><span class="prompt">$ </span><span class="cmd">$E/dpdk-l3fwd -l 1 --no-pci --no-huge -m 1024 --file-prefix=ch18-l3 \</span>
+    --vdev=net_pcap0,rx_pcap=in.pcap,tx_pcap=out0_em.pcap \
+    --vdev=net_pcap1,rx_pcap=in.pcap,tx_pcap=out1_em.pcap \
+    -- -p 0x3 --config=&#x27;(0,0,1),(1,0,1)&#x27; --lookup=em  \
+       --parse-ptype --disable-rss --relax-rx-offload
+L3FWD: Missing 1 or more rule files, using default instead
+<span class="hl">EM: Adding route 198.18.0.0, 198.18.0.1, 9, 9, 17 (0) [net_pcap0]</span>
+<span class="hl">EM: Adding route 198.18.1.0, 198.18.1.1, 9, 9, 17 (1) [net_pcap1]</span>
+--- packets written per TX port (dst MAC, dst /24, TTL): count
+out0_em.pcap 1000 pkts
+    (&#x27;02:00:00:00:00:00&#x27;, &#x27;198.18.0.x&#x27;, &#x27;ttl=63&#x27;) 250
+    (&#x27;02:00:00:00:00:00&#x27;, &#x27;198.18.1.x&#x27;, &#x27;ttl=63&#x27;) 250
+    (&#x27;02:00:00:00:00:00&#x27;, &#x27;198.18.2.x&#x27;, &#x27;ttl=63&#x27;) 250
+    (&#x27;02:00:00:00:00:00&#x27;, &#x27;198.18.3.x&#x27;, &#x27;ttl=63&#x27;) 250
+out1_em.pcap 1000 pkts
+    (&#x27;02:00:00:00:00:01&#x27;, &#x27;198.18.0.x&#x27;, &#x27;ttl=63&#x27;) 250
+    (&#x27;02:00:00:00:00:01&#x27;, &#x27;198.18.1.x&#x27;, &#x27;ttl=63&#x27;) 250
+    (&#x27;02:00:00:00:00:01&#x27;, &#x27;198.18.2.x&#x27;, &#x27;ttl=63&#x27;) 250
+    (&#x27;02:00:00:00:00:01&#x27;, &#x27;198.18.3.x&#x27;, &#x27;ttl=63&#x27;) 250
+
+<span class="prompt">$ </span><span class="cmd">$E/dpdk-l3fwd -l 1 --no-pci --no-huge -m 1024 --file-prefix=ch18-l3 \</span>
+    --vdev=net_pcap0,rx_pcap=em.pcap,tx_pcap=out0_em-hit.pcap \
+    --vdev=net_pcap1,rx_pcap=em.pcap,tx_pcap=out1_em-hit.pcap \
+    -- -p 0x3 --config=&#x27;(0,0,1),(1,0,1)&#x27; --lookup=em  \
+       --parse-ptype --disable-rss --relax-rx-offload
+L3FWD: Missing 1 or more rule files, using default instead
+<span class="hl">EM: Adding route 198.18.0.0, 198.18.0.1, 9, 9, 17 (0) [net_pcap0]</span>
+<span class="hl">EM: Adding route 198.18.1.0, 198.18.1.1, 9, 9, 17 (1) [net_pcap1]</span>
+--- packets written per TX port (dst MAC, dst /24, TTL): count
+out0_em-hit.pcap 1000 pkts
+    (&#x27;02:00:00:00:00:00&#x27;, &#x27;198.18.0.x&#x27;, &#x27;ttl=63&#x27;) 500
+    (&#x27;02:00:00:00:00:00&#x27;, &#x27;198.18.2.x&#x27;, &#x27;ttl=63&#x27;) 250
+    (&#x27;02:00:00:00:00:00&#x27;, &#x27;198.18.3.x&#x27;, &#x27;ttl=63&#x27;) 250
+out1_em-hit.pcap 1000 pkts
+    (&#x27;02:00:00:00:00:01&#x27;, &#x27;198.18.1.x&#x27;, &#x27;ttl=63&#x27;) 500
+    (&#x27;02:00:00:00:00:01&#x27;, &#x27;198.18.2.x&#x27;, &#x27;ttl=63&#x27;) 250
+    (&#x27;02:00:00:00:00:01&#x27;, &#x27;198.18.3.x&#x27;, &#x27;ttl=63&#x27;) 250</pre>
+</div>
+        <div class="terminal" data-copy>
+  <div class="term-bar"><span class="title">code/expected_output.txt</span></div>
+<pre>--- l3fwd with -m 256 in em mode (the 4M-entry hash does not fit) ---
+<span class="err">Initializing port 0 ... RING: Cannot reserve memory</span>
+<span class="err">HASH: ring creation failed: Cannot allocate memory</span>
+<span class="err">EAL: Error - exiting with code: 1</span></pre>
+</div></div>
+    </div>
+
+    <div class="callout note"><div class="callout-title">Vector paths</div><p>On x86 l3fwd processes bursts in groups of 4 or 8: <code>l3fwd_lpm_sse.h</code> loads four destination addresses into one register and calls <code>rte_lpm_lookupx4</code>; <code>l3fwd_em_hlm.h</code> ("hash lookup multi") issues <code>rte_hash_lookup_bulk</code> on 8 keys; <code>l3fwd_sse.h</code> rewrites four Ethernet headers at once and groups packets with the same output port into one TX call (<code>port_groupx4</code>). <code>l3fwd_fib.c</code> calls <code>rte_fib_lookup_bulk</code> on the whole burst. The packet-type checks and RFC 1812 sanity checks (<code>rfc1812_process</code>) are done per packet.</p></div>
+
+    <!-- ================================================================ -->
+    <h2 id="tools"><span class="sec-num">8</span>Benchmarks: <code>dpdk-test-fib</code> and <code>dpdk-test-acl</code> from source</h2>
+    <p>The DPDK installed here was built with only a few apps enabled, so these two benchmark tools are missing. Each is a single C file, so the chapter Makefile compiles them like any other program. <code>test-fib</code> includes <code>rte_os_shim.h</code>, which is not installed, hence the extra <code>-I</code>:</p>
+    <div class="code-block">
+  <div class="code-head"><span class="file">code/Makefile (excerpt)</span><span class="lang">make</span></div>
+<pre data-lines data-start="31"><code class="language-make"># The DPDK build here enabled only a few apps, so the two benchmark tools are
+# compiled straight from their single source file. test-fib includes
+# rte_os_shim.h, which lives in lib/eal/linux/include (not installed).
+ifeq ($(DPDK_SRC),)
+$(TOOLS):
+	@echo &quot;DPDK_SRC is not set: cannot build $@&quot;; false
+else
+dpdk-test-fib: $(DPDK_SRC)/app/test-fib/main.c
+	$(CC) -O2 -DALLOW_EXPERIMENTAL_API -I$(DPDK_SRC)/lib/eal/linux/include \
+		$(shell $(PKGCONF) --cflags libdpdk) $&lt; -o $@ $(LDLIBS)
+
+dpdk-test-acl: $(DPDK_SRC)/app/test-acl/main.c
+	$(CC) -O2 -DALLOW_EXPERIMENTAL_API \
+		$(shell $(PKGCONF) --cflags libdpdk) $&lt; -o $@ $(LDLIBS)
+endif</code></pre>
+</div>
+    <p><code>dpdk-test-fib</code> generates 10,000 random routes (<code>-n</code>) and 100,000 lookup addresses (<code>-l</code>); <code>-c</code> builds the same table in <code>rte_lpm</code> and compares every answer; <code>-g 8192</code> limits tbl8 groups so both tables fit in <code>-m 256</code>; <code>-d 0:0</code> removes the /0 route because LPM rejects depth 0. <code>dpdk-test-acl</code> reads rule and trace files in the <code>@src dst sport : sport dport : dport proto/mask</code> format; <code>gen_acl_input.py</code> writes 2000 rules and 65,536 traces:</p>
+    <div class="terminal" data-copy>
+  <div class="term-bar"><span class="title">code/expected_output.txt</span></div>
+<pre><span class="prompt">$ </span><span class="cmd">./dpdk-test-fib -l 0 --no-pci --no-huge -m 256 --file-prefix=ch18-tf -- -n 10000 -l 100000 -g 8192 -c -d 0:0</span>
+Routes total: 10000
+Routes distribution:
+Lookup tuples: 100000
+Configured ratios of random ips for lookup: 0
+Random lookup ips: 0
+AVG FIB add (cycles, per 10% of the routes): 139942 7433 1938 943 944 902 1491 3123 3258 3330
+AVG LPM add (cycles, per 10% of the routes): 896569 48768 6575 1838 869 628 952 3513 7327 47954
+<span class="hl">AVG FIB lookup 32.2</span>
+<span class="hl">AVG LPM lookup 28.3</span>
+<span class="hl">FIB and LPM lookup returns same values</span>
+AVG FIB delete (cycles, per 10% of the routes): 13490 11792 2919 1106 818 585 586 1139 992 941
+AVG LPM delete (cycles, per 10% of the routes): 385803 23486 4503 1288 604 528 560 967 1010 930</pre>
+</div>
+    <div class="terminal" data-copy>
+  <div class="term-bar"><span class="title">code/expected_output.txt</span></div>
+<pre>acl_big_rule: 2000 random IPv4 5-tuple rules; acl_big_trace: 65536 packets
+<span class="prompt">$ </span><span class="cmd">./dpdk-test-acl -l 0 --no-pci --no-huge -m 256 --file-prefix=ch18-ta -- --rulesf=acl_big_rule --tracef=acl_big_trace --iter=5 --verbose=0 --alg=scalar</span>
+<span class="hl">search_ip5tuples  @lcore 0: 5 iterations, 327680 pkts, 1 categories, 125208416 cycles (0.05 sec), 382.11 cycles/pkt, 7066106.48 pkt/sec</span>
+<span class="prompt">$ </span><span class="cmd">./dpdk-test-acl -l 0 --no-pci --no-huge -m 256 --file-prefix=ch18-ta -- --rulesf=acl_big_rule --tracef=acl_big_trace --iter=5 --verbose=0 --alg=sse</span>
+<span class="hl">search_ip5tuples  @lcore 0: 5 iterations, 327680 pkts, 1 categories, 99617288 cycles (0.04 sec), 304.01 cycles/pkt, 8881349.99 pkt/sec</span>
+<span class="prompt">$ </span><span class="cmd">./dpdk-test-acl -l 0 --no-pci --no-huge -m 256 --file-prefix=ch18-ta -- --rulesf=acl_big_rule --tracef=acl_big_trace --iter=5 --verbose=0 --alg=avx2</span>
+<span class="hl">search_ip5tuples  @lcore 0: 5 iterations, 327680 pkts, 1 categories, 97500650 cycles (0.04 sec), 297.55 cycles/pkt, 9074154.89 pkt/sec</span>
+<span class="prompt">$ </span><span class="cmd">./dpdk-test-acl -l 0 --no-pci --no-huge -m 256 --file-prefix=ch18-ta -- --rulesf=acl_big_rule --tracef=acl_big_trace --iter=5 --verbose=0 --alg=avx512x16</span>
+<span class="hl">search_ip5tuples  @lcore 0: 5 iterations, 327680 pkts, 1 categories, 51081670 cycles (0.02 sec), 155.89 cycles/pkt, 17320028.89 pkt/sec</span>
+<span class="prompt">$ </span><span class="cmd">./dpdk-test-acl -l 0 --no-pci --no-huge -m 256 --file-prefix=ch18-ta --force-max-simd-bitwidth=512 -- --rulesf=acl_big_rule --tracef=acl_big_trace --iter=5 --verbose=0 --alg=avx512x32</span>
+<span class="hl">search_ip5tuples  @lcore 0: 5 iterations, 327680 pkts, 1 categories, 36313882 cycles (0.01 sec), 110.82 cycles/pkt, 24363575.34 pkt/sec</span>
+<span class="prompt">$ </span><span class="cmd">./dpdk-test-acl -l 0 --no-pci --no-huge -m 256 --file-prefix=ch18-ta -- --rulesf=acl_big_rule --tracef=acl_big_trace --iter=5 --verbose=0 --alg=avx512x32</span>
+<span class="err">EAL: Error - exiting with code: -95</span>
+<span class="err">[exit status 161]</span></pre>
+</div>
+    <p class="output-caption">What to notice: FIB and LPM gave the same answers for all 100,000 addresses. Adds of very short prefixes are expensive in both (the first 10% of routes include /1../8, each expanding into millions of tbl24 entries), and LPM adds and deletes of short prefixes were far more expensive than FIB's here. <code>dpdk-test-acl</code> confirms the shape of our own measurement: scalar &gt; SSE &asymp; AVX2 &gt; AVX512x16 &gt; AVX512x32 in cycles per packet, and AVX512x32 without the SIMD flag fails with <code>-95</code> (<code>-ENOTSUP</code>).</p>
+
+    <!-- ================================================================ -->
+    <h2 id="run-it"><span class="sec-num">9</span>Build and run everything</h2>
+    <pre><code class="language-bash">source /tmp/claude-0/-home-user-ai-lab/fae9d2b5-bcbe-5be9-a4f0-08ae6c821ee6/scratchpad/dpdk-env.sh
+cd chapters/18-lpm-fib-acl/code
+./run.sh 2&gt;&amp;1 | tee my_output.txt      # about 40 s; compare with expected_output.txt</code></pre>
+    <details><summary>Full source: code/dir24_visual.c</summary><pre data-lines><code class="language-c">/* SPDX-License-Identifier: BSD-3-Clause
+ *
+ * dir24_visual.c - watch DIR-24-8 work, one table entry at a time.
+ *
+ * rte_lpm stores IPv4 routes in two arrays:
+ *   tbl24: 2^24 entries, indexed by the top 24 bits of the address
+ *   tbl8 : groups of 256 entries, indexed by the low 8 bits, used only
+ *          below a tbl24 entry whose prefix is longer than /24
+ *
+ * This program installs four nested routes, diffs tbl24/tbl8 after every
+ * change to show which entries were written (prefix expansion), traces
+ * lookups entry by entry, then deletes routes to show the covering
+ * prefix being re-expanded and a tbl8 group being freed.
+ *
+ * It reads lpm-&gt;tbl24 and lpm-&gt;tbl8 directly. struct rte_lpm is marked
+ * @internal in rte_lpm.h: fine for a teaching x-ray, never do it in an app.
+ *
+ * Run: ./dir24_visual -l 0 --no-pci --no-huge -m 256 --file-prefix=ch18-dir
+ */
+#include &lt;stdio.h&gt;
+#include &lt;stdlib.h&gt;
+#include &lt;string.h&gt;
+#include &lt;inttypes.h&gt;
+
+#include &lt;rte_eal.h&gt;
+#include &lt;rte_ip.h&gt;
+#include &lt;rte_lpm.h&gt;
+
+#define N_TBL8S 4                       /* tiny on purpose */
+#define TBL24_N RTE_LPM_TBL24_NUM_ENTRIES
+#define TBL8_N  (N_TBL8S * RTE_LPM_TBL8_GROUP_NUM_ENTRIES)
+
+static struct rte_lpm_tbl_entry *old24, *old8;   /* snapshots for diffing */
+
+static void ip_str(uint32_t ip, char *b)
+{
+	sprintf(b, &quot;%u.%u.%u.%u&quot;, ip &gt;&gt; 24, (ip &gt;&gt; 16) &amp; 255, (ip &gt;&gt; 8) &amp; 255, ip &amp; 255);
+}
+
+static void snapshot(const struct rte_lpm *lpm)
+{
+	memcpy(old24, lpm-&gt;tbl24, sizeof(lpm-&gt;tbl24));
+	memcpy(old8, lpm-&gt;tbl8, TBL8_N * sizeof(*old8));
+}
+
+static void entry_str(const struct rte_lpm_tbl_entry *e, int is24, char *b)
+{
+	if (is24 &amp;&amp; e-&gt;valid &amp;&amp; e-&gt;valid_group)
+		sprintf(b, &quot;{valid=1 group=1 -&gt; tbl8 group %u}&quot;, e-&gt;next_hop);
+	else if (e-&gt;valid)
+		sprintf(b, &quot;{valid=1 depth=%u nh=%u}&quot;, e-&gt;depth, e-&gt;next_hop);
+	else
+		sprintf(b, &quot;{valid=0}&quot;);
+}
+
+/* Entry value for comparison. In tbl8, the valid_group bit of entry 0 of a
+ * group only says &quot;this group is allocated&quot;; leave it out of the diff and
+ * report it separately. */
+static uint32_t cmpval(const struct rte_lpm_tbl_entry *e, int is24)
+{
+	struct rte_lpm_tbl_entry c = *e;
+	if (!is24)
+		c.valid_group = 0;
+	return c.val;
+}
+
+/* Print contiguous runs of changed entries in one table. */
+static void diff_table(const char *name, const struct rte_lpm_tbl_entry *now,
+		       const struct rte_lpm_tbl_entry *was, uint32_t n, int is24)
+{
+	uint32_t i = 0, total = 0;
+	if (!is24)
+		for (uint32_t g = 0; g &lt; n / 256; g++)
+			if (now[g * 256].valid_group != was[g * 256].valid_group) {
+				printf(&quot;    tbl8  group %u: %s\n&quot;, g, now[g * 256].valid_group ?
+				       &quot;ALLOCATED (in-use flag set)&quot; :
+				       &quot;FREED (in-use flag cleared; other entries keep old data)&quot;);
+				total++;
+			}
+	while (i &lt; n) {
+		if (cmpval(&amp;now[i], is24) == cmpval(&amp;was[i], is24)) { i++; continue; }
+		uint32_t s = i;
+		while (i &lt; n &amp;&amp; cmpval(&amp;now[i], is24) != cmpval(&amp;was[i], is24) &amp;&amp;
+		       cmpval(&amp;now[i], is24) == cmpval(&amp;now[s], is24))
+			i++;
+		char e[64];
+		entry_str(&amp;now[s], is24, e);
+		if (is24)
+			printf(&quot;    %s[0x%06x..0x%06x] %7u entries := %s\n&quot;,
+			       name, s, i - 1, i - s, e);
+		else
+			printf(&quot;    %s[group %u, %3u..%3u] %4u entries := %s\n&quot;, name,
+			       s / 256, s % 256, (i - 1) % 256, i - s, e);
+		total += i - s;
+	}
+	if (total == 0)
+		printf(&quot;    %s: no change\n&quot;, name);
+}
+
+static void show_change(const struct rte_lpm *lpm)
+{
+	diff_table(&quot;tbl24&quot;, lpm-&gt;tbl24, old24, TBL24_N, 1);
+	diff_table(&quot;tbl8 &quot;, lpm-&gt;tbl8, old8, TBL8_N, 0);
+}
+
+static int groups_in_use(const struct rte_lpm *lpm)
+{
+	int g, n = 0;
+	for (g = 0; g &lt; N_TBL8S; g++)
+		n += lpm-&gt;tbl8[g * 256].valid_group;
+	return n;
+}
+
+/* Walk a lookup the way rte_lpm_lookup() does, printing each read. */
+static void trace_lookup(const struct rte_lpm *lpm, uint32_t ip)
+{
+	char a[20], e[64];
+	uint32_t idx24 = ip &gt;&gt; 8, nh;
+	const struct rte_lpm_tbl_entry *t24 = &amp;lpm-&gt;tbl24[idx24];
+
+	ip_str(ip, a);
+	entry_str(t24, 1, e);
+	printf(&quot;  lookup %-14s read 1: tbl24[0x%06x] %s\n&quot;, a, idx24, e);
+	if (t24-&gt;valid &amp;&amp; t24-&gt;valid_group) {
+		uint32_t idx8 = t24-&gt;next_hop * 256 + (ip &amp; 0xff);
+		entry_str(&amp;lpm-&gt;tbl8[idx8], 0, e);
+		printf(&quot;  %-21s read 2: tbl8[group %u][%u] %s\n&quot;, &quot;&quot;, t24-&gt;next_hop,
+		       ip &amp; 0xff, e);
+	}
+	int r = rte_lpm_lookup(lpm, ip, &amp;nh);   /* the real API must agree */
+	if (r == 0)
+		printf(&quot;  %-21s =&gt; next hop %u\n&quot;, &quot;&quot;, nh);
+	else
+		printf(&quot;  %-21s =&gt; miss (rte_lpm_lookup returned %d)\n&quot;, &quot;&quot;, r);
+}
+
+static void do_add(struct rte_lpm *lpm, uint32_t ip, uint8_t d, uint32_t nh)
+{
+	char a[20];
+	ip_str(ip, a);
+	snapshot(lpm);
+	int r = rte_lpm_add(lpm, ip, d, nh);
+	printf(&quot;\nrte_lpm_add(%s/%u, nh=%u) = %d   (tbl8 groups in use: %d/%d)\n&quot;,
+	       a, d, nh, r, groups_in_use(lpm), N_TBL8S);
+	show_change(lpm);
+}
+
+static void do_del(struct rte_lpm *lpm, uint32_t ip, uint8_t d)
+{
+	char a[20];
+	ip_str(ip, a);
+	snapshot(lpm);
+	int r = rte_lpm_delete(lpm, ip, d);
+	printf(&quot;\nrte_lpm_delete(%s/%u) = %d   (tbl8 groups in use: %d/%d)\n&quot;,
+	       a, d, r, groups_in_use(lpm), N_TBL8S);
+	show_change(lpm);
+}
+
+int main(int argc, char **argv)
+{
+	if (rte_eal_init(argc, argv) &lt; 0)
+		rte_exit(EXIT_FAILURE, &quot;EAL init failed\n&quot;);
+
+	struct rte_lpm_config cfg = { .max_rules = 16, .number_tbl8s = N_TBL8S };
+	struct rte_lpm *lpm = rte_lpm_create(&quot;ch18_dir&quot;, SOCKET_ID_ANY, &amp;cfg);
+	if (lpm == NULL)
+		rte_exit(EXIT_FAILURE, &quot;rte_lpm_create failed\n&quot;);
+	old24 = malloc(sizeof(lpm-&gt;tbl24));
+	old8 = malloc(TBL8_N * sizeof(*old8));
+	printf(&quot;tbl24 = %u entries x %zu B = %zu MiB, tbl8 = %d groups x 256 entries\n&quot;,
+	       TBL24_N, sizeof(struct rte_lpm_tbl_entry),
+	       sizeof(lpm-&gt;tbl24) &gt;&gt; 20, N_TBL8S);
+
+	printf(&quot;\n=== 1. Add four nested routes ===&quot;);
+	do_add(lpm, RTE_IPV4(10, 0, 0, 0), 8, 1);     /* 2^16 tbl24 entries */
+	do_add(lpm, RTE_IPV4(10, 1, 0, 0), 16, 2);    /* 2^8 entries overwrite the /8 */
+	do_add(lpm, RTE_IPV4(10, 1, 1, 0), 24, 3);    /* exactly 1 tbl24 entry */
+	do_add(lpm, RTE_IPV4(10, 1, 1, 128), 25, 4);  /* &gt; /24: needs a tbl8 group */
+
+	printf(&quot;\n=== 2. Lookups: one read, or two when tbl24 points to a tbl8 group ===\n&quot;);
+	trace_lookup(lpm, RTE_IPV4(10, 200, 3, 4));
+	trace_lookup(lpm, RTE_IPV4(10, 1, 7, 7));
+	trace_lookup(lpm, RTE_IPV4(10, 1, 1, 5));
+	trace_lookup(lpm, RTE_IPV4(10, 1, 1, 200));
+	trace_lookup(lpm, RTE_IPV4(192, 168, 0, 1));
+
+	printf(&quot;\n=== 3. A shorter prefix added later does not overwrite longer ones ===&quot;);
+	do_add(lpm, RTE_IPV4(10, 1, 0, 0), 20, 5);    /* 10.1.0-15.x; skips 10.1.1.0/24 */
+
+	printf(&quot;\n=== 4. Deletes re-expand the covering prefix ===&quot;);
+	do_del(lpm, RTE_IPV4(10, 1, 1, 128), 25);     /* group freed, tbl24 back to /24 */
+	do_del(lpm, RTE_IPV4(10, 1, 1, 0), 24);       /* entry re-filled from /20 */
+	trace_lookup(lpm, RTE_IPV4(10, 1, 1, 200));
+
+	printf(&quot;\n=== 5. Run out of tbl8 groups ===\n&quot;);
+	for (int i = 0; i &lt; N_TBL8S + 1; i++) {
+		uint32_t ip = RTE_IPV4(172, 16, i, 16);
+		char a[20];
+		ip_str(ip, a);
+		int r = rte_lpm_add(lpm, ip, 28, 100 + i);
+		printf(&quot;rte_lpm_add(%s/28) = %d%s  (groups in use %d/%d)\n&quot;, a, r,
+		       r == -ENOSPC ? &quot; (-ENOSPC: no free tbl8 group)&quot; : &quot;&quot;,
+		       groups_in_use(lpm), N_TBL8S);
+	}
+
+	free(old24);
+	free(old8);
+	rte_lpm_free(lpm);
+	rte_eal_cleanup();
+	return 0;
+}</code></pre></details>
+    <details><summary>Full source: code/lpm_fib.c</summary><pre data-lines><code class="language-c">/* SPDX-License-Identifier: BSD-3-Clause
+ *
+ * lpm_fib.c - one routing table, three libraries: rte_lpm, rte_fib, rte_rib.
+ *
+ *   1. Install the same 1000 random IPv4 routes in an LPM (DIR-24-8),
+ *      a FIB (DIR24_8 with 4-byte next hops) and a RIB (binary tree), and
+ *      check that 1M lookups give identical answers.
+ *   2. A miss: LPM returns -ENOENT, FIB returns default_nh, RIB returns NULL.
+ *   3. The FIB keeps its own RIB (rte_fib_get_rib): walk it with get_nxt.
+ *   0. Memory: heap bytes used by each table type (LPM, FIB 1/2/4/8 B,
+ *      LPM6, FIB6 TRIE, RIB), measured first while the heap is empty.
+ *   5. Lookup cost in TSC cycles, median/min/max of 5 runs, for
+ *      single, bulk, x4 and the FIB lookup variants.
+ *
+ * Usage (application option after &quot;--&quot;):
+ *   ./lpm_fib -l 0 --no-pci --no-huge -m 256 --file-prefix=ch18-lpm
+ *   ./lpm_fib -l 0 --no-pci --no-huge -m 256 --file-prefix=ch18-lpm \
+ *             --force-max-simd-bitwidth=512 -- perf     (timings only)
+ */
+#include &lt;stdio.h&gt;
+#include &lt;stdlib.h&gt;
+#include &lt;string.h&gt;
+#include &lt;inttypes.h&gt;
+
+#include &lt;rte_eal.h&gt;
+#include &lt;rte_ip.h&gt;
+#include &lt;rte_ip6.h&gt;
+#include &lt;rte_lpm.h&gt;
+#include &lt;rte_lpm6.h&gt;
+#include &lt;rte_fib.h&gt;
+#include &lt;rte_fib6.h&gt;
+#include &lt;rte_rib.h&gt;
+#include &lt;rte_malloc.h&gt;
+#include &lt;rte_cycles.h&gt;
+#include &lt;rte_random.h&gt;
+#include &lt;rte_vect.h&gt;
+#include &lt;rte_errno.h&gt;
+
+#define NB_ROUTES 1000
+#define NB_LOOKUP (1 &lt;&lt; 20)
+#define BURST     32
+#define RUNS      5
+#define NO_ROUTE  0          /* FIB default_nh; LPM next hops start at 1 */
+
+struct route { uint32_t ip; uint8_t depth; uint32_t nh; };
+static struct route routes[NB_ROUTES];
+
+static uint32_t ips[NB_LOOKUP];
+static uint32_t nh32[NB_LOOKUP];
+static uint64_t nh64[NB_LOOKUP];
+
+static void ip_str(uint32_t ip, char *b)
+{
+	sprintf(b, &quot;%u.%u.%u.%u&quot;, ip &gt;&gt; 24, (ip &gt;&gt; 16) &amp; 255, (ip &gt;&gt; 8) &amp; 255, ip &amp; 255);
+}
+
+/* Bytes currently allocated from the DPDK heap (socket 0 with --no-huge). */
+static size_t heap_used(void)
+{
+	struct rte_malloc_socket_stats s;
+	rte_malloc_get_socket_stats(0, &amp;s);
+	return s.heap_allocsz_bytes;
+}
+
+/* Random routes inside 10.0.0.0/8: 55% /24, 20% /16../23, 20% /25../30,
+ * 5% /32. Duplicates are skipped by asking the RIB first. */
+static void make_routes(struct rte_rib *rib)
+{
+	int n = 0;
+	rte_srand(18);
+	while (n &lt; NB_ROUTES) {
+		uint32_t r = rte_rand() % 100, d;
+		if (r &lt; 55) d = 24;
+		else if (r &lt; 75) d = 16 + rte_rand() % 8;
+		else if (r &lt; 95) d = 25 + rte_rand() % 6;
+		else d = 32;
+		/* keep long prefixes inside 256 /24s so they share tbl8 groups */
+		uint32_t ip = RTE_IPV4(10, 0, 0, 0) | (rte_rand() &amp; 0x00ffffff);
+		if (d &gt; 24)
+			ip = (ip &amp; 0xff00ffff) | ((rte_rand() &amp; 0xff) &lt;&lt; 8) | (7u &lt;&lt; 16);
+		ip &amp;= rte_rib_depth_to_mask(d);
+		if (rte_rib_lookup_exact(rib, ip, d) != NULL)
+			continue;
+		struct rte_rib_node *node = rte_rib_insert(rib, ip, d);
+		rte_rib_set_nh(node, n + 1);
+		routes[n] = (struct route){ ip, d, n + 1 };
+		n++;
+	}
+}
+
+static int cmp_u64(const void *a, const void *b)
+{
+	uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+	return x &lt; y ? -1 : x &gt; y;
+}
+
+/* Print median/min/max of RUNS samples, in cycles per lookup. */
+static void report(const char *name, uint64_t *cyc)
+{
+	qsort(cyc, RUNS, sizeof(cyc[0]), cmp_u64);
+	printf(&quot;  %-34s %6.1f  (min %5.1f, max %5.1f)\n&quot;, name,
+	       (double)cyc[RUNS / 2] / NB_LOOKUP, (double)cyc[0] / NB_LOOKUP,
+	       (double)cyc[RUNS - 1] / NB_LOOKUP);
+}
+
+enum method { LPM_SINGLE, LPM_BULK, LPM_X4, FIB_BULK, RIB_TREE };
+
+static uint64_t run_once(enum method m, struct rte_lpm *lpm, struct rte_fib *fib,
+			 struct rte_rib *rib)
+{
+	uint64_t t0 = rte_rdtsc_precise();
+	switch (m) {
+	case LPM_SINGLE:                          /* one call per address */
+		for (int i = 0; i &lt; NB_LOOKUP; i++)
+			rte_lpm_lookup(lpm, ips[i], &amp;nh32[i]);
+		break;
+	case LPM_BULK:                            /* 32 addresses per call */
+		for (int i = 0; i &lt; NB_LOOKUP; i += BURST)
+			rte_lpm_lookup_bulk(lpm, &amp;ips[i], &amp;nh32[i], BURST);
+		break;
+	case LPM_X4:                              /* 4 addresses in one SSE reg */
+		for (int i = 0; i &lt; NB_LOOKUP; i += 4) {
+			xmm_t v = _mm_loadu_si128((const __m128i *)&amp;ips[i]);
+			rte_lpm_lookupx4(lpm, v, &amp;nh32[i], UINT32_MAX);
+		}
+		break;
+	case FIB_BULK:                            /* FIB has only a bulk API */
+		for (int i = 0; i &lt; NB_LOOKUP; i += BURST)
+			rte_fib_lookup_bulk(fib, &amp;ips[i], &amp;nh64[i], BURST);
+		break;
+	case RIB_TREE:                            /* control-plane tree walk */
+		for (int i = 0; i &lt; NB_LOOKUP; i++)
+			nh64[i] = (uintptr_t)rte_rib_lookup(rib, ips[i]);
+		break;
+	}
+	return rte_rdtsc_precise() - t0;
+}
+
+static void bench(const char *name, enum method m, struct rte_lpm *lpm,
+		  struct rte_fib *fib, struct rte_rib *rib)
+{
+	uint64_t cyc[RUNS];
+	run_once(m, lpm, fib, rib);               /* warm caches and TLB */
+	for (int r = 0; r &lt; RUNS; r++)
+		cyc[r] = run_once(m, lpm, fib, rib);
+	report(name, cyc);
+}
+
+static void perf(struct rte_lpm *lpm, struct rte_fib *fib, struct rte_rib *rib)
+{
+	static const struct { const char *name; enum rte_fib_lookup_type t; } ft[] = {
+		{ &quot;fib bulk  DIR24_8_SCALAR_MACRO&quot;, RTE_FIB_LOOKUP_DIR24_8_SCALAR_MACRO },
+		{ &quot;fib bulk  DIR24_8_SCALAR_INLINE&quot;, RTE_FIB_LOOKUP_DIR24_8_SCALAR_INLINE },
+		{ &quot;fib bulk  DIR24_8_SCALAR_UNI&quot;, RTE_FIB_LOOKUP_DIR24_8_SCALAR_UNI },
+		{ &quot;fib bulk  DIR24_8_VECTOR_AVX512&quot;, RTE_FIB_LOOKUP_DIR24_8_VECTOR_AVX512 },
+		{ &quot;fib bulk  LOOKUP_DEFAULT&quot;, RTE_FIB_LOOKUP_DEFAULT },
+	};
+	printf(&quot;TSC %&quot; PRIu64 &quot; Hz, max SIMD bitwidth %u, %d lookups per run\n&quot;,
+	       rte_get_tsc_hz(), rte_vect_get_max_simd_bitwidth(), NB_LOOKUP);
+
+	for (int set = 0; set &lt; 2; set++) {
+		/* set 0: addresses inside 10.0.0.0/8 (tbl24 slice = 256 KiB, cache-warm)
+		 * set 1: uniformly random IPv4 (whole 64 MiB tbl24, cache misses) */
+		for (int i = 0; i &lt; NB_LOOKUP; i++)
+			ips[i] = set == 0 ? (RTE_IPV4(10, 0, 0, 0) | (rte_rand() &amp; 0xffffff))
+					  : (uint32_t)rte_rand();
+		printf(&quot;\n[%s] cycles per lookup: median (min, max) of %d runs\n&quot;,
+		       set == 0 ? &quot;inside 10/8: cache-friendly&quot; :
+				  &quot;random IPv4: tbl24 cache misses&quot;, RUNS);
+		bench(&quot;lpm single rte_lpm_lookup&quot;, LPM_SINGLE, lpm, fib, rib);
+		bench(&quot;lpm bulk   rte_lpm_lookup_bulk/32&quot;, LPM_BULK, lpm, fib, rib);
+		bench(&quot;lpm x4     rte_lpm_lookupx4&quot;, LPM_X4, lpm, fib, rib);
+		for (unsigned k = 0; k &lt; RTE_DIM(ft); k++) {
+			int r = rte_fib_select_lookup(fib, ft[k].t);
+			if (r != 0) {
+				printf(&quot;  %-34s not available (rte_fib_select_lookup = %d)\n&quot;,
+				       ft[k].name, r);
+				continue;
+			}
+			bench(ft[k].name, FIB_BULK, lpm, fib, rib);
+		}
+		bench(&quot;rib tree   rte_rib_lookup&quot;, RIB_TREE, lpm, fib, rib);
+	}
+}
+
+/* Memory used by one table: heap bytes before/after create. */
+static void memory_table(void)
+{
+	size_t b;
+	printf(&quot;=== 0. Memory footprint (DPDK heap bytes, empty tables) ===\n&quot;);
+
+	struct rte_lpm_config lc = { .max_rules = 1024, .number_tbl8s = 256 };
+	b = heap_used();
+	struct rte_lpm *l = rte_lpm_create(&quot;m_lpm&quot;, SOCKET_ID_ANY, &amp;lc);
+	printf(&quot;  %-44s %8.1f MiB\n&quot;, &quot;LPM  (1024 rules, 256 tbl8 groups)&quot;,
+	       (heap_used() - b) / 1048576.0);
+	rte_lpm_free(l);
+	lc.number_tbl8s = 65536;
+	b = heap_used();
+	l = rte_lpm_create(&quot;m_lpm&quot;, SOCKET_ID_ANY, &amp;lc);
+	printf(&quot;  %-44s %8.1f MiB\n&quot;, &quot;LPM  (1024 rules, 65536 tbl8 groups)&quot;,
+	       (heap_used() - b) / 1048576.0);
+	rte_lpm_free(l);
+
+	for (int sz = RTE_FIB_DIR24_8_1B; sz &lt;= RTE_FIB_DIR24_8_8B; sz++) {
+		struct rte_fib_conf fc = { .type = RTE_FIB_DIR24_8, .max_routes = 1024,
+			.dir24_8 = { .nh_sz = sz, .num_tbl8 = 256 } };
+		char name[64];
+		b = heap_used();
+		struct rte_fib *f = rte_fib_create(&quot;m_fib&quot;, SOCKET_ID_ANY, &amp;fc);
+		if (f == NULL) {
+			/* a tbl8 index is stored in the next-hop field, so a 1-byte
+			 * FIB can have at most 127 tbl8 groups (top bit = flag) */
+			printf(&quot;  FIB  DIR24_8 nh_sz=%dB, 256 tbl8: create failed, rte_errno=%d&quot;
+			       &quot; (num_tbl8 &gt; max next hop); retry with 127\n&quot;, 1 &lt;&lt; sz, rte_errno);
+			fc.dir24_8.num_tbl8 = 127;
+			b = heap_used();
+			f = rte_fib_create(&quot;m_fib&quot;, SOCKET_ID_ANY, &amp;fc);
+		}
+		snprintf(name, sizeof(name), &quot;FIB  DIR24_8 nh_sz=%dB (%u tbl8)&quot;, 1 &lt;&lt; sz,
+			 fc.dir24_8.num_tbl8);
+		printf(&quot;  %-44s %8.1f MiB\n&quot;, name, (heap_used() - b) / 1048576.0);
+		rte_fib_free(f);
+	}
+
+	struct rte_lpm6_config l6c = { .max_rules = 1024, .number_tbl8s = 1 &lt;&lt; 16 };
+	b = heap_used();
+	struct rte_lpm6 *l6 = rte_lpm6_create(&quot;m_lpm6&quot;, SOCKET_ID_ANY, &amp;l6c);
+	printf(&quot;  %-44s %8.1f MiB\n&quot;, &quot;LPM6 (1024 rules, 65536 tbl8 groups)&quot;,
+	       (heap_used() - b) / 1048576.0);
+	rte_lpm6_free(l6);
+
+	struct rte_fib6_conf f6c = { .type = RTE_FIB6_TRIE, .max_routes = 1024,
+		.trie = { .nh_sz = RTE_FIB6_TRIE_4B, .num_tbl8 = 1 &lt;&lt; 15 } };
+	b = heap_used();
+	struct rte_fib6 *f6 = rte_fib6_create(&quot;m_fib6&quot;, SOCKET_ID_ANY, &amp;f6c);
+	printf(&quot;  %-44s %8.1f MiB\n&quot;, &quot;FIB6 TRIE 4B (32768 tbl8)&quot;,
+	       (heap_used() - b) / 1048576.0);
+	rte_fib6_free(f6);
+
+	struct rte_rib_conf rc = { .ext_sz = 0, .max_nodes = 4096 };
+	b = heap_used();
+	struct rte_rib *r = rte_rib_create(&quot;m_rib&quot;, SOCKET_ID_ANY, &amp;rc);
+	printf(&quot;  %-44s %8.1f MiB\n&quot;, &quot;RIB  (4096 nodes)&quot;, (heap_used() - b) / 1048576.0);
+	rte_rib_free(r);
+}
+
+/* LPM6 quick check with the 26.11 address type. */
+static void lpm6_demo(void)
+{
+	struct rte_lpm6_config c = { .max_rules = 16, .number_tbl8s = 64 };
+	struct rte_lpm6 *l6 = rte_lpm6_create(&quot;demo6&quot;, SOCKET_ID_ANY, &amp;c);
+	struct rte_ipv6_addr p48 = RTE_IPV6(0x2001, 0xdb8, 0x18, 0, 0, 0, 0, 0);
+	struct rte_ipv6_addr p64 = RTE_IPV6(0x2001, 0xdb8, 0x18, 0x1, 0, 0, 0, 0);
+	struct rte_ipv6_addr a = RTE_IPV6(0x2001, 0xdb8, 0x18, 0x1, 0, 0, 0, 0x99);
+	struct rte_ipv6_addr b = RTE_IPV6(0x2001, 0xdb8, 0x18, 0x2, 0, 0, 0, 0x99);
+	uint32_t nh;
+	rte_lpm6_add(l6, &amp;p48, 48, 6);
+	rte_lpm6_add(l6, &amp;p64, 64, 7);
+	printf(&quot;\n=== 3c. LPM6 with struct rte_ipv6_addr ===\n&quot;);
+	printf(&quot;  routes 2001:db8:18::/48 -&gt; 6, 2001:db8:18:1::/64 -&gt; 7\n&quot;);
+	int r = rte_lpm6_lookup(l6, &amp;a, &amp;nh);
+	printf(&quot;  lookup 2001:db8:18:1::99 -&gt; rc=%d nh=%u\n&quot;, r, r == 0 ? nh : 0);
+	r = rte_lpm6_lookup(l6, &amp;b, &amp;nh);
+	printf(&quot;  lookup 2001:db8:18:2::99 -&gt; rc=%d nh=%u\n&quot;, r, r == 0 ? nh : 0);
+	rte_lpm6_free(l6);
+}
+
+int main(int argc, char **argv)
+{
+	int ret = rte_eal_init(argc, argv);
+	if (ret &lt; 0)
+		rte_exit(EXIT_FAILURE, &quot;EAL init failed\n&quot;);
+	int perf_only = (argc - ret &gt; 1 &amp;&amp; strcmp(argv[ret + 1], &quot;perf&quot;) == 0);
+
+	/* measure memory first, while the heap is empty (-m 256 is enough
+	 * for one table at a time, not for all of them at once) */
+	if (!perf_only)
+		memory_table();
+
+	/* --- the three tables ------------------------------------------- */
+	struct rte_lpm_config lc = { .max_rules = 2048, .number_tbl8s = 512 };
+	struct rte_lpm *lpm = rte_lpm_create(&quot;ch18_lpm&quot;, SOCKET_ID_ANY, &amp;lc);
+	struct rte_fib_conf fc = {
+		.type = RTE_FIB_DIR24_8,
+		.default_nh = NO_ROUTE,          /* returned on a miss */
+		.max_routes = 2048,
+		.dir24_8 = { .nh_sz = RTE_FIB_DIR24_8_4B, .num_tbl8 = 512 },
+	};
+	struct rte_fib *fib = rte_fib_create(&quot;ch18_fib&quot;, SOCKET_ID_ANY, &amp;fc);
+	struct rte_rib_conf rc = { .ext_sz = 0, .max_nodes = 4096 };
+	struct rte_rib *rib = rte_rib_create(&quot;ch18_rib&quot;, SOCKET_ID_ANY, &amp;rc);
+	if (lpm == NULL || fib == NULL || rib == NULL)
+		rte_exit(EXIT_FAILURE, &quot;create failed: %s\n&quot;, rte_strerror(rte_errno));
+
+	make_routes(rib);
+	int depth_hist[33] = { 0 };
+	for (int i = 0; i &lt; NB_ROUTES; i++) {
+		if (rte_lpm_add(lpm, routes[i].ip, routes[i].depth, routes[i].nh) &lt; 0 ||
+		    rte_fib_add(fib, routes[i].ip, routes[i].depth, routes[i].nh) &lt; 0)
+			rte_exit(EXIT_FAILURE, &quot;add failed at route %d\n&quot;, i);
+		depth_hist[routes[i].depth]++;
+	}
+
+	if (perf_only) {
+		perf(lpm, fib, rib);
+		goto out;
+	}
+
+	printf(&quot;\n=== 1. %d routes in LPM, FIB (DIR24_8, 4B) and RIB ===\n&quot;, NB_ROUTES);
+	printf(&quot;  depth histogram:&quot;);
+	for (int d = 0; d &lt;= 32; d++)
+		if (depth_hist[d])
+			printf(&quot; /%d:%d&quot;, d, depth_hist[d]);
+	printf(&quot;\n&quot;);
+
+	/* 1M random addresses: 95% inside 10/8, 5% anywhere */
+	for (int i = 0; i &lt; NB_LOOKUP; i++)
+		ips[i] = (rte_rand() % 100 &lt; 95) ? (RTE_IPV4(10, 0, 0, 0) | (rte_rand() &amp; 0xffffff))
+						 : (uint32_t)rte_rand();
+	rte_fib_lookup_bulk(fib, ips, nh64, NB_LOOKUP);
+	int agree = 0, hits = 0, misses = 0;
+	for (int i = 0; i &lt; NB_LOOKUP; i++) {
+		uint32_t lnh = NO_ROUTE;
+		uint64_t rnh = NO_ROUTE;
+		if (rte_lpm_lookup(lpm, ips[i], &amp;lnh) != 0)
+			lnh = NO_ROUTE;
+		struct rte_rib_node *n = rte_rib_lookup(rib, ips[i]);
+		if (n != NULL)
+			rte_rib_get_nh(n, &amp;rnh);
+		if (lnh == nh64[i] &amp;&amp; rnh == nh64[i])
+			agree++;
+		if (lnh == NO_ROUTE) misses++; else hits++;
+	}
+	printf(&quot;  %d lookups: %d agree in all three (%d hits, %d misses)\n&quot;,
+	       NB_LOOKUP, agree, hits, misses);
+
+	/* --- 2. hit and miss semantics --------------------------------- */
+	printf(&quot;\n=== 2. One address that hits, one that misses ===\n&quot;);
+	uint32_t probe[2] = { routes[0].ip | 1, RTE_IPV4(192, 0, 2, 1) };
+	for (int k = 0; k &lt; 2; k++) {
+		char a[20];
+		uint32_t nh = 0;
+		uint64_t fnh;
+		ip_str(probe[k], a);
+		int r = rte_lpm_lookup(lpm, probe[k], &amp;nh);
+		rte_fib_lookup_bulk(fib, &amp;probe[k], &amp;fnh, 1);
+		struct rte_rib_node *n = rte_rib_lookup(rib, probe[k]);
+		printf(&quot;  %-12s lpm: rc=%d nh=%u | fib: nh=%&quot; PRIu64 &quot;%s | rib: %s\n&quot;, a, r,
+		       r == 0 ? nh : 0, fnh, fnh == NO_ROUTE ? &quot; (default_nh)&quot; : &quot;&quot;,
+		       n ? &quot;node found&quot; : &quot;NULL&quot;);
+	}
+
+	/* --- 3. the FIB&#x27;s own RIB --------------------------------------- */
+	printf(&quot;\n=== 3. rte_fib_get_rib(): the FIB&#x27;s control-plane copy ===\n&quot;);
+	struct rte_rib *frib = rte_fib_get_rib(fib);
+	struct rte_rib_node *node = NULL;
+	int cnt = 0, under = 0;
+	while ((node = rte_rib_get_nxt(frib, 0, 0, node, RTE_RIB_GET_NXT_ALL)) != NULL)
+		cnt++;
+	printf(&quot;  rte_rib_get_nxt(0.0.0.0/0, ALL) visits %d routes\n&quot;, cnt);
+	/* the first few more-specifics under 10.7.0.0/16 (long prefixes live here) */
+	node = NULL;
+	printf(&quot;  first routes under 10.7.0.0/16 (RTE_RIB_GET_NXT_ALL):\n&quot;);
+	while ((node = rte_rib_get_nxt(frib, RTE_IPV4(10, 7, 0, 0), 16, node,
+				       RTE_RIB_GET_NXT_ALL)) != NULL) {
+		uint32_t ip; uint8_t d; uint64_t nh; char a[20];
+		rte_rib_get_ip(node, &amp;ip);
+		rte_rib_get_depth(node, &amp;d);
+		rte_rib_get_nh(node, &amp;nh);
+		ip_str(ip, a);
+		if (under++ &lt; 4)
+			printf(&quot;    %s/%u nh=%&quot; PRIu64 &quot;\n&quot;, a, d, nh);
+	}
+	printf(&quot;    ... %d routes in total under 10.7.0.0/16\n&quot;, under);
+
+	/* --- tbl8 exhaustion ------------------------------------------------ */
+	printf(&quot;\n=== 3b. tbl8 groups: a /28 needs one, an LPM with number_tbl8s=1 has one ===\n&quot;);
+	struct rte_lpm_config tiny = { .max_rules = 8, .number_tbl8s = 1 };
+	struct rte_lpm *t = rte_lpm_create(&quot;tiny&quot;, SOCKET_ID_ANY, &amp;tiny);
+	printf(&quot;  add 192.0.2.0/28      -&gt; %d\n&quot;, rte_lpm_add(t, RTE_IPV4(192, 0, 2, 0), 28, 1));
+	printf(&quot;  add 192.0.2.16/28     -&gt; %d (same /24: same group)\n&quot;,
+	       rte_lpm_add(t, RTE_IPV4(192, 0, 2, 16), 28, 2));
+	printf(&quot;  add 198.51.100.0/28   -&gt; %d (-ENOSPC = -%d)\n&quot;,
+	       rte_lpm_add(t, RTE_IPV4(198, 51, 100, 0), 28, 3), ENOSPC);
+	printf(&quot;  add 198.51.100.0/24   -&gt; %d (/24 and shorter never need tbl8)\n&quot;,
+	       rte_lpm_add(t, RTE_IPV4(198, 51, 100, 0), 24, 3));
+	uint32_t big = (1u &lt;&lt; 24) | 5, got = 0;
+	printf(&quot;  add 203.0.113.0/24 nh=0x%x -&gt; %d (accepted!)\n&quot;, big,
+	       rte_lpm_add(t, RTE_IPV4(203, 0, 113, 0), 24, big));
+	rte_lpm_lookup(t, RTE_IPV4(203, 0, 113, 9), &amp;got);
+	printf(&quot;  lookup 203.0.113.9 -&gt; nh=0x%x (next hop field is only 24 bits)\n&quot;, got);
+	rte_lpm_free(t);
+	struct rte_fib_conf f1c = { .type = RTE_FIB_DIR24_8, .max_routes = 8,
+		.dir24_8 = { .nh_sz = RTE_FIB_DIR24_8_1B, .num_tbl8 = 16 } };
+	struct rte_fib *f1 = rte_fib_create(&quot;tiny_fib&quot;, SOCKET_ID_ANY, &amp;f1c);
+	printf(&quot;  FIB 1B: add nh=127 -&gt; %d, add nh=200 -&gt; %d (FIB checks: max nh = 2^(8*nh_sz-1)-1)\n&quot;,
+	       rte_fib_add(f1, RTE_IPV4(203, 0, 113, 0), 24, 127),
+	       rte_fib_add(f1, RTE_IPV4(203, 0, 114, 0), 24, 200));
+	rte_fib_free(f1);
+
+	lpm6_demo();
+	printf(&quot;\n=== 4. Lookup cost ===\n&quot;);
+	perf(lpm, fib, rib);
+out:
+	rte_lpm_free(lpm);
+	rte_fib_free(fib);
+	rte_rib_free(rib);
+	rte_eal_cleanup();
+	return 0;
+}</code></pre></details>
+    <details><summary>Full source: code/acl_5tuple.c</summary><pre data-lines><code class="language-c">/* SPDX-License-Identifier: BSD-3-Clause
+ *
+ * acl_5tuple.c - multi-field classification with rte_acl.
+ *
+ *   1. Define the classic IPv4 5-tuple (proto, src, dst, sport, dport) as
+ *      ACL fields over a raw IPv4+L4 header, add rules in TWO categories
+ *      (category 0 = firewall verdict, category 1 = QoS class), build, and
+ *      classify a handful of hand-made packets.
+ *   2. Pitfalls with real return codes: categories=2 at classify time,
+ *      a rule written in network byte order, adding rules after build.
+ *   3. 2000 random rules, 64Ki random packets: classify with every
+ *      algorithm (scalar, SSE, AVX2, AVX512x16, AVX512x32), check that they
+ *      agree, time them (median/min/max of 5), and hit -ERANGE by giving
+ *      rte_acl_build() a too-small max_size.
+ *
+ * Run:  ./acl_5tuple -l 0 --no-pci --no-huge -m 256 --file-prefix=ch18-acl
+ *       ./acl_5tuple ... --force-max-simd-bitwidth=512 -- perf
+ */
+#include &lt;stdio.h&gt;
+#include &lt;stdlib.h&gt;
+#include &lt;string.h&gt;
+#include &lt;stddef.h&gt;
+#include &lt;inttypes.h&gt;
+
+#include &lt;rte_eal.h&gt;
+#include &lt;rte_acl.h&gt;
+#include &lt;rte_ip.h&gt;
+#include &lt;rte_udp.h&gt;
+#include &lt;rte_byteorder.h&gt;
+#include &lt;rte_cycles.h&gt;
+#include &lt;rte_random.h&gt;
+#include &lt;rte_malloc.h&gt;
+#include &lt;rte_vect.h&gt;
+
+/* ---- 1. field layout --------------------------------------------------
+ * The ACL engine reads the input 4 bytes at a time, one &quot;input_index&quot;
+ * group per 4 bytes. Rule: the first field is 1 byte wide (it gets its own
+ * group); the others fill 4-byte groups. Both 16-bit ports share group 3. */
+enum { F_PROTO, F_SRC, F_DST, F_SPORT, F_DPORT, NUM_FIELDS };
+
+static const struct rte_acl_field_def defs[NUM_FIELDS] = {
+	{ .type = RTE_ACL_FIELD_TYPE_BITMASK, .size = sizeof(uint8_t),
+	  .field_index = F_PROTO, .input_index = 0,
+	  .offset = offsetof(struct rte_ipv4_hdr, next_proto_id) },
+	{ .type = RTE_ACL_FIELD_TYPE_MASK, .size = sizeof(uint32_t),
+	  .field_index = F_SRC, .input_index = 1,
+	  .offset = offsetof(struct rte_ipv4_hdr, src_addr) },
+	{ .type = RTE_ACL_FIELD_TYPE_MASK, .size = sizeof(uint32_t),
+	  .field_index = F_DST, .input_index = 2,
+	  .offset = offsetof(struct rte_ipv4_hdr, dst_addr) },
+	{ .type = RTE_ACL_FIELD_TYPE_RANGE, .size = sizeof(uint16_t),
+	  .field_index = F_SPORT, .input_index = 3,
+	  .offset = sizeof(struct rte_ipv4_hdr) + offsetof(struct rte_udp_hdr, src_port) },
+	{ .type = RTE_ACL_FIELD_TYPE_RANGE, .size = sizeof(uint16_t),
+	  .field_index = F_DPORT, .input_index = 3,
+	  .offset = sizeof(struct rte_ipv4_hdr) + offsetof(struct rte_udp_hdr, dst_port) },
+};
+
+RTE_ACL_RULE_DEF(acl_rule5, NUM_FIELDS);   /* struct acl_rule5 { data; field[5]; } */
+
+/* Results (rule userdata). 0 always means &quot;no rule matched&quot;. */
+enum { ALLOW = 1, DROP = 2, QOS_VOICE = 10, QOS_BULK = 11, QOS_BE = 12, MGMT = 50 };
+#define CAT_FW  (1u &lt;&lt; 0)
+#define CAT_QOS (1u &lt;&lt; 1)
+
+/* Build a rule in HOST byte order: values and masks/ranges. */
+static struct acl_rule5 rule(uint32_t cats, int32_t prio, uint32_t userdata,
+			     uint8_t proto, uint8_t proto_mask,
+			     uint32_t src, uint8_t src_len, uint32_t dst, uint8_t dst_len,
+			     uint16_t sp_lo, uint16_t sp_hi, uint16_t dp_lo, uint16_t dp_hi)
+{
+	struct acl_rule5 r;
+	memset(&amp;r, 0, sizeof(r));
+	r.data.category_mask = cats;
+	r.data.priority = prio;              /* higher wins */
+	r.data.userdata = userdata;
+	r.field[F_PROTO].value.u8 = proto;
+	r.field[F_PROTO].mask_range.u8 = proto_mask;
+	r.field[F_SRC].value.u32 = src;
+	r.field[F_SRC].mask_range.u32 = src_len;   /* MASK type: prefix length */
+	r.field[F_DST].value.u32 = dst;
+	r.field[F_DST].mask_range.u32 = dst_len;
+	r.field[F_SPORT].value.u16 = sp_lo;
+	r.field[F_SPORT].mask_range.u16 = sp_hi;   /* RANGE type: upper bound */
+	r.field[F_DPORT].value.u16 = dp_lo;
+	r.field[F_DPORT].mask_range.u16 = dp_hi;
+	return r;
+}
+
+#define ANY_IP 0, 0
+#define ANY_PORT 0, 65535
+
+static struct rte_acl_ctx *make_ctx(const char *name, const struct acl_rule5 *rules,
+				    uint32_t n, uint32_t ncat, size_t max_size, int *rc)
+{
+	struct rte_acl_param p = {
+		.name = name, .socket_id = SOCKET_ID_ANY,
+		.rule_size = RTE_ACL_RULE_SZ(NUM_FIELDS), .max_rule_num = n + 8,
+	};
+	struct rte_acl_ctx *ctx = rte_acl_create(&amp;p);
+	if (ctx == NULL)
+		rte_exit(EXIT_FAILURE, &quot;rte_acl_create(%s) failed\n&quot;, name);
+	*rc = rte_acl_add_rules(ctx, (const struct rte_acl_rule *)rules, n);
+	if (*rc != 0)
+		return ctx;
+	struct rte_acl_config cfg = { .num_categories = ncat,
+				      .num_fields = NUM_FIELDS, .max_size = max_size };
+	memcpy(cfg.defs, defs, sizeof(defs));
+	*rc = rte_acl_build(ctx, &amp;cfg);      /* compile the rules into tries */
+	return ctx;
+}
+
+/* A packet as the ACL sees it: raw IPv4 header + L4 ports, NETWORK order. */
+struct pkt {
+	struct rte_ipv4_hdr ip;
+	struct rte_udp_hdr l4;
+};
+
+static void mkpkt(struct pkt *p, uint8_t proto, uint32_t s, uint32_t d,
+		  uint16_t sp, uint16_t dp)
+{
+	memset(p, 0, sizeof(*p));
+	p-&gt;ip.version_ihl = RTE_IPV4_VHL_DEF;
+	p-&gt;ip.time_to_live = 64;
+	p-&gt;ip.next_proto_id = proto;
+	p-&gt;ip.src_addr = rte_cpu_to_be_32(s);
+	p-&gt;ip.dst_addr = rte_cpu_to_be_32(d);
+	p-&gt;l4.src_port = rte_cpu_to_be_16(sp);
+	p-&gt;l4.dst_port = rte_cpu_to_be_16(dp);
+}
+
+static const char *res_name(uint32_t r)
+{
+	switch (r) {
+	case 0: return &quot;-&quot;;
+	case ALLOW: return &quot;ALLOW&quot;;
+	case DROP: return &quot;DROP&quot;;
+	case QOS_VOICE: return &quot;voice&quot;;
+	case QOS_BULK: return &quot;bulk&quot;;
+	case QOS_BE: return &quot;best-eff&quot;;
+	case MGMT: return &quot;MGMT&quot;;
+	}
+	return &quot;?&quot;;
+}
+
+static size_t heap_used(void)
+{
+	struct rte_malloc_socket_stats s;
+	rte_malloc_get_socket_stats(0, &amp;s);
+	return s.heap_allocsz_bytes;
+}
+
+/* ---------------------------------------------------------------------- */
+static void small_demo(void)
+{
+	/*            cats             prio  result  proto mask  src              dst          sport     dport */
+	struct acl_rule5 rules[] = {
+		rule(CAT_FW,            1, ALLOW,     0, 0,    ANY_IP,                       ANY_IP, ANY_PORT, ANY_PORT),
+		rule(CAT_FW,          100, DROP,      6, 0xff, ANY_IP,                       ANY_IP, ANY_PORT, 23, 23),
+		rule(CAT_FW,          200, DROP,      0, 0,    RTE_IPV4(192, 0, 2, 0), 24,   ANY_IP, ANY_PORT, ANY_PORT),
+		rule(CAT_FW,          300, ALLOW,     6, 0xff, RTE_IPV4(192, 0, 2, 10), 32,  ANY_IP, ANY_PORT, 22, 22),
+		rule(CAT_QOS,           1, QOS_BE,    0, 0,    ANY_IP,                       ANY_IP, ANY_PORT, ANY_PORT),
+		rule(CAT_QOS,          50, QOS_VOICE, 17, 0xff, ANY_IP,                      ANY_IP, ANY_PORT, 5060, 5061),
+		rule(CAT_QOS,          50, QOS_BULK,  6, 0xff, ANY_IP,                       ANY_IP, 20, 21, ANY_PORT),
+		/* one rule, two categories: management subnet always allowed, own class */
+		rule(CAT_FW | CAT_QOS, 400, MGMT,     0, 0,    RTE_IPV4(10, 18, 255, 0), 24, ANY_IP, ANY_PORT, ANY_PORT),
+	};
+	int rc;
+	struct rte_acl_ctx *ctx = make_ctx(&quot;ch18_small&quot;, rules, RTE_DIM(rules), 2, 0, &amp;rc);
+	printf(&quot;=== 1. 8 rules, 2 categories: build rc=%d ===\n&quot;, rc);
+
+	static const struct { const char *d; uint8_t pr; uint32_t s, t; uint16_t sp, dp; } in[] = {
+		{ &quot;web: 10.18.0.5 -&gt; 10.18.1.1 tcp 40000-&gt;443&quot;, 6,
+		  RTE_IPV4(10, 18, 0, 5), RTE_IPV4(10, 18, 1, 1), 40000, 443 },
+		{ &quot;telnet: 10.18.0.5 -&gt; 10.18.1.1 tcp -&gt;23&quot;, 6,
+		  RTE_IPV4(10, 18, 0, 5), RTE_IPV4(10, 18, 1, 1), 40000, 23 },
+		{ &quot;sip: 10.18.0.7 -&gt; 10.18.1.9 udp -&gt;5060&quot;, 17,
+		  RTE_IPV4(10, 18, 0, 7), RTE_IPV4(10, 18, 1, 9), 5060, 5060 },
+		{ &quot;blocked net: 192.0.2.99 -&gt; 10.18.1.1 udp -&gt;53&quot;, 17,
+		  RTE_IPV4(192, 0, 2, 99), RTE_IPV4(10, 18, 1, 1), 1234, 53 },
+		{ &quot;exception: 192.0.2.10 -&gt; 10.18.1.1 tcp -&gt;22&quot;, 6,
+		  RTE_IPV4(192, 0, 2, 10), RTE_IPV4(10, 18, 1, 1), 50000, 22 },
+		{ &quot;ftp-data: 10.18.0.5 -&gt; 10.18.1.1 tcp 20-&gt;6000&quot;, 6,
+		  RTE_IPV4(10, 18, 0, 5), RTE_IPV4(10, 18, 1, 1), 20, 6000 },
+		{ &quot;mgmt telnet: 10.18.255.4 -&gt; 10.18.1.1 tcp -&gt;23&quot;, 6,
+		  RTE_IPV4(10, 18, 255, 4), RTE_IPV4(10, 18, 1, 1), 40000, 23 },
+	};
+	enum { N = RTE_DIM(in) };
+	struct pkt pk[N];
+	const uint8_t *data[N];
+	uint32_t res[N * RTE_ACL_MAX_CATEGORIES];
+	for (unsigned i = 0; i &lt; N; i++) {
+		mkpkt(&amp;pk[i], in[i].pr, in[i].s, in[i].t, in[i].sp, in[i].dp);
+		data[i] = (const uint8_t *)&amp;pk[i];
+	}
+	/* categories must be 1 or a multiple of RTE_ACL_RESULTS_MULTIPLIER (4):
+	 * we built 2 categories, so classify with 4 and ignore results 2..3 */
+	rc = rte_acl_classify(ctx, data, res, N, 4);
+	printf(&quot;rte_acl_classify(..., categories=4) = %d\n&quot;, rc);
+	printf(&quot;  %-48s %-8s %-8s\n&quot;, &quot;packet&quot;, &quot;cat0 fw&quot;, &quot;cat1 qos&quot;);
+	for (unsigned i = 0; i &lt; N; i++)
+		printf(&quot;  %-48s %-8s %-8s\n&quot;, in[i].d, res_name(res[i * 4 + 0]),
+		       res_name(res[i * 4 + 1]));
+
+	printf(&quot;\n=== 2. Pitfalls, with the real return codes ===\n&quot;);
+	rc = rte_acl_classify(ctx, data, res, N, 2);
+	printf(&quot;  classify with categories=2          -&gt; %d (-EINVAL: must be 1 or a multiple of %u)\n&quot;,
+	       rc, (unsigned)RTE_ACL_RESULTS_MULTIPLIER);
+	/* add &quot;DROP SIP&quot; after the build: accepted, but the compiled tries are
+	 * not touched until rte_acl_build() runs again (a full rebuild) */
+	struct acl_rule5 sip_drop = rule(CAT_FW, 500, DROP, 17, 0xff, ANY_IP, ANY_IP,
+					 ANY_PORT, 5060, 5061);
+	rc = rte_acl_add_rules(ctx, (const struct rte_acl_rule *)&amp;sip_drop, 1);
+	rte_acl_classify(ctx, &amp;data[2], res, 1, 4);
+	printf(&quot;  add &#x27;DROP udp 5060&#x27; after build      -&gt; %d; sip packet now: %s (old tries)\n&quot;,
+	       rc, res_name(res[0]));
+	struct rte_acl_config cfg = { .num_categories = 2, .num_fields = NUM_FIELDS };
+	memcpy(cfg.defs, defs, sizeof(defs));
+	rc = rte_acl_build(ctx, &amp;cfg);
+	rte_acl_classify(ctx, &amp;data[2], res, 1, 4);
+	printf(&quot;  rte_acl_build() again                -&gt; %d; sip packet now: %s\n&quot;,
+	       rc, res_name(res[0]));
+	rte_acl_free(ctx);
+
+	/* byte order: the rule must be in host order, the packet in network order */
+	struct acl_rule5 bad[] = {
+		rule(CAT_FW, 10, DROP, 17, 0xff, rte_cpu_to_be_32(RTE_IPV4(192, 0, 2, 0)), 24,
+		     ANY_IP, ANY_PORT, ANY_PORT),
+	};
+	struct acl_rule5 good[] = {
+		rule(CAT_FW, 10, DROP, 17, 0xff, RTE_IPV4(192, 0, 2, 0), 24,
+		     ANY_IP, ANY_PORT, ANY_PORT),
+	};
+	struct rte_acl_ctx *cb = make_ctx(&quot;ch18_bad&quot;, bad, 1, 1, 0, &amp;rc);
+	struct rte_acl_ctx *cg = make_ctx(&quot;ch18_good&quot;, good, 1, 1, 0, &amp;rc);
+	uint32_t rb, rg;
+	rte_acl_classify(cb, &amp;data[3], &amp;rb, 1, 1);
+	rte_acl_classify(cg, &amp;data[3], &amp;rg, 1, 1);
+	printf(&quot;  src rule 192.0.2.0/24 given in network order -&gt; %s, in host order -&gt; %s\n&quot;,
+	       res_name(rb), res_name(rg));
+	rte_acl_free(cb);
+	rte_acl_free(cg);
+}
+
+/* ---------------------------------------------------------------------- */
+#define BIG_RULES 2000
+#define BIG_PKTS  (1 &lt;&lt; 16)
+#define RUNS      5
+
+static struct acl_rule5 big[BIG_RULES];
+static struct pkt bpk[BIG_PKTS];
+static const uint8_t *bdata[BIG_PKTS];
+static uint32_t bres[BIG_PKTS], ref[BIG_PKTS];
+
+static uint32_t rnd_prefix(uint8_t len)
+{
+	return len ? (RTE_IPV4(10, 0, 0, 0) | (rte_rand() &amp; 0x00ffffff)) &amp;
+		     (uint32_t)(UINT64_MAX &lt;&lt; (32 - len)) : 0;
+}
+
+static void make_big(void)
+{
+	static const uint8_t lens[] = { 0, 8, 16, 20, 24, 28, 32 };
+	rte_srand(18);
+	for (int i = 0; i &lt; BIG_RULES; i++) {
+		uint8_t sl = lens[rte_rand() % RTE_DIM(lens)], dl = lens[rte_rand() % RTE_DIM(lens)];
+		uint16_t dp = rte_rand() % 1024, sp = 1024 + rte_rand() % 8192;
+		int anyproto = rte_rand() % 4 == 0;
+		big[i] = rule(CAT_FW, 1 + rte_rand() % 1000, 1 + i,
+			      anyproto ? 0 : (rte_rand() &amp; 1 ? 6 : 17), anyproto ? 0 : 0xff,
+			      rnd_prefix(sl), sl, rnd_prefix(dl), dl,
+			      sp, sp + rte_rand() % 4096, dp, dp + rte_rand() % 64);
+	}
+	for (int i = 0; i &lt; BIG_PKTS; i++) {
+		mkpkt(&amp;bpk[i], rte_rand() &amp; 1 ? 6 : 17,
+		      RTE_IPV4(10, 0, 0, 0) | (rte_rand() &amp; 0xffffff),
+		      RTE_IPV4(10, 0, 0, 0) | (rte_rand() &amp; 0xffffff),
+		      1024 + rte_rand() % 12288, rte_rand() % 1100);
+		bdata[i] = (const uint8_t *)&amp;bpk[i];
+	}
+}
+
+static int cmp_u64(const void *a, const void *b)
+{
+	uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+	return x &lt; y ? -1 : x &gt; y;
+}
+
+static void big_demo(int perf_only)
+{
+	static const struct { const char *n; enum rte_acl_classify_alg a; } alg[] = {
+		{ &quot;SCALAR&quot;, RTE_ACL_CLASSIFY_SCALAR }, { &quot;SSE&quot;, RTE_ACL_CLASSIFY_SSE },
+		{ &quot;AVX2&quot;, RTE_ACL_CLASSIFY_AVX2 }, { &quot;AVX512X16&quot;, RTE_ACL_CLASSIFY_AVX512X16 },
+		{ &quot;AVX512X32&quot;, RTE_ACL_CLASSIFY_AVX512X32 }, { &quot;NEON&quot;, RTE_ACL_CLASSIFY_NEON },
+		{ &quot;DEFAULT&quot;, RTE_ACL_CLASSIFY_DEFAULT },
+	};
+	int rc;
+	make_big();
+
+	if (!perf_only) {
+		printf(&quot;\n=== 3a. %d random rules: build with a 64 KiB max_size ===\n&quot;, BIG_RULES);
+		struct rte_acl_ctx *c = make_ctx(&quot;ch18_small_max&quot;, big, BIG_RULES, 1, 64 &lt;&lt; 10, &amp;rc);
+		printf(&quot;  rte_acl_build(max_size=64 KiB) = %d (-ERANGE = -%d)\n&quot;, rc, ERANGE);
+		rte_acl_free(c);
+	}
+
+	size_t b = heap_used();
+	uint64_t t0 = rte_rdtsc();
+	struct rte_acl_ctx *ctx = make_ctx(&quot;ch18_big&quot;, big, BIG_RULES, 1, 0, &amp;rc);
+	uint64_t t1 = rte_rdtsc();
+	if (rc != 0)
+		rte_exit(EXIT_FAILURE, &quot;big build failed: %d\n&quot;, rc);
+	printf(&quot;\n=== 3b. %d rules, max_size=0 (no limit): build %.1f ms, %.2f MiB of heap ===\n&quot;,
+	       BIG_RULES, (t1 - t0) * 1e3 / rte_get_tsc_hz(), (heap_used() - b) / 1048576.0);
+	if (!perf_only)
+		rte_acl_dump(ctx);
+
+	printf(&quot;\n=== 3c. classify %d packets (1 category), bursts of 64; max SIMD bitwidth %u ===\n&quot;,
+	       BIG_PKTS, rte_vect_get_max_simd_bitwidth());
+	printf(&quot;  %-10s %-4s %12s  %s\n&quot;, &quot;algorithm&quot;, &quot;rc&quot;, &quot;cycles/pkt&quot;, &quot;(min, max of 5)   same results?&quot;);
+	int have_ref = 0;
+	for (unsigned k = 0; k &lt; RTE_DIM(alg); k++) {
+		/* rte_acl_set_ctx_classify() checks CPU flags AND the EAL SIMD
+		 * limit; rte_acl_classify_alg() alone does not check either. */
+		rc = rte_acl_set_ctx_classify(ctx, alg[k].a);
+		if (rc != 0) {
+			printf(&quot;  %-10s %-4d %12s\n&quot;, alg[k].n, rc, &quot;not usable here&quot;);
+			continue;
+		}
+		uint64_t cyc[RUNS];
+		for (int r = 0; r &lt; RUNS; r++) {
+			uint64_t s = rte_rdtsc_precise();
+			for (int i = 0; i &lt; BIG_PKTS; i += 64)
+				rte_acl_classify(ctx, &amp;bdata[i], &amp;bres[i], 64, 1);
+			cyc[r] = rte_rdtsc_precise() - s;
+		}
+		qsort(cyc, RUNS, sizeof(cyc[0]), cmp_u64);
+		int same = 1;
+		if (!have_ref) { memcpy(ref, bres, sizeof(ref)); have_ref = 1; }
+		else same = memcmp(ref, bres, sizeof(ref)) == 0;
+		printf(&quot;  %-10s %-4d %12.1f  (%.1f, %.1f)   %s\n&quot;, alg[k].n, 0,
+		       (double)cyc[RUNS / 2] / BIG_PKTS, (double)cyc[0] / BIG_PKTS,
+		       (double)cyc[RUNS - 1] / BIG_PKTS, same ? &quot;yes&quot; : &quot;NO&quot;);
+	}
+	unsigned hits = 0;
+	for (int i = 0; i &lt; BIG_PKTS; i++)
+		hits += ref[i] != 0;
+	printf(&quot;  %u of %d packets matched a rule\n&quot;, hits, BIG_PKTS);
+	rte_acl_free(ctx);
+}
+
+int main(int argc, char **argv)
+{
+	int ret = rte_eal_init(argc, argv);
+	if (ret &lt; 0)
+		rte_exit(EXIT_FAILURE, &quot;EAL init failed\n&quot;);
+	int perf_only = (argc - ret &gt; 1 &amp;&amp; strcmp(argv[ret + 1], &quot;perf&quot;) == 0);
+
+	if (!perf_only)
+		small_demo();
+	big_demo(perf_only);
+	rte_eal_cleanup();
+	return 0;
+}</code></pre></details>
+    <details><summary>Full source: code/route_update_rcu.c</summary><pre data-lines><code class="language-c">/* SPDX-License-Identifier: BSD-3-Clause
+ *
+ * route_update_rcu.c - change routes while another lcore is looking them up.
+ *
+ * Writer (main lcore): forever add and delete 10.0.k.128/25 (k = 0..63) on
+ *   top of the permanent routes 10.0.k.0/24. Every /25 add allocates a tbl8
+ *   group, every delete frees it. The LPM has only 4 tbl8 groups, so a freed
+ *   group is reused for a different k almost immediately.
+ * Reader (lcore 1): looks up 10.0.k.x (x &gt;= 128). The only correct answers
+ *   are 1000+k (the /24) or 2000+k (the /25). Anything else is a lookup that
+ *   followed tbl24 into a tbl8 group which was freed and reused meanwhile.
+ *
+ * To make the race visible in a short run, the reader performs the same two
+ * reads as rte_lpm_lookup() (tbl24, then tbl8) with a short pause in
+ * between: the &quot;slow reader&quot;. Real lookups have the same window, only
+ * narrower.
+ *
+ * Modes (application argument after &quot;--&quot;):
+ *   none : no RCU. tbl8 groups are freed at once.        -&gt; wrong answers
+ *   none-real : no RCU, and the reader calls the real rte_lpm_lookup()
+ *   dq   : rte_lpm_rcu_qsbr_add(), RTE_LPM_QSBR_MODE_DQ:  freed groups wait
+ *          in a defer queue until the reader reports quiescent.
+ *   sync : RTE_LPM_QSBR_MODE_SYNC: delete blocks until the reader is
+ *          quiescent (rte_rcu_qsbr_synchronize).
+ *
+ * Run: ./route_update_rcu -l 0-1 --no-pci --no-huge -m 256 --file-prefix=ch18-rcu -- dq
+ */
+#include &lt;stdio.h&gt;
+#include &lt;stdlib.h&gt;
+#include &lt;string.h&gt;
+#include &lt;inttypes.h&gt;
+
+#include &lt;rte_eal.h&gt;
+#include &lt;rte_lcore.h&gt;
+#include &lt;rte_launch.h&gt;
+#include &lt;rte_ip.h&gt;
+#include &lt;rte_lpm.h&gt;
+#include &lt;rte_rcu_qsbr.h&gt;
+#include &lt;rte_malloc.h&gt;
+#include &lt;rte_cycles.h&gt;
+#include &lt;rte_random.h&gt;
+#include &lt;rte_pause.h&gt;
+#include &lt;rte_stdatomic.h&gt;
+
+#define NB_K       64
+#define RUN_SEC    2
+#define BATCH      64         /* lookups between two quiescent reports */
+#define SLOW_PAUSE 64         /* rte_pause() calls between the two reads */
+
+static struct rte_lpm *lpm;
+static struct rte_rcu_qsbr *qsv;          /* NULL in mode &quot;none&quot; */
+static RTE_ATOMIC(int) stop;
+static int real_lookup;                   /* mode &quot;none-real&quot;: rte_lpm_lookup() */
+
+struct reader_stats { uint64_t lookups, ok24, ok25, wrong, miss; };
+static struct reader_stats rs;
+
+/* rte_lpm_lookup(), split into its two loads, with a pause in between. */
+static int slow_lookup(uint32_t ip, uint32_t *nh)
+{
+	struct rte_lpm_tbl_entry e;
+	e.val = rte_atomic_load_explicit(&amp;lpm-&gt;tbl24[ip &gt;&gt; 8].val,
+					 rte_memory_order_relaxed);
+	if (e.valid &amp;&amp; e.valid_group) {
+		for (int i = 0; i &lt; SLOW_PAUSE; i++)   /* widen the race window */
+			rte_pause();
+		uint32_t idx = e.next_hop * RTE_LPM_TBL8_GROUP_NUM_ENTRIES + (ip &amp; 0xff);
+		e.val = rte_atomic_load_explicit(&amp;lpm-&gt;tbl8[idx].val,
+						 rte_memory_order_relaxed);
+	}
+	*nh = e.next_hop;
+	return e.valid ? 0 : -ENOENT;
+}
+
+static int reader(void *arg __rte_unused)
+{
+	const unsigned int tid = 0;               /* our RCU thread id */
+	if (qsv != NULL) {
+		rte_rcu_qsbr_thread_register(qsv, tid);
+		rte_rcu_qsbr_thread_online(qsv, tid);
+	}
+	while (!rte_atomic_load_explicit(&amp;stop, rte_memory_order_relaxed)) {
+		for (int i = 0; i &lt; BATCH; i++) {
+			uint32_t k = rte_rand() % NB_K, nh;
+			uint32_t ip = RTE_IPV4(10, 0, k, 128 + rte_rand() % 128);
+			rs.lookups++;
+			int r = real_lookup ? rte_lpm_lookup(lpm, ip, &amp;nh)
+					    : slow_lookup(ip, &amp;nh);
+			if (r != 0)
+				rs.miss++;                    /* the /24 always exists! */
+			else if (nh == 1000 + k)
+				rs.ok24++;
+			else if (nh == 2000 + k)
+				rs.ok25++;
+			else
+				rs.wrong++;                   /* another k&#x27;s route */
+		}
+		/* &quot;I hold no references into the LPM tables right now&quot; */
+		if (qsv != NULL)
+			rte_rcu_qsbr_quiescent(qsv, tid);
+	}
+	if (qsv != NULL) {
+		rte_rcu_qsbr_thread_offline(qsv, tid);
+		rte_rcu_qsbr_thread_unregister(qsv, tid);
+	}
+	return 0;
+}
+
+int main(int argc, char **argv)
+{
+	int ret = rte_eal_init(argc, argv);
+	if (ret &lt; 0)
+		rte_exit(EXIT_FAILURE, &quot;EAL init failed\n&quot;);
+	const char *mode = argc - ret &gt; 1 ? argv[ret + 1] : &quot;dq&quot;;
+	if (rte_lcore_count() &lt; 2)
+		rte_exit(EXIT_FAILURE, &quot;need 2 lcores (-l 0-1)\n&quot;);
+
+	struct rte_lpm_config lc = { .max_rules = 256, .number_tbl8s = 4 };
+	lpm = rte_lpm_create(&quot;ch18_rcu&quot;, SOCKET_ID_ANY, &amp;lc);
+	if (lpm == NULL)
+		rte_exit(EXIT_FAILURE, &quot;rte_lpm_create failed\n&quot;);
+	for (uint32_t k = 0; k &lt; NB_K; k++)
+		rte_lpm_add(lpm, RTE_IPV4(10, 0, k, 0), 24, 1000 + k);
+
+	real_lookup = strcmp(mode, &quot;none-real&quot;) == 0;
+	if (strncmp(mode, &quot;none&quot;, 4) != 0) {
+		/* one reader thread -&gt; QSBR variable sized for 1 thread */
+		size_t sz = rte_rcu_qsbr_get_memsize(1);
+		qsv = rte_zmalloc(&quot;ch18_qsbr&quot;, sz, RTE_CACHE_LINE_SIZE);
+		rte_rcu_qsbr_init(qsv, 1);
+		struct rte_lpm_rcu_config rc = {
+			.v = qsv,
+			.mode = strcmp(mode, &quot;sync&quot;) == 0 ? RTE_LPM_QSBR_MODE_SYNC
+							  : RTE_LPM_QSBR_MODE_DQ,
+			/* dq_size, reclaim_thd, reclaim_max: 0 = library defaults */
+		};
+		if (rte_lpm_rcu_qsbr_add(lpm, &amp;rc) != 0)
+			rte_exit(EXIT_FAILURE, &quot;rte_lpm_rcu_qsbr_add failed\n&quot;);
+	}
+	if (real_lookup)
+		printf(&quot;mode=%s: 4 tbl8 groups, %d /24 routes, reader uses rte_lpm_lookup(), %d s\n&quot;,
+		       mode, NB_K, RUN_SEC);
+	else
+		printf(&quot;mode=%s: 4 tbl8 groups, %d /24 routes, reader pauses %d x rte_pause() &quot;
+		       &quot;between its two reads, %d s\n&quot;, mode, NB_K, SLOW_PAUSE, RUN_SEC);
+
+	unsigned int rd = rte_get_next_lcore(-1, 1, 0);
+	rte_eal_remote_launch(reader, NULL, rd);
+
+	uint64_t adds = 0, dels = 0, enospc = 0, k = 0;
+	uint64_t end = rte_get_timer_cycles() + RUN_SEC * rte_get_timer_hz();
+	uint64_t t0 = rte_rdtsc();
+	while (rte_get_timer_cycles() &lt; end) {
+		uint32_t kk = k++ % NB_K;
+		int r = rte_lpm_add(lpm, RTE_IPV4(10, 0, kk, 128), 25, 2000 + kk);
+		if (r == -ENOSPC) {        /* all groups busy or waiting for readers */
+			enospc++;
+			continue;
+		}
+		adds++;
+		if (rte_lpm_delete(lpm, RTE_IPV4(10, 0, kk, 128), 25) == 0)
+			dels++;
+	}
+	uint64_t wcyc = rte_rdtsc() - t0;
+	rte_atomic_store_explicit(&amp;stop, 1, rte_memory_order_relaxed);
+	rte_eal_mp_wait_lcore();
+
+	printf(&quot;  writer: %&quot; PRIu64 &quot; add+delete pairs (%.0f cycles per pair), %&quot; PRIu64
+	       &quot; adds refused with -ENOSPC\n&quot;, dels, (double)wcyc / (adds ? adds : 1), enospc);
+	printf(&quot;  reader: %&quot; PRIu64 &quot; lookups: %&quot; PRIu64 &quot; via /24, %&quot; PRIu64 &quot; via /25, &quot;
+	       &quot;%&quot; PRIu64 &quot; WRONG next hop, %&quot; PRIu64 &quot; false MISS\n&quot;,
+	       rs.lookups, rs.ok24, rs.ok25, rs.wrong, rs.miss);
+	printf(&quot;  verdict: %s\n&quot;, rs.wrong + rs.miss == 0 ? &quot;every answer was correct&quot;
+		: &quot;readers saw a recycled tbl8 group&quot;);
+
+	rte_lpm_free(lpm);
+	rte_free(qsv);
+	rte_eal_cleanup();
+	return 0;
+}</code></pre></details>
+    <details><summary>code/Makefile</summary><pre data-lines><code class="language-make"># SPDX-License-Identifier: BSD-3-Clause
+# Chapter 18 Makefile. Run &quot;source &lt;dpdk-env.sh&gt;&quot; first so that pkg-config
+# finds libdpdk.pc and DPDK_SRC points to the 26.11 source tree.
+#
+#   make          build the chapter programs, the exercise solutions and
+#                 dpdk-test-fib / dpdk-test-acl (built from $DPDK_SRC/app)
+#   make clean
+
+PKGCONF ?= pkg-config
+
+ifneq ($(shell $(PKGCONF) --exists libdpdk &amp;&amp; echo 0),0)
+$(error &quot;no installation of DPDK found (is PKG_CONFIG_PATH set?)&quot;)
+endif
+
+# ALLOW_EXPERIMENTAL_API: rte_fib_rcu_qsbr_add() is experimental in 26.11.
+CFLAGS += -O2 -g -Wall -Wextra -DALLOW_EXPERIMENTAL_API $(shell $(PKGCONF) --cflags libdpdk)
+LDLIBS  = $(shell $(PKGCONF) --libs --static libdpdk) -lpthread
+
+APPS  = dir24_visual lpm_fib acl_5tuple route_update_rcu
+SOLS  = routes100k dns_acl rib_walk
+TOOLS = dpdk-test-fib dpdk-test-acl
+
+all: $(APPS) $(SOLS) $(TOOLS)
+
+%: %.c
+	$(CC) $(CFLAGS) $&lt; -o $@ $(LDLIBS)
+
+%: solutions/%.c
+	$(CC) $(CFLAGS) $&lt; -o $@ $(LDLIBS)
+
+# The DPDK build here enabled only a few apps, so the two benchmark tools are
+# compiled straight from their single source file. test-fib includes
+# rte_os_shim.h, which lives in lib/eal/linux/include (not installed).
+ifeq ($(DPDK_SRC),)
+$(TOOLS):
+	@echo &quot;DPDK_SRC is not set: cannot build $@&quot;; false
+else
+dpdk-test-fib: $(DPDK_SRC)/app/test-fib/main.c
+	$(CC) -O2 -DALLOW_EXPERIMENTAL_API -I$(DPDK_SRC)/lib/eal/linux/include \
+		$(shell $(PKGCONF) --cflags libdpdk) $&lt; -o $@ $(LDLIBS)
+
+dpdk-test-acl: $(DPDK_SRC)/app/test-acl/main.c
+	$(CC) -O2 -DALLOW_EXPERIMENTAL_API \
+		$(shell $(PKGCONF) --cflags libdpdk) $&lt; -o $@ $(LDLIBS)
+endif
+
+clean:
+	rm -f $(APPS) $(SOLS) $(TOOLS) *.pcap acl_big_rule acl_big_trace
+
+.PHONY: all clean</code></pre></details>
+    <details><summary>code/run.sh</summary><pre data-lines><code class="language-bash">#!/usr/bin/env bash
+# SPDX-License-Identifier: BSD-3-Clause
+# Chapter 18: build and run every example, the prebuilt l3fwd in four lookup
+# modes, dpdk-test-fib / dpdk-test-acl (built from app/ sources) and the
+# exercise solutions.
+#
+# To refresh the captured output:
+#     ./run.sh 2&gt;&amp;1 | tee expected_output.txt
+#
+# All runs: --no-pci, --no-huge, -m &lt;= 256 for chapter code (l3fwd em mode
+# needs -m 1024 of ordinary memory: its hash has 4M entries), unique
+# --file-prefix=ch18-*, timeout -s INT. Only net_pcap vdevs are used: no
+# veths, taps or hugepages. Timings come from a shared 4-vCPU VM and are
+# printed as median (min, max) of 5 runs.
+set -u
+cd &quot;$(dirname &quot;$0&quot;)&quot;
+
+ENV_SH=${ENV_SH:-/tmp/claude-0/-home-user-ai-lab/fae9d2b5-bcbe-5be9-a4f0-08ae6c821ee6/scratchpad/dpdk-env.sh}
+# shellcheck disable=SC1090
+[ -f &quot;$ENV_SH&quot; ] &amp;&amp; source &quot;$ENV_SH&quot;
+: &quot;${DPDK_SRC:?DPDK_SRC must point to the DPDK 26.11 source tree}&quot;
+E=$DPDK_SRC/build/examples
+
+PREFIXES=&quot;ch18-dir ch18-lpm ch18-acl ch18-rcu ch18-l3 ch18-tf ch18-ta ch18-r100k ch18-dns ch18-rib&quot;
+GENERATED=&quot;in.pcap em.pcap out0_*.pcap out1_*.pcap acl_big_rule acl_big_trace l3fwd_*.log&quot;
+cleanup() {
+	for p in $PREFIXES; do
+		rm -rf &quot;/var/run/dpdk/$p&quot; &quot;/run/dpdk/$p&quot;
+		rm -f /dev/hugepages/&quot;$p&quot;map_* 2&gt;/dev/null
+	done
+	# shellcheck disable=SC2086
+	rm -f $GENERATED
+}
+trap cleanup EXIT INT TERM
+
+make -s all || { echo &quot;build failed&quot;; exit 1; }
+
+# run &lt;bin&gt; &lt;args...&gt;: echo the command, run it bounded, strip ANSI colour
+# codes and the EAL start-up lines (identical for every run)
+run() {
+	local bin=$1; shift
+	echo
+	echo &quot;\$ $bin $*&quot;
+	timeout -s INT -k 5 30 stdbuf -oL &quot;$bin&quot; &quot;$@&quot; 2&gt;&amp;1 \
+		| sed &#x27;s/\x1b\[[0-9;]*m//g&#x27; \
+		| grep -v &#x27;^EAL: \(Detected\|Selected\|Multi-process\)&#x27;
+	local rc=${PIPESTATUS[0]}
+	[ &quot;$rc&quot; -ne 0 ] &amp;&amp; echo &quot;[exit status $rc]&quot;
+	return 0
+}
+
+EAL=&quot;--no-pci --no-huge -m 256&quot;
+
+echo &quot;=== 1. DIR-24-8 x-ray: tbl24/tbl8 writes and lookup walks ===&quot;
+run ./dir24_visual -l 0 $EAL --file-prefix=ch18-dir
+
+echo
+echo &quot;=== 2. LPM vs FIB vs RIB: same routes, same answers, memory, cost ===&quot;
+run ./lpm_fib -l 0 $EAL --file-prefix=ch18-lpm
+echo
+echo &quot;--- 2b. the timings again with AVX-512 allowed (FIB vector lookup) ---&quot;
+run ./lpm_fib -l 0 $EAL --file-prefix=ch18-lpm --force-max-simd-bitwidth=512 -- perf
+
+echo
+echo &quot;=== 3. ACL: 5-tuple fields, two categories, every classify algorithm ===&quot;
+run ./acl_5tuple -l 0 $EAL --file-prefix=ch18-acl
+echo
+echo &quot;--- 3b. the timings again with --force-max-simd-bitwidth=512 ---&quot;
+run ./acl_5tuple -l 0 $EAL --file-prefix=ch18-acl --force-max-simd-bitwidth=512 -- perf
+
+echo
+echo &quot;=== 4. Route updates during lookups: no RCU vs RCU (defer queue / sync) ===&quot;
+for mode in none none-real dq sync; do
+	run ./route_update_rcu -l 0-1 $EAL --file-prefix=ch18-rcu -- $mode
+done
+
+echo
+echo &quot;=== 5. Prebuilt l3fwd on two net_pcap ports: lpm, fib, acl, em ===&quot;
+python3 -I gen_pcap.py in.pcap 1000          # UDP to 198.18.{0,1,2,3}.x
+python3 -I solutions/mkpcap_em.py em.pcap 1000
+echo &quot;in.pcap: 1000 UDP packets, dst 198.18.{0..3}.x, sport 1000-1049, dport 2000-2006, ttl 64&quot;
+l3fwd() {   # l3fwd &lt;mode&gt; &lt;mem&gt; &lt;rx pcap&gt; [extra l3fwd args...]
+	local mode=$1 mem=$2 pcap=$3; shift 3
+	echo
+	echo &quot;\$ \$E/dpdk-l3fwd -l 1 --no-pci --no-huge -m $mem --file-prefix=ch18-l3 \\&quot;
+	echo &quot;    --vdev=net_pcap0,rx_pcap=$pcap,tx_pcap=out0_$mode.pcap \\&quot;
+	echo &quot;    --vdev=net_pcap1,rx_pcap=$pcap,tx_pcap=out1_$mode.pcap \\&quot;
+	echo &quot;    -- -p 0x3 --config=&#x27;(0,0,1),(1,0,1)&#x27; --lookup=${mode%%-*} $* \\&quot;
+	echo &quot;       --parse-ptype --disable-rss --relax-rx-offload&quot;
+	timeout -s INT -k 5 4 &quot;$E/dpdk-l3fwd&quot; -l 1 --no-pci --no-huge -m &quot;$mem&quot; \
+		--file-prefix=ch18-l3 --log-level=lib.eal:error \
+		--vdev=net_pcap0,rx_pcap=&quot;$pcap&quot;,tx_pcap=out0_&quot;$mode&quot;.pcap \
+		--vdev=net_pcap1,rx_pcap=&quot;$pcap&quot;,tx_pcap=out1_&quot;$mode&quot;.pcap \
+		-- -p 0x3 --config=&#x27;(0,0,1),(1,0,1)&#x27; --lookup=&quot;${mode%%-*}&quot; &quot;$@&quot; \
+		--parse-ptype --disable-rss --relax-rx-offload &gt; l3fwd_&quot;$mode&quot;.log 2&gt;&amp;1
+	grep -E &#x27;Adding route|L3FWDACL|^.[0-9]:|alg=|num_tries|L3FWD: Missing|error|Error|Cannot|failed&#x27; \
+		l3fwd_&quot;$mode&quot;.log | head -16
+	echo &quot;--- packets written per TX port (dst MAC, dst /24, TTL): count&quot;
+	python3 -I pcap_summary.py out0_&quot;$mode&quot;.pcap out1_&quot;$mode&quot;.pcap
+}
+echo
+echo &quot;--- why the vdev flags: lpm WITHOUT --relax-rx-offload and --parse-ptype ---&quot;
+neg() {   # neg &lt;extra args...&gt;: l3fwd lpm with only the given flags
+	echo &quot;\$ \$E/dpdk-l3fwd ...same EAL args... -- -p 0x3 --config=&#x27;(0,0,1),(1,0,1)&#x27; --lookup=lpm $*&quot;
+	timeout -s INT -k 5 4 &quot;$E/dpdk-l3fwd&quot; -l 1 --no-pci --no-huge -m 256 --file-prefix=ch18-l3 \
+		--log-level=lib.eal:error \
+		--vdev=net_pcap0,rx_pcap=in.pcap,tx_pcap=out0_x.pcap \
+		--vdev=net_pcap1,rx_pcap=in.pcap,tx_pcap=out1_x.pcap \
+		-- -p 0x3 --config=&#x27;(0,0,1),(1,0,1)&#x27; --lookup=lpm &quot;$@&quot; 2&gt;&amp;1 \
+		| grep -E &#x27;does not support|Cannot configure|ptype|requested Rx offloads|Warning: modified|exiting&#x27; | grep -v &#x27;^Port 1&#x27; \
+		| sed &#x27;s/^Initializing port 0 ... //; s/^Creating queues.*Port 0 modified/Port 0 modified/&#x27; | head -8
+	echo &quot;[exit status ${PIPESTATUS[0]}]&quot;
+	rm -f out0_x.pcap out1_x.pcap
+}
+neg --disable-rss
+neg --disable-rss --relax-rx-offload
+echo
+echo &quot;--- the four lookup modes, all with --parse-ptype --disable-rss --relax-rx-offload ---&quot;
+l3fwd lpm 256 in.pcap
+l3fwd fib 256 in.pcap
+l3fwd acl 256 in.pcap --rule_ipv4=acl_rules_v4.txt --rule_ipv6=acl_rules_v6.txt
+l3fwd em 1024 in.pcap
+l3fwd em-hit 1024 em.pcap
+echo
+echo &quot;--- l3fwd with -m 256 in em mode (the 4M-entry hash does not fit) ---&quot;
+timeout -s INT -k 5 4 &quot;$E/dpdk-l3fwd&quot; -l 1 --no-pci --no-huge -m 256 --file-prefix=ch18-l3 \
+	--log-level=lib.eal:error \
+	--vdev=net_pcap0,rx_pcap=in.pcap,tx_pcap=out0_x.pcap \
+	--vdev=net_pcap1,rx_pcap=in.pcap,tx_pcap=out1_x.pcap \
+	-- -p 0x3 --config=&#x27;(0,0,1),(1,0,1)&#x27; --lookup=em --parse-ptype --disable-rss \
+	--relax-rx-offload 2&gt;&amp;1 | grep -iE &#x27;error|cannot|unable|fail&#x27; | head -3
+rm -f out0_x.pcap out1_x.pcap
+
+echo
+echo &quot;=== 6. dpdk-test-fib and dpdk-test-acl, built from \$DPDK_SRC/app ===&quot;
+# test-fib prints one &quot;AVG ... add/delete&quot; line per 10% of the routes; join
+# each run of them onto one line, and drop the per-depth histogram
+run ./dpdk-test-fib -l 0 $EAL --file-prefix=ch18-tf -- -n 10000 -l 100000 -g 8192 -c -d 0:0 \
+	| grep -v &#x27;depth /&#x27; | awk &#x27;
+	function flush() { if (k != &quot;&quot;) { print k &quot; (cycles, per 10% of the routes):&quot; v; k = &quot;&quot;; v = &quot;&quot; } }
+	/^AVG (FIB|LPM) (add|delete) / { kk = $1 &quot; &quot; $2 &quot; &quot; $3; if (kk != k) { flush(); k = kk }; v = v &quot; &quot; $4; next }
+	{ flush(); print }
+	END { flush() }&#x27;
+python3 -I gen_acl_input.py acl_big_rule acl_big_trace 2000 65536
+echo
+echo &quot;acl_big_rule: 2000 random IPv4 5-tuple rules; acl_big_trace: 65536 packets&quot;
+for alg in scalar sse avx2 avx512x16; do
+	run ./dpdk-test-acl -l 0 $EAL --file-prefix=ch18-ta -- --rulesf=acl_big_rule \
+		--tracef=acl_big_trace --iter=5 --verbose=0 --alg=$alg | grep -E &#x27;^\$|search_ip5tuples|exit&#x27;
+done
+run ./dpdk-test-acl -l 0 $EAL --file-prefix=ch18-ta --force-max-simd-bitwidth=512 -- \
+	--rulesf=acl_big_rule --tracef=acl_big_trace --iter=5 --verbose=0 --alg=avx512x32 \
+	| grep -E &#x27;^\$|search_ip5tuples|exit&#x27;
+run ./dpdk-test-acl -l 0 $EAL --file-prefix=ch18-ta -- --rulesf=acl_big_rule \
+	--tracef=acl_big_trace --iter=5 --verbose=0 --alg=avx512x32 | grep -E &#x27;^\$|search_ip5tuples|exit&#x27;
+
+echo
+echo &quot;=== 7. Exercise solutions ===&quot;
+run ./routes100k -l 0 $EAL --file-prefix=ch18-r100k
+run ./dns_acl -l 0 --no-pci --no-huge -m 64 --file-prefix=ch18-dns
+run ./rib_walk -l 0 --no-pci --no-huge -m 64 --file-prefix=ch18-rib</code></pre></details>
+
+    <!-- ===================== PITFALLS ===================== -->
+    <h2 id="pitfalls">Common pitfalls</h2>
+    <ul>
+      <li><strong>Routes never match, or the wrong one does</strong>: byte order. LPM/FIB/RIB take host-order addresses; packet headers are network order (<code>rte_be_to_cpu_32(ip-&gt;dst_addr)</code>), unless the FIB has <code>RTE_FIB_F_LOOKUP_NETWORK_ORDER</code>. ACL is the opposite: host-order rules, network-order input.</li>
+      <li><strong><code>rte_lpm_add</code> returns -28 (<code>-ENOSPC</code>)</strong> for some /25../32 routes: every tbl8 group is used (one per /24 that holds a longer route). Size <code>number_tbl8s</code> for your table; with RCU in DQ mode also leave room for groups waiting in the defer queue.</li>
+      <li><strong>Next hops above 16M come back wrong</strong>: LPM next hops are 24 bits and <code>rte_lpm_add</code> does not check (we stored 0x1000005 and read back 0x5). FIB checks and returns <code>-EINVAL</code>; its limit is 2<sup>8&middot;nh_sz&minus;1</sup>&minus;1.</li>
+      <li><strong>Bulk results look like garbage</strong>: <code>rte_lpm_lookup_bulk</code> sets <code>RTE_LPM_LOOKUP_SUCCESS</code> (bit 24) in each hit. Test the bit and mask with 0x00ffffff (our exercise 1 compared 1M results wrongly until we did).</li>
+      <li><strong>Misses are not errors in FIB</strong>: <code>rte_fib_lookup_bulk</code> returns <code>default_nh</code>; pick a value that cannot be a real next hop (l3fwd uses 999).</li>
+      <li><strong>Create fails with <code>-m 256</code></strong>: every LPM or DIR24_8 FIB costs 64 MiB (4 B entries) before you add a route; an LPM6 or FIB6 with many tbl8 groups costs more. l3fwd <code>em</code> needs <code>-m 1024</code>.</li>
+      <li><strong>Rare wrong next hops while routes change</strong>: deleting routes under live lookups without <code>rte_lpm_rcu_qsbr_add</code> / <code>rte_fib_rcu_qsbr_add</code>. Measured above with the real lookup function.</li>
+      <li><strong><code>rte_acl_classify</code> returns -22</strong>: <code>categories</code> must be 1 or a multiple of 4, and the results array must hold <code>num &times; categories</code> entries.</li>
+      <li><strong>ACL rule added but not applied</strong>: rules are compiled by <code>rte_acl_build</code>; anything added later is ignored until the next build. Use a new context and an RCU pointer swap for live updates.</li>
+      <li><strong>A rule with userdata 0</strong> is indistinguishable from "no match".</li>
+      <li><strong><code>rte_acl_build</code> returns -34 (<code>-ERANGE</code>)</strong>: the rule set does not fit <code>max_size</code>. Raise it, or 0 for no limit.</li>
+      <li><strong>AVX-512 paths not used</strong>: the EAL limits SIMD to 256 bits by default; pass <code>--force-max-simd-bitwidth=512</code> (and measure: on random addresses the FIB vector path was slower here).</li>
+      <li><strong>l3fwd exits at start-up on a vdev</strong>: add <code>--relax-rx-offload</code> ("does not support Rx offloads IPV4_CKSUM,UDP_CKSUM,TCP_CKSUM") and <code>--parse-ptype</code> ("port 0 cannot parse packet type").</li>
+      <li><strong>l3fwd em mode never forwards</strong>: <code>em_default_v4.cfg</code> lists the <em>destination</em> address first (<code>CB_FLD_DST_ADDR, CB_FLD_SRC_ADDR</code> in <code>em_route_parse.c</code>). Our first EM pcap had them swapped and every packet missed.</li>
+    </ul>
+
+    <!-- ===================== CHECK ===================== -->
+    <h2 id="check">Check your understanding</h2>
+    <div class="quiz" data-quiz>
+      <div class="quiz-head">Five questions</div>
+      <div class="q" data-answer="1" data-explain="The /23 covers 2^(24-23) = 2 tbl24 entries, so it is expanded into both of them; no tbl8 group is needed for prefixes of /24 or shorter.">
+        <div class="q-text">You add 192.0.2.0/23 to an empty <code>rte_lpm</code>. How many entries are written?</div>
+        <div class="q-opts">
+          <button class="q-opt">1 tbl24 entry and 1 tbl8 group</button>
+          <button class="q-opt">2 tbl24 entries</button>
+          <button class="q-opt">512 tbl8 entries</button>
+        </div>
+      </div>
+      <div class="q" data-answer="2" data-explain="The /25 lives in a tbl8 group; the /24 still has its depth-24 entries in that group, so the group holds only one route again. LPM copies that value back into tbl24, clears valid_group and frees the group.">
+        <div class="q-text">A tbl24 entry points to tbl8 group 3, which holds a /24 (lower half) and a /25 (upper half). You delete the /25. What happens?</div>
+        <div class="q-opts">
+          <button class="q-opt">The upper 128 entries become invalid; tbl24 still points to group 3</button>
+          <button class="q-opt">Nothing until rte_lpm_delete_all()</button>
+          <button class="q-opt">The upper half gets the /24's next hop, tbl24 gets the /24 entry back, and group 3 is freed</button>
+        </div>
+      </div>
+      <div class="q" data-answer="0" data-explain="tbl24 is updated before the group is freed, so new lookups are safe; the danger is a lookup that has already read the old tbl24 entry and reads tbl8 after the group has been reused. RCU delays reuse until such readers are quiescent.">
+        <div class="q-text">Why do LPM/FIB route deletes need RCU, even though every entry write is atomic?</div>
+        <div class="q-opts">
+          <button class="q-opt">A lookup can read tbl24, then read a tbl8 group that was freed and reused in between</button>
+          <button class="q-opt">Because 32-bit stores can tear on x86</button>
+          <button class="q-opt">Because rte_lpm_delete allocates memory</button>
+        </div>
+      </div>
+      <div class="q" data-answer="1" data-explain="Rules are given in host order and converted by the build; classify reads raw packet bytes, which are big endian. LPM/FIB are the other way round.">
+        <div class="q-text">For <code>rte_acl</code>, which byte order is right?</div>
+        <div class="q-opts">
+          <button class="q-opt">Rules and input both in network order</button>
+          <button class="q-opt">Rules in host order, input in network order</button>
+          <button class="q-opt">Rules in network order, input in host order</button>
+        </div>
+      </div>
+      <div class="q" data-answer="2" data-explain="LPM returns 198.18.2.0/24 -> port 2, which is not in -p 0x3, so l3fwd replaces it with the RX port. Nothing is dropped; the TTL is still decremented.">
+        <div class="q-text">l3fwd runs with <code>-p 0x3</code> and the default routes. A packet to 198.18.2.9 arrives on port 1. Where does it go?</div>
+        <div class="q-opts">
+          <button class="q-opt">Dropped: port 2 is not enabled</button>
+          <button class="q-opt">Port 0, the first enabled port</button>
+          <button class="q-opt">Back out of port 1, with TTL decremented</button>
+        </div>
+      </div>
+      <div class="controls"><button class="btn small quiz-reset" type="button">Reset</button></div>
+    </div>
+
+    <!-- ===================== EXERCISES ===================== -->
+    <h2 id="exercises">Exercises</h2>
+    <div class="exercise">
+      <div class="box-title">Exercise 1 <span class="tag easy">easy</span></div>
+      <p>Add 100,000 random routes (mostly /24, some shorter, 5% longer than /24) to an <code>rte_lpm</code> and a DIR24_8 <code>rte_fib</code> (4-byte next hops). Compare add time, heap memory and bulk lookup cost, and check that both give the same answers.</p>
+      <details><summary>Hint</summary><p>Build the two tables one after the other and free the first, or they will not both fit in <code>-m 256</code>. Size <code>number_tbl8s</code>/<code>num_tbl8</code> for the number of /24s that hold a longer route. Remember the success bit in <code>rte_lpm_lookup_bulk</code> results.</p></details>
+      <details><summary>Solution and real output</summary><p>See <code>code/solutions/routes100k.c</code>.</p><div class="terminal" data-copy>
+  <div class="term-bar"><span class="title">code/expected_output.txt</span></div>
+<pre><span class="prompt">$ </span><span class="cmd">./routes100k -l 0 --no-pci --no-huge -m 256 --file-prefix=ch18-r100k</span>
+LPM  (8192 tbl8 groups)      add  17946 cyc/route  heap   72.8 MiB  lookup  12.8 cyc (min 12.6, max 20.8)
+FIB  DIR24_8 4B (8192 tbl8)  add   1217 cyc/route  heap   86.2 MiB  lookup  12.5 cyc (min 12.1, max 24.7)
+<span class="hl">lookups that differ between LPM and FIB: 0 of 1048576</span></pre>
+</div></details>
+    </div>
+    <div class="exercise">
+      <div class="box-title">Exercise 2 <span class="tag medium">medium</span></div>
+      <p>Write an ACL rule set that implements "drop UDP to port 53, except from 10.0.0.0/8" and test it with four packets: UDP from outside, UDP from 10/8, TCP to 53, UDP to 123.</p>
+      <details><summary>Hint</summary><p>Two rules in one category. The exception must have the higher priority. Leave unmatched packets with result 0 (forward).</p></details>
+      <details><summary>Solution and real output</summary><p>See <code>code/solutions/dns_acl.c</code>.</p><div class="terminal" data-copy>
+  <div class="term-bar"><span class="title">code/expected_output.txt</span></div>
+<pre><span class="prompt">$ </span><span class="cmd">./dns_acl -l 0 --no-pci --no-huge -m 64 --file-prefix=ch18-dns</span>
+build: 0
+<span class="err">  udp 203.0.113.5 -&gt; :53     -&gt; DROP</span>
+<span class="ok">  udp 10.9.8.7    -&gt; :53     -&gt; ALLOW (exception)</span>
+  tcp 203.0.113.5 -&gt; :53     -&gt; no match (forward)
+  udp 203.0.113.5 -&gt; :123    -&gt; no match (forward)</pre>
+</div></details>
+    </div>
+    <div class="exercise">
+      <div class="box-title">Exercise 3 <span class="tag medium">medium</span></div>
+      <p>Make l3fwd's <code>em</code> mode hit: generate a pcap whose 5-tuples match <code>examples/l3fwd/em_default_v4.cfg</code> and check with <code>pcap_summary.py</code> that 198.18.0.x and 198.18.1.x leave by ports 0 and 1.</p>
+      <details><summary>Hint</summary><p>Read <code>em_route_parse.c</code> to get the column order right, and run with <code>-m 1024</code>.</p></details>
+      <details><summary>Solution</summary><div class="code-block">
+  <div class="code-head"><span class="file">code/solutions/mkpcap_em.py (excerpt)</span><span class="lang">bash</span></div>
+<pre data-lines data-start="25"><code class="language-bash">out, n = sys.argv[1], int(sys.argv[2])
+with open(out, &#x27;wb&#x27;) as f:
+    f.write(struct.pack(&#x27;&lt;IHHiIII&#x27;, 0xa1b2c3d4, 2, 4, 0, 0, 65535, 1))
+    for i in range(n):
+        net = i % 4                       # 198.18.0..3 -&gt; ports 0..3 in the table
+        p = pkt([198, 18, net, 1], [198, 18, net, 0], 9, 9)   # src, dst
+        f.write(struct.pack(&#x27;&lt;IIII&#x27;, 0, i, len(p), len(p)) + p)</code></pre>
+</div><p>The <code>em</code> tab in section 7 shows the run with <code>em.pcap</code>: port 0 transmits the 198.18.0.x packets from both RX ports, port 1 the 198.18.1.x packets.</p></details>
+    </div>
+    <div class="exercise">
+      <div class="box-title">Exercise 4 <span class="tag stretch">stretch</span></div>
+      <p>Use <code>rte_rib_get_nxt()</code> to print every more-specific route under 10.0.0.0/8, then only the first level (<code>RTE_RIB_GET_NXT_COVER</code>). Store a metric in each node's extension area and print the chain of covering routes for 10.1.1.200 with <code>rte_rib_lookup_parent()</code>. Then do the same on the RIB inside a FIB (<code>rte_fib_get_rib</code>).</p>
+      <details><summary>Our version and its output</summary><p>See <code>code/solutions/rib_walk.c</code>.</p><div class="terminal" data-copy>
+  <div class="term-bar"><span class="title">code/expected_output.txt</span></div>
+<pre><span class="prompt">$ </span><span class="cmd">./rib_walk -l 0 --no-pci --no-huge -m 64 --file-prefix=ch18-rib</span>
+<span class="hl">RTE_RIB_GET_NXT_ALL under 10.0.0.0/8:</span>
+  10.1.1.128/25 nh=4 metric=40
+  10.1.1.0/24 nh=3 metric=30
+  10.1.0.0/16 nh=2 metric=20
+  10.2.0.0/16 nh=5 metric=50
+  10.200.3.0/24 nh=6 metric=60
+<span class="hl">RTE_RIB_GET_NXT_COVER under 10.0.0.0/8 (first level only):</span>
+  10.1.0.0/16 nh=2 metric=20
+  10.2.0.0/16 nh=5 metric=50
+  10.200.3.0/24 nh=6 metric=60
+<span class="hl">lookup 10.1.1.200 and its parents:</span>
+  10.1.1.128/25 nh=4 metric=40
+  10.1.1.0/24 nh=3 metric=30
+  10.1.0.0/16 nh=2 metric=20
+  10.0.0.0/8 nh=1 metric=10
+  0.0.0.0/0 nh=8 metric=80</pre>
+</div></details>
+    </div>
+
+    <!-- ===================== SUMMARY ===================== -->
+    <section class="summary-box">
+      <div class="box-title">Summary</div>
+      <ul>
+        <li>Routing is longest-prefix match. DIR-24-8 precomputes the answer into a 2<sup>24</sup>-entry tbl24 plus 256-entry tbl8 groups: one read for /24 and shorter, two reads otherwise, 64 MiB minimum.</li>
+        <li>Adds expand a prefix into every entry it covers without overwriting deeper entries; deletes re-expand the covering prefix, which is why LPM keeps a rules table and FIB a RIB.</li>
+        <li><code>rte_lpm</code>: 24-bit next hops, <code>-ENOENT</code> on miss, <code>lookup/bulk/x4</code>. <code>rte_lpm6</code> takes <code>struct rte_ipv6_addr</code>.</li>
+        <li><code>rte_rib</code> is the control-plane tree (lookup, parent, <code>get_nxt</code>, extension area); <code>rte_fib</code> owns a RIB and a pluggable data plane (DIR24_8 with 1-8 byte next hops, DUMMY; FIB6 TRIE), returns <code>default_nh</code> on a miss and has bulk lookups only.</li>
+        <li>Deletes under live lookups can hand a reader a recycled tbl8 group: measured here even with <code>rte_lpm_lookup()</code>. Attach QSBR with <code>rte_lpm_rcu_qsbr_add</code>/<code>rte_fib_rcu_qsbr_add</code> (DQ or SYNC).</li>
+        <li><code>rte_acl</code>: field definitions (type, size, offset, input_index), rules with priority, userdata and category mask, build then classify; host-order rules, network-order input; immutable after build; SIMD algorithms walk many packets in lockstep.</li>
+        <li><code>l3fwd</code> wires it together; on vdevs it needs <code>--parse-ptype</code> and <code>--relax-rx-offload</code>, and packets routed to disabled ports go back out of their RX port.</li>
+      </ul>
+    </section>
+
+    <section class="references">
+      <h2 id="references">References</h2>
+      <ol>
+        <li>Programmer's Guide, LPM Library <span class="src-path">doc/guides/prog_guide/lpm_lib.rst</span></li>
+        <li>Programmer's Guide, LPM6 Library <span class="src-path">doc/guides/prog_guide/lpm6_lib.rst</span></li>
+        <li>Programmer's Guide, RIB Library <span class="src-path">doc/guides/prog_guide/rib_lib.rst</span></li>
+        <li>Programmer's Guide, FIB Library <span class="src-path">doc/guides/prog_guide/fib_lib.rst</span></li>
+        <li>Programmer's Guide, Packet Classification and Access Control <span class="src-path">doc/guides/prog_guide/packet_classif_access_ctrl.rst</span></li>
+        <li>Sample Applications, L3 Forwarding <span class="src-path">doc/guides/sample_app_ug/l3_forward.rst</span></li>
+        <li><span class="src-path">lib/lpm/rte_lpm.h</span>, <span class="src-path">lib/lpm/rte_lpm.c</span> (tbl8_alloc, tbl8_free, delete_depth_big)</li>
+        <li><span class="src-path">lib/lpm/rte_lpm6.h</span>, <span class="src-path">lib/net/rte_ip6.h</span> (struct rte_ipv6_addr, RTE_IPV6)</li>
+        <li><span class="src-path">lib/rib/rte_rib.h</span>, <span class="src-path">lib/fib/rte_fib.h</span>, <span class="src-path">lib/fib/rte_fib6.h</span>, <span class="src-path">lib/fib/dir24_8.c</span></li>
+        <li><span class="src-path">lib/acl/rte_acl.h</span>, <span class="src-path">lib/acl/acl_bld.c</span>, <span class="src-path">lib/acl/acl_gen.c</span>, <span class="src-path">lib/acl/acl_run.h</span>, <span class="src-path">lib/acl/rte_acl.c</span></li>
+        <li><span class="src-path">lib/rcu/rte_rcu_qsbr.h</span> (QSBR, defer queues)</li>
+        <li><span class="src-path">examples/l3fwd/</span>: main.c, l3fwd_lpm.c/.h, l3fwd_fib.c, l3fwd_em.c, l3fwd_acl.c, l3fwd_lpm_sse.h, em_route_parse.c, *_default_v4.cfg</li>
+        <li><span class="src-path">app/test-fib/main.c</span>, <span class="src-path">app/test-acl/main.c</span> and <span class="src-path">app/test-acl/input/</span></li>
+        <li>Course research notes: <span class="src-path">research/07-packet-processing-libs.md</span>, <span class="src-path">research/07-examples/</span> (lpm_fib.c, acl_rules_v4.txt, gen_pcap.py, pcap_summary.py)</li>
+      </ol>
+    </section>
+
+    <nav class="chapter-nav" aria-label="Chapter navigation">
+      <a class="prev" href="../17-hash-exact-match/index.html"><span class="dir">&larr; Previous</span><span class="ttl">17 &middot; Exact-Match Lookup</span></a>
+      <a class="index" href="../../index.html">Course index</a>
+      <a class="next" href="../19-offloads-gso-gro-frag/index.html"><span class="dir">Next &rarr;</span><span class="ttl">19 &middot; Offloads and Packet Transforms</span></a>
+    </nav>
+  </main>
+</div>
+<footer class="site-footer">DPDK from Zero to Expert: Building Fast Packet Processing in User Space &middot; DPDK 26.11</footer>
+
+<script src="../../assets/course.js"></script>
+<script src="chapter18.js"></script>
+</body>
+</html>

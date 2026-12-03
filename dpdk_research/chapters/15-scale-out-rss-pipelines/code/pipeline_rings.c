@@ -361,7 +361,6 @@ main(int argc, char **argv)
 	rx_stage(rte_rdtsc() + seconds * rte_get_tsc_hz());
 	rte_eal_mp_wait_lcore();
 
-	printf("stage     packets          rate      busy     cost         input ring       ring-full       drops\n");
 	print_stage(&rx_st, "rx");
 	for (i = 0; i < nb_workers; i++)
 		print_stage(&wk_st[i], wk_st[i].name);

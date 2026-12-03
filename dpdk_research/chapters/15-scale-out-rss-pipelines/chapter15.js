@@ -301,7 +301,7 @@
       for (var q = 0; q < nq; q++) {
         var h = Math.min(130, cnt[q] / max * 120), x = 50 + q * (bw + 10);
         S.rect(svgH, x, 140 - h, bw, h, qcls(q));
-        S.text(svgH, x + bw / 2, 136 - h, CJ.fmt(cnt[q]), 'svg-label center small mono');
+        S.text(svgH, x + bw / 2, 129 - h, CJ.fmt(cnt[q]), 'svg-label center small mono');
         S.text(svgH, x + bw / 2, 154, 'q' + q, 'svg-label center small bold');
         S.text(svgH, x + bw / 2, 168, ent[q] + ' ent', 'svg-label center small muted');
       }
@@ -370,7 +370,7 @@
       var x = +b.rect.getAttribute('x') + 45, y = +b.rect.getAttribute('y') + 64;
       g.lab[k] = S.text(svg, x, y, '', 'svg-label center small mono');
     });
-    g.dropNic = S.text(svg, 50, 210, '', 'svg-label center small mono pipe-drop');
+    g.dropNic = S.text(svg, 8, 212, '', 'svg-label small mono pipe-drop');
     g.dropRx = S.text(svg, 165, 85, '', 'svg-label center small mono pipe-drop');
     g.dropW = S.text(svg, 375, 240, '', 'svg-label center small mono pipe-drop');
     g.out = S.text(svg, 690, 112, '', 'svg-label center small mono');
@@ -382,7 +382,7 @@
     function cyc(id) { return +root.querySelector('#pp-' + id).value; }
     var s;
     function resetState() {
-      s = { nic: 0, w0: 0, w1: 0, tx: 0, next: 0, acc: { off: 0, rx: 0, w0: 0, w1: 0, tx: 0 },
+      s = { nic: 0, w0: 0, w1: 0, tx: 0, next: 0, pend: 0, acc: { off: 0, rx: 0, w0: 0, w1: 0, tx: 0 },
         rate: { rx: 0, w0: 0, w1: 0, tx: 0, out: 0 }, busy: { rx: 0, w0: 0, w1: 0, tx: 0 },
         drop: { nic: 0, rx: 0, w: 0 }, dropRate: { nic: 0, rx: 0, w: 0 } };
     }
@@ -409,12 +409,21 @@
       });
       s.acc.rx += cap.rx * dt;
       var budget = Math.min(Math.floor(s.acc.rx), s.nic), used = 0;
+      /* RX deals whole bursts round-robin. Under 'wait' it keeps retrying the
+       * same ring until the whole burst fits (like pipeline_rings.c), so a
+       * full ring also stops the other worker's feed. */
       while (budget - used > 0) {
-        var b = Math.min(BURST, budget - used), tgt = s.next ? 'w1' : 'w0', space = RING - s[tgt];
-        if (space >= b) { s[tgt] += b; }
-        else if (wait) { if (space > 0) { s[tgt] += space; used += space; s.nic -= space; } break; }
-        else { s[tgt] += space; d.rx += b - space; }
-        used += b; s.nic -= b; s.next ^= 1;
+        var tgt = s.next ? 'w1' : 'w0';
+        if (!s.pend) s.pend = Math.min(BURST, budget - used);
+        var b = s.pend, put = Math.min(b, RING - s[tgt]);
+        if (put < b && !wait) {
+          s[tgt] += put; d.rx += b - put;
+          used += b; s.nic -= b; s.pend = 0; s.next ^= 1;
+          continue;
+        }
+        s[tgt] += put; used += put; s.nic -= put; s.pend -= put;
+        if (s.pend > 0) break; /* wait: stuck on this ring until it drains */
+        s.next ^= 1;
       }
       s.acc.rx -= used; if (s.acc.rx > BURST) s.acc.rx = BURST;
       done.rx = used;

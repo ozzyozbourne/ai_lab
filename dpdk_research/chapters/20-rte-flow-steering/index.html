@@ -28,6 +28,8 @@
   .es-rules { display: flex; flex-direction: column; gap: .3rem; padding: .5rem 1rem; border-top: 1px solid var(--border); }
   .es-rule { font-size: .78rem; display: block; overflow-wrap: anywhere; }
   .es-rule code { font-size: .74rem; }
+  .es-hint { display: none; font-size: .78rem; color: var(--text-muted, var(--text)); padding: .2rem 1rem 0; text-align: right; }
+  @media (max-width: 760px) { .es-hint { display: block; } }
   .api-grid td:first-child { white-space: nowrap; }
   /* widget SVGs keep a readable size on phones and scroll sideways instead */
   .w-svg > svg { min-width: 660px; }
@@ -92,7 +94,7 @@
         <li><code>dpdk-testpmd</code> with the <code>flow ...</code> commands, fed from <code>code/flow_cmds.txt</code> and <code>code/reta_cmds.txt</code>.</li>
         <li><code>dpdk-test-flow-perf</code>: measures rule insertion rate (here it shows why insertion fails).</li>
         <li><code>usertools/dpdk-rss-flows.py</code>: finds 5-tuples that land on chosen RSS queues.</li>
-        <li><code>net_tap</code> (the only built PMD with <code>flow_ops</code>), <code>net_null</code> and <code>net_pcap</code> virtual devices.</li>
+        <li><code>net_tap</code> (the only built PMD that implements rte_flow rules itself; bonding and failsafe only forward rte_flow calls to their member/sub-devices), <code>net_null</code> and <code>net_pcap</code> virtual devices.</li>
       </ul>
     </section>
 
@@ -464,7 +466,7 @@
 
 <span class="ok">2 of 14 rules validated on net_tap</span></pre>
 </div>
-    <p class="output-caption">Each failure names the part that is wrong, and the index comes from <code>error.cause</code>. Rule 2: tap&apos;s parser (<span class="src-path">drivers/net/tap/tap_flow.c</span>) only knows ETH, VLAN, IPV4, IPV6, UDP and TCP, so <code>pattern[3]</code> (VXLAN) fails. Rule 3: <code>ERANGE</code>, there is no queue 7. Rules 4, 5, 10: tap implements only QUEUE, DROP and PASSTHRU (tap&apos;s RSS action is compiled in only when libbpf, bpftool and clang with the BPF target are all found at build time, which they were not here). Rule 6: tap&apos;s flow translator does not implement ranges; its validator rejects any spec/last pair that differs after masking. Rule 8: tap&apos;s supported IPv4 mask has no TTL bits. Rule 9: tap&apos;s pattern must start with ETH; other PMDs accept a pattern that starts at L3. Rule 13 never reaches the PMD: <span class="src-path">lib/ethdev/rte_flow.c</span> rejects transfer + ingress itself, and <code>cause</code> points at your attr ("other object").</p>
+    <p class="output-caption">Each failure names the part that is wrong, and the index comes from <code>error.cause</code>. Rule 2: tap&apos;s parser (<span class="src-path">drivers/net/tap/tap_flow.c</span>) only knows ETH, VLAN, IPV4, IPV6, UDP and TCP, so <code>pattern[3]</code> (VXLAN) fails. Rule 3: <code>ERANGE</code>, there is no queue 7. Rules 4, 5, 10: tap implements only QUEUE, DROP and PASSTHRU (tap&apos;s RSS action is compiled in only when libbpf, bpftool and clang with the BPF target are all found at build time, which they were not here). Rule 6: tap&apos;s flow translator does not implement ranges; its validator rejects any spec/last pair that differs after masking. Rule 7: rte_flow defines a mask without a spec as an error (<span class="src-path">doc/guides/prog_guide/ethdev/flow_offload.rst</span>), but ethdev does not check it; tap reports it as an unsupported item with <code>ENOTSUP</code>, not <code>EINVAL</code>. The errno and the error type for a spec violation are chosen by the PMD, so code must not depend on a specific errno. Rule 8: tap&apos;s supported IPv4 mask has no TTL bits. Rule 9: tap&apos;s pattern must start with ETH; other PMDs accept a pattern that starts at L3. Rule 11: tap has 16 groups (0..15), so group 16 is an <code>ATTR_GROUP</code> error with <code>EINVAL</code>. Rule 12: tap has no embedded switch, so <code>transfer</code> is refused with <code>ATTR_TRANSFER</code>. Rule 14 is accepted: tap supports egress rules, so an egress DROP validates. Rule 13 never reaches the PMD: <span class="src-path">lib/ethdev/rte_flow.c</span> rejects transfer + ingress itself, and <code>cause</code> points at your attr ("other object").</p>
 
     <div class="callout note"><div class="callout-title">Validate is necessary, not sufficient</div>
       <p><code>rte_flow_validate()</code> answering 0 means "this rule is well formed and the hardware supports this shape". <code>rte_flow_create()</code> can still fail: tables fill up, a resource (counter, qdisc) is missing, or the rule conflicts with another one. Section 7 shows the clearest example: on this VM both rules validate and creation fails.</p>
@@ -564,9 +566,9 @@
 
     <!-- ============================================================ -->
     <h2 id="sw-matcher"><span class="sec-num">7</span>Testing rules without a capable NIC: flow_steer_sw</h2>
-    <p>On this VM only net_tap implements <code>flow_ops</code>. It translates rules into Linux TC flower filters on a <code>multiq</code> qdisc, and this kernel has no <code>sch_multiq</code>, so every <code>rte_flow_create()</code> fails. That is a real situation (cloud VMs, CI machines), and the professional answer is to keep the rule <em>data</em> in rte_flow form, validate it where possible, and test its <em>logic</em> in software. <code>flow_steer_sw</code> does both:</p>
+    <p>On this VM net_tap is the only built PMD that implements rte_flow rules itself. (net_bonding and net_failsafe also have a <code>flow_ops_get</code> callback, in <span class="src-path">drivers/net/bonding/rte_eth_bond_pmd.c</span> and <span class="src-path">drivers/net/failsafe/failsafe_ops.c</span>, but they only forward each rte_flow call to their member or sub-devices; failsafe over tap would give exactly tap&apos;s verdicts.) Tap translates rules into Linux TC flower filters on a <code>multiq</code> qdisc, and this kernel has no <code>sch_multiq</code>, so every <code>rte_flow_create()</code> fails. That is a real situation (cloud VMs, CI machines), and the professional answer is to keep the rule <em>data</em> in rte_flow form, validate it where possible, and test its <em>logic</em> in software. <code>flow_steer_sw</code> does both:</p>
     <ol>
-      <li>Step 1 tries the hardware: validate and create "UDP dst 5001 &rarr; queue 0" and "5002 &rarr; queue 1" on net_tap, then isolate mode, then asks tap&apos;s <code>validate</code> about every rule of the software table.</li>
+      <li>Step 1 tries the hardware: validate and create "UDP dst 5001 &rarr; queue 0" and "5002 &rarr; queue 1" on net_tap, then isolate mode, then validates and creates a MARK rule (UDP dst 4789 &rarr; mark 4789 / queue 3, without COUNT), then asks tap&apos;s <code>validate</code> about every rule of the software table and prints which element (<code>pattern[i]</code> or <code>actions[i]</code>) it rejected.</li>
       <li>Step 2 reads <code>flows.pcap</code> (37 packets written by <code>mkflows.py</code>) from net_pcap and classifies each packet with a small software matcher that uses the <strong>same</strong> <code>rte_flow_attr</code>/<code>rte_flow_item</code>/<code>rte_flow_action</code> arrays, then enqueues it into one of four <code>rte_ring</code>s standing in for Rx queues.</li>
     </ol>
     <p>The rule table. Every spec and mask is a real <code>rte_flow_item_*</code> structure; note the explicit masks, and the deliberate trap in the first rule:</p>
@@ -742,21 +744,29 @@ rule udp dst 5002 -&gt; queue 1
 <span class="dim">TAP: tap_flow_implicit_create(): Kernel refused TC filter rule creation (22): Invalid argument</span>
 <span class="hl">rte_flow_isolate(port 0, 1): FAIL ret=-95 (Operation not supported)</span>
 <span class="err">      error.type=1 UNSPECIFIED, cause=-, message="TC rule creation failed"</span>
+rule udp dst 4789 -&gt; mark 4789 / queue 3 (no COUNT)
+<span class="hl">  rte_flow_validate: FAIL ret=-95 (Operation not supported)</span>
+<span class="hl">      error.type=16 ACTION, cause=actions[0], message="action not supported"</span>
+<span class="dim">TAP: tap_nl_dump_ext_ack(): Specified qdisc kind is unknown</span>
+<span class="dim">TAP: qdisc_create_multiq(): Could not add multiq qdisc (2): No such file or directory</span>
+<span class="dim">TAP: tap_flow_init(): ch20tap0: failed to create multiq qdisc.</span>
+<span class="err">  rte_flow_create:   FAIL ret=-95 (Operation not supported)</span>
+      error.type=2 HANDLE, cause=-, message="can't create rule, qdisc not initialized"
 
 The software rule table, checked by tap's validate():
-<span class="err">  src-only-no-mask   g0 p0  tap: action not supported</span>
-<span class="err">  block-10.20.0.66   g0 p0  tap: action not supported</span>
-<span class="err">  udp-5001           g0 p1  tap: action not supported</span>
-<span class="err">  udp-5002           g0 p1  tap: action not supported</span>
-<span class="err">  udp-6000..6009     g0 p1  tap: item not supported</span>
-<span class="err">  vxlan-4789-mark    g0 p1  tap: action not supported</span>
-<span class="err">  tcp-jump-g1        g0 p2  tap: action not supported</span>
-<span class="err">  g1:http-mark       g1 p0  tap: action not supported</span>
-<span class="err">  g1:catch-all       g1 p1  tap: action not supported</span>
+<span class="err">  src-only-no-mask   g0 p0  tap: action not supported at actions[0]=COUNT</span>
+<span class="err">  block-10.20.0.66   g0 p0  tap: action not supported at actions[0]=COUNT</span>
+<span class="err">  udp-5001           g0 p1  tap: action not supported at actions[0]=COUNT</span>
+<span class="err">  udp-5002           g0 p1  tap: action not supported at actions[0]=COUNT</span>
+<span class="err">  udp-6000..6009     g0 p1  tap: item not supported   at pattern[2]=UDP</span>
+<span class="err">  vxlan-4789-mark    g0 p1  tap: action not supported at actions[0]=COUNT</span>
+<span class="err">  tcp-jump-g1        g0 p2  tap: action not supported at actions[0]=COUNT</span>
+<span class="err">  g1:http-mark       g1 p0  tap: action not supported at actions[0]=COUNT</span>
+<span class="err">  g1:catch-all       g1 p1  tap: action not supported at actions[0]=COUNT</span>
 
 == Step 2: software matcher, same rte_flow arrays ==</pre>
 </div>
-    <p class="output-caption">Validation passes and creation fails with <code>ENOTSUP</code> and error type 2 (<code>HANDLE</code>): "can&apos;t create rule, qdisc not initialized". The <code>TAP:</code> lines show the cause: the kernel does not know the <code>multiq</code> qdisc. Isolate mode fails the same way (it is implemented with TC rules too). Note that the program calls <code>rte_flow_isolate()</code> deliberately late, on a port that is already configured and started, only to show the failure; real code calls it <em>before</em> <code>rte_eth_dev_configure()</code>, as in Figure 3. Tap refuses every rule of the software table because each one uses COUNT, MARK, JUMP or RSS, or a range.</p>
+    <p class="output-caption">Validation passes and creation fails with <code>ENOTSUP</code> and error type 2 (<code>HANDLE</code>): "can&apos;t create rule, qdisc not initialized". The <code>TAP:</code> lines show the cause: the kernel does not know the <code>multiq</code> qdisc. Isolate mode fails the same way (it is implemented with TC rules too). Note that the program calls <code>rte_flow_isolate()</code> deliberately late, on a port that is already configured and started, only to show the failure; real code calls it <em>before</em> <code>rte_eth_dev_configure()</code>, as in Figure 3. The MARK rule (no COUNT in front of it) shows the error that really belongs to MARK: tap&apos;s validate rejects <code>actions[0]</code>, the MARK action, with <code>ENOTSUP</code> "action not supported". Its <code>rte_flow_create()</code> then fails with the qdisc error before tap looks at the actions, because <span class="src-path">drivers/net/tap/tap_flow.c</span> checks the qdisc first: another reason why create errors and validate errors can differ. In the table, the index shows that tap stops at the <em>first</em> element it rejects: for every rule except the range that is <code>actions[0]</code>, COUNT, so the table alone does not tell you whether tap would also reject MARK, JUMP or RSS further down. Always print <code>error.cause</code> as an index, not only <code>error.message</code>.</p>
 
     <div class="terminal" data-copy>
   <div class="term-bar"><span class="title">code/expected_output.txt (section 2)</span></div>
@@ -975,7 +985,7 @@ per-rule COUNT (what rte_flow_query(COUNT) would return):
       <div class="scroll-x">
       <svg viewBox="0 0 760 200" role="img" aria-labelledby="f5t">
         <title id="f5t">Template API: setup once, then enqueue rules on per-lcore flow queues</title>
-        <text class="svg-label bold" x="10" y="20">setup, once (port configured, not started)</text>
+        <text class="svg-label bold small" x="10" y="20">before start (port configured)</text><rect class="svg-box" x="5" y="25" width="300" height="54" style="fill:none" stroke-dasharray="4 3"/><text class="svg-label bold small" x="310" y="20">setup time: templates and tables</text>
         <rect class="svg-box c6" x="10" y="30" width="140" height="44"/><text class="svg-label center small bold" x="80" y="47">rte_flow_info_get</text><text class="svg-label center small" x="80" y="63">limits</text>
         <rect class="svg-box c6" x="160" y="30" width="140" height="44"/><text class="svg-label center small bold" x="230" y="47">rte_flow_configure</text><text class="svg-label center small" x="230" y="63">flow queues, counters</text>
         <rect class="svg-box c5" x="310" y="30" width="140" height="44"/><text class="svg-label center small bold" x="380" y="47">pattern template</text><text class="svg-label center small" x="380" y="63">masks only</text>
@@ -992,7 +1002,7 @@ per-rule COUNT (what rte_flow_query(COUNT) would return):
         <text class="svg-label small muted" x="300" y="188">the table pre-validated the rule shape, so per-rule work is just "fill in values"</text>
       </svg>
       </div>
-      <figcaption><span class="fig-num"></span>Setup moves parsing and validation out of the per-rule path. Per-rule calls are non-blocking enqueues on a per-lcore flow queue; completions come back later with the <code>user_data</code> you passed.</figcaption>
+      <figcaption><span class="fig-num"></span>Only <code>rte_flow_configure()</code> (with <code>rte_flow_info_get()</code> before it) is tied to the window between <code>rte_eth_dev_configure()</code> and <code>rte_eth_dev_start()</code>; templates and tables are created afterwards, at setup time. Setup moves parsing and validation out of the per-rule path. Per-rule calls are non-blocking enqueues on a per-lcore flow queue; completions come back later with the <code>user_data</code> you passed.</figcaption>
     </figure>
 
     <div class="widget" id="w-async">
@@ -1077,7 +1087,7 @@ template API on port 0, goal: 1048576 rules
 <span class="err">  rte_flow_info_get                        -95 Operation not supported "Operation not supported"</span>
       -&gt; stopping here; on a template-capable NIC the code continues.</pre>
 </div>
-    <p class="output-caption">On this VM it stops at the first call: tap has no <code>info_get</code> callback. Note two rules from <span class="src-path">lib/ethdev/rte_flow.h</span>: <code>rte_flow_configure()</code> must run after <code>rte_eth_dev_configure()</code> and before <code>rte_eth_dev_start()</code>, and the handle returned by <code>rte_flow_async_create()</code> is only valid once <code>rte_flow_pull()</code> reported success for it. <span class="src-path">examples/flow_filtering/</span> (the <code>--template</code> mode and <code>snippets/</code>) shows the same API on real hardware.</p>
+    <p class="output-caption">On this VM it stops at the first call: tap has no <code>info_get</code> callback. Note two rules. First, <code>rte_flow_configure()</code> must run after <code>rte_eth_dev_configure()</code> and before <code>rte_eth_dev_start()</code>: the header only says it must be called before the application uses the rest of the flow library, but the wrapper in <span class="src-path">lib/ethdev/rte_flow.c</span> checks <code>dev_configured</code> and <code>dev_started</code> and returns <code>EINVAL</code> otherwise. Templates and tables are created afterwards, at setup time; only <code>rte_flow_configure()</code> itself is tied to the not-started window. Second, from <span class="src-path">lib/ethdev/rte_flow.h</span>: the handle returned by <code>rte_flow_async_create()</code> &quot;doesn&apos;t mean that the rule has been populated&quot;; only the completion from <code>rte_flow_pull()</code> says whether it succeeded. <span class="src-path">examples/flow_filtering/</span> (the <code>--template</code> mode and <code>snippets/</code>) shows the same API on real hardware.</p>
 
     <!-- ============================================================ -->
     <h2 id="testpmd"><span class="sec-num">11</span>The same rules in testpmd</h2>
@@ -1230,6 +1240,7 @@ testpmd&gt; quit</pre>
       <div class="widget-head"><span class="widget-title">The e-switch model: representors, transfer rules and OVS-style offload</span><span class="badge">interactive</span></div>
       <div class="widget-body">
         <div class="scroll-x w-svg"><svg viewBox="0 0 720 340" role="img" aria-label="A NIC e-switch connecting two VFs and the uplink, with a DPDK application holding the PF and two representor ports"></svg></div>
+        <div class="es-hint">Scroll the drawing sideways to see the DPDK app and its representor ports &rarr;</div>
       </div>
       <div class="w-msg" aria-live="polite">Send a packet. With no transfer rules, every packet is a miss and goes through the application.</div>
       <div class="es-rules"></div>
@@ -1237,11 +1248,13 @@ testpmd&gt; quit</pre>
         <button class="btn small primary" id="es-ab" type="button">VM A &rarr; VM B</button>
         <button class="btn small" id="es-wa" type="button">wire &rarr; VM A</button>
         <button class="btn small" id="es-aw" type="button">VM A &rarr; wire</button>
+        <button class="btn small" id="es-ap" type="button">VM A DNS &rarr; app</button>
         <label><input type="checkbox" id="es-auto" checked> app offloads after a miss</label>
         <button class="btn small" id="es-reset" type="button">Flush rules</button>
         <span class="es-stat"></span>
       </div>
     </div>
+    <p>Rules T1-T3 end in <code>represented_port</code>: the packet leaves the switch towards the VM or wire that a port <em>represents</em>. Rule T4 ends in <code>port_representor port_id 1</code>: the packet goes to ethdev port 1 <em>itself</em>, the VF0 representor that the application polls. A miss does the same implicitly; T4 makes it an explicit choice for selected traffic (here VM A&apos;s DNS queries, for inspection). Press <em>VM A DNS &rarr; app</em> with T4 off and then on to compare.</p>
     <p>This is how OVS-DPDK hardware offload works. The first packet of a flow misses in the e-switch and arrives on the representor of its source port. OVS runs its normal (software) pipeline, transmits the packet on the representor of the destination, and installs a transfer rule that does the same in hardware. Later packets of the flow never reach the host. The ports OVS adds to its bridge are exactly the representors.</p>
 
     <p>No virtual PMD has a switch, so <code>switch_probe</code> is a capability probe: the checks portable code makes before it relies on transfer rules.</p>
@@ -1324,7 +1337,7 @@ ret=-1
       <table class="compact">
         <thead><tr><th>Feature</th><th>net_tap</th><th>net_null</th><th>Why</th></tr></thead>
         <tbody>
-          <tr><td><code>rte_flow_validate</code></td><td>yes (ETH, VLAN, IPV4, IPV6, UDP, TCP; QUEUE, DROP, PASSTHRU)</td><td>ENOSYS</td><td>only tap has <code>flow_ops_get</code></td></tr>
+          <tr><td><code>rte_flow_validate</code></td><td>yes (ETH, VLAN, IPV4, IPV6, UDP, TCP; QUEUE, DROP, PASSTHRU)</td><td>ENOSYS</td><td>only tap implements rules itself (bonding/failsafe have <code>flow_ops_get</code> but only forward to their sub-devices)</td></tr>
           <tr><td><code>rte_flow_create</code>, <code>isolate</code></td><td>ENOTSUP</td><td>ENOSYS</td><td>tap needs the <code>multiq</code> qdisc and TC flower/skbedit; this kernel lacks <code>sch_multiq</code></td></tr>
           <tr><td>RSS action</td><td>"action not supported"</td><td>ENOSYS</td><td>tap RSS is built only when libbpf, bpftool and clang-BPF are found (not here)</td></tr>
           <tr><td>Port RSS, RETA</td><td>RSS types yes, RETA size 0</td><td>yes, RETA 128 (stored, not used to hash)</td><td>ch15</td></tr>
@@ -1467,7 +1480,7 @@ item           pattern                tap verdict / default mask
     </div>
     <div class="exercise">
       <div class="box-title">Exercise 2 <span class="tag medium">medium</span></div>
-      <p>The rule table of <code>flow_steer_sw</code> already contains a rule that MARKs packets to UDP port 4789 with id 4789; Step 1 shows the real error tap returns for it. Implement the MARK action in the software matcher (replace the stub <code>sw_mark()</code>) so that the mark appears in the mbuf where a NIC would put it, and check it in the per-queue listing.</p>
+      <p>The rule table of <code>flow_steer_sw</code> already contains a rule that MARKs packets to UDP port 4789 with id 4789. Step 1 validates and creates the same rule without its leading COUNT and shows the real errors tap returns for it: validate rejects <code>actions[0]</code> = MARK, create fails earlier on the missing qdisc. (In the rule table itself tap stops at COUNT, <code>actions[0]</code>, before it ever looks at MARK.) Implement the MARK action in the software matcher (replace the stub <code>sw_mark()</code>) so that the mark appears in the mbuf where a NIC would put it, and check it in the per-queue listing.</p>
       <details><summary>Hint</summary><p>Two mbuf changes: <code>hash.fdir.hi</code> and two <code>ol_flags</code> bits. The listing code already tests <code>RTE_MBUF_F_RX_FDIR_ID</code>.</p></details>
       <details><summary>Solution</summary><p><code>code/solutions/flow_steer_mark.c</code> (shown in section 7). It defines <code>SW_MARK_IMPLEMENTED</code> and its own <code>sw_mark()</code>, then includes the unchanged program.</p></details>
     </div>

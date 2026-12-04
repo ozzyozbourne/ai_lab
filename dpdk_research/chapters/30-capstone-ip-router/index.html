@@ -235,17 +235,17 @@ handle_arp(struct rte_ether_hdr *eth)
 <span class="prompt">$ </span><span class="cmd">ip netns exec ch30ns0 ./responder -l 1 --no-pci --no-huge -m 128 --file-prefix=ch30-s1 --vdev=net_tap0,iface=ch30tap1 -- 10.30.0.2 &amp;</span>
 <span class="prompt">$ </span><span class="cmd">ip netns exec ch30ns0 ip addr add 10.30.0.1/24 dev ch30tap1; ip link set ch30tap1 up</span>
 <span class="prompt">$ </span><span class="cmd">ip netns exec ch30ns0 python3 -I udp_client.py 10.30.0.2 9000 5</span>
-reply 1: 32 bytes from 10.30.0.2:9000 rtt 147 us
-reply 2: 32 bytes from 10.30.0.2:9000 rtt 33 us
-reply 3: 32 bytes from 10.30.0.2:9000 rtt 29 us
-reply 4: 32 bytes from 10.30.0.2:9000 rtt 28 us
-reply 5: 32 bytes from 10.30.0.2:9000 rtt 28 us
-udp_client: sent 5 x 32 B to 10.30.0.2:9000, 5 echoed, median rtt 29 us
+reply 1: 32 bytes from 10.30.0.2:9000 rtt 173 us
+reply 2: 32 bytes from 10.30.0.2:9000 rtt 38 us
+reply 3: 32 bytes from 10.30.0.2:9000 rtt 30 us
+reply 4: 32 bytes from 10.30.0.2:9000 rtt 58 us
+reply 5: 32 bytes from 10.30.0.2:9000 rtt 32 us
+udp_client: sent 5 x 32 B to 10.30.0.2:9000, 5 echoed, median rtt 38 us
 <span class="prompt">$ </span><span class="cmd">ip netns exec ch30ns0 python3 -I icmp_ping.py 10.30.0.2 3</span>
-echo reply seq=1 from 10.30.0.2 ttl=64 rtt=77 us icmp_cksum=ok
-echo reply seq=2 from 10.30.0.2 ttl=64 rtt=83 us icmp_cksum=ok
-echo reply seq=3 from 10.30.0.2 ttl=64 rtt=58 us icmp_cksum=ok
-icmp_ping: 3 sent, 3 received, median rtt 77 us
+echo reply seq=1 from 10.30.0.2 ttl=64 rtt=66 us icmp_cksum=ok
+echo reply seq=2 from 10.30.0.2 ttl=64 rtt=31 us icmp_cksum=ok
+echo reply seq=3 from 10.30.0.2 ttl=64 rtt=35 us icmp_cksum=ok
+icmp_ping: 3 sent, 3 received, median rtt 35 us
 <span class="prompt">$ </span><span class="cmd">ip netns exec ch30ns0 ip neigh show dev ch30tap1</span>
 10.30.0.2 lladdr 02:30:00:00:00:02 REACHABLE 
 <span class="hl">--- responder output</span>
@@ -393,6 +393,18 @@ fragment_reply(struct rte_mbuf *m, struct rte_mbuf **out, uint16_t max)
 	st.frag_out += n;
 	return n;
 }</code></pre></div>
+    <p>Reassembly also changes how many packets one Rx burst can produce. The worker collects replies in <code>tx[BURST * 4]</code>, 128 slots. A burst of 32 frames that each complete a datagram queued from earlier bursts can yield up to 32 reassembled replies; a datagram can have up to <code>RTE_LIBRTE_IP_FRAG_MAX_FRAG</code> = 8 fragments (about 11.8 KB), and each such reply re-fragments into about 9 pieces. That is far more than 128, and a remote sender controls it. So every write into <code>tx[]</code> is bounded: <code>fragment_reply()</code> gets the free room (and <code>rte_ipv4_fragment_packet()</code> fails cleanly if it is too small), the plain reply path checks <code>room</code>, and the ARP path checks <code>ntx</code>. A reply that does not fit is dropped and counted in <code>tx_full</code>, instead of being written past the end of the array on the stack:</p>
+    <div class="code-block"><div class="code-head"><span class="file">code/responder_plus.c</span><span class="lang">C</span></div>
+<pre data-lines data-start="305"><code class="language-c">	/* Bound the output: out[] has only `room` free slots. One Rx burst
+	 * can complete many reassembled datagrams (up to 8 fragments each),
+	 * and each may re-fragment into ~9 pieces, so a burst can produce far
+	 * more replies than tx[] holds. Drop instead of writing past it. */
+	if (room == 0) {
+		st.tx_full++;
+		goto drop;
+	}
+	if (rte_pktmbuf_pkt_len(m) &gt; sizeof(*eth) + MTU)
+		return fragment_reply(m, out, room);  /* only after reassembly */</code></pre></div>
     <p>Each run of stage 2 checks the kernel neighbour table before any traffic (did the gratuitous ARP work?), sends three small and two 3000-byte datagrams, sends three malformed IPv4 headers with <code>bad_ip.py</code> (a wrong checksum, an IHL of 15 in a 60-byte frame, a total length of 1500 in a 60-byte frame), pings, waits for the entry to age out and pings again. The malformed frames test the one piece of trust stage 1 had: <code>handle_ipv4()</code> now validates version, IHL, total length and the header checksum before it uses the IHL to find the UDP or ICMP header, exactly as stage 3's <code>route_one()</code> does, and counts failures in <code>bad_ip</code>:</p>
     <div class="code-block"><div class="code-head"><span class="file">code/responder_plus.c</span><span class="lang">C</span></div>
 <pre data-lines data-start="221"><code class="language-c">	/* Never trust a header before checking it (RFC 1812 5.2.2, the same
@@ -420,23 +432,23 @@ fragment_reply(struct rte_mbuf *m, struct rte_mbuf **out, uint16_t max)
 10.30.3.2 lladdr 02:30:00:00:00:03 STALE 
 <span class="prompt">$ </span><span class="cmd">ip netns exec ch30ns0 python3 -I udp_client.py 10.30.3.2 9000 3</span>
 reply 1: timeout
-reply 2: 32 bytes from 10.30.3.2:9000 rtt 113 us
-reply 3: 32 bytes from 10.30.3.2:9000 rtt 29 us
-udp_client: sent 3 x 32 B to 10.30.3.2:9000, 2 echoed, median rtt 113 us
+reply 2: 32 bytes from 10.30.3.2:9000 rtt 142 us
+reply 3: 32 bytes from 10.30.3.2:9000 rtt 32 us
+udp_client: sent 3 x 32 B to 10.30.3.2:9000, 2 echoed, median rtt 142 us
 <span class="prompt">$ </span><span class="cmd">ip netns exec ch30ns0 python3 -I udp_client.py 10.30.3.2 9000 2 --size 3000   # 3 fragments each</span>
-reply 1: 3000 bytes from 10.30.3.2:9000 rtt 153 us
-reply 2: 3000 bytes from 10.30.3.2:9000 rtt 60 us
-udp_client: sent 2 x 3000 B to 10.30.3.2:9000, 2 echoed, median rtt 153 us
+reply 1: 3000 bytes from 10.30.3.2:9000 rtt 178 us
+reply 2: 3000 bytes from 10.30.3.2:9000 rtt 62 us
+udp_client: sent 2 x 3000 B to 10.30.3.2:9000, 2 echoed, median rtt 178 us
 <span class="prompt">$ </span><span class="cmd">ip netns exec ch30ns0 python3 -I bad_ip.py ch30tap2 02:30:00:00:00:03 10.30.3.1 10.30.3.2</span>
 bad_ip: sent 3 malformed IPv4 frames to 02:30:00:00:00:03 on ch30tap2 (bad checksum, IHL 15, total_length 1500)
 <span class="prompt">$ </span><span class="cmd">ip netns exec ch30ns0 python3 -I icmp_ping.py 10.30.3.2 2</span>
-echo reply seq=1 from 10.30.3.2 ttl=64 rtt=69 us icmp_cksum=ok
-echo reply seq=2 from 10.30.3.2 ttl=64 rtt=1947 us icmp_cksum=ok
-icmp_ping: 2 sent, 2 received, median rtt 1947 us
+echo reply seq=1 from 10.30.3.2 ttl=64 rtt=120 us icmp_cksum=ok
+echo reply seq=2 from 10.30.3.2 ttl=64 rtt=114 us icmp_cksum=ok
+icmp_ping: 2 sent, 2 received, median rtt 120 us
 <span class="prompt">$ </span><span class="cmd">sleep 2; ip netns exec ch30ns0 python3 -I icmp_ping.py 10.30.3.2 2   # after the ARP entry aged out</span>
 seq=1: timeout
-echo reply seq=2 from 10.30.3.2 ttl=64 rtt=95 us icmp_cksum=ok
-icmp_ping: 2 sent, 1 received, median rtt 95 us
+echo reply seq=2 from 10.30.3.2 ttl=64 rtt=154 us icmp_cksum=ok
+icmp_ping: 2 sent, 1 received, median rtt 154 us
 <span class="hl">--- responder_plus output</span>
 <span class="dim">EAL: Detected CPU lcores: 4</span>
 <span class="dim">EAL: Detected NUMA nodes: 1</span>
@@ -447,11 +459,11 @@ icmp_ping: 2 sent, 1 received, median rtt 95 us
 stage2 responder: ip 10.30.3.2 mac 02:30:00:00:00:03
   tx checksum: offload (port supports IPV4_CKSUM+UDP_CKSUM); fragments: reassemble; ARP age 1500 ms
 [arp] gratuitous ARP sent for our own address
-[arp] learned 10.30.3.1 is at 62:23:9C:BD:3F:51
+[arp] learned 10.30.3.1 is at 2A:4B:D1:F1:D8:C5
 [arp] aged out 10.30.3.1 (silent for more than 1500 ms)
-[arp] learned 10.30.3.1 is at 62:23:9C:BD:3F:51
+[arp] learned 10.30.3.1 is at 2A:4B:D1:F1:D8:C5
 stage2 counters: rx=18 tx=14 arp_reply=0 arp_learn=2 arp_aged=1 garp=1 arp_req_sent=2 arp_miss_drop=2
-                 icmp_echo=3 udp_echo=4 hw_cksum=11 sw_cksum=0 frag_in=6 frag_drop=0 reassembled=2 frag_out=6 prep_fail=0 bad_ip=3</pre></div>
+                 icmp_echo=3 udp_echo=4 hw_cksum=11 sw_cksum=0 frag_in=6 frag_drop=0 reassembled=2 frag_out=6 prep_fail=0 bad_ip=3 tx_full=0</pre></div>
     <div class="terminal" data-copy><div class="term-bar"><span class="title">code/expected_output.txt</span></div>
 <pre><span class="hl">======== stage 2, run B: --no-offload --frag drop</span>
 <span class="prompt">$ </span><span class="cmd">ip netns exec ch30ns0 ./responder_plus -l 0-1 --no-pci --no-huge -m 128 --file-prefix=ch30-plus --vdev=net_tap0,iface=ch30tap2 -- --ip 10.30.3.2 --age-ms 1500 --no-offload --frag drop &amp;</span>
@@ -459,9 +471,9 @@ stage2 counters: rx=18 tx=14 arp_reply=0 arp_learn=2 arp_aged=1 garp=1 arp_req_s
 10.30.3.2 lladdr 02:30:00:00:00:03 STALE 
 <span class="prompt">$ </span><span class="cmd">ip netns exec ch30ns0 python3 -I udp_client.py 10.30.3.2 9000 3</span>
 reply 1: timeout
-reply 2: 32 bytes from 10.30.3.2:9000 rtt 133 us
-reply 3: 32 bytes from 10.30.3.2:9000 rtt 51 us
-udp_client: sent 3 x 32 B to 10.30.3.2:9000, 2 echoed, median rtt 133 us
+reply 2: 32 bytes from 10.30.3.2:9000 rtt 142 us
+reply 3: 32 bytes from 10.30.3.2:9000 rtt 32 us
+udp_client: sent 3 x 32 B to 10.30.3.2:9000, 2 echoed, median rtt 142 us
 <span class="prompt">$ </span><span class="cmd">ip netns exec ch30ns0 python3 -I udp_client.py 10.30.3.2 9000 2 --size 3000   # 3 fragments each</span>
 reply 1: timeout
 reply 2: timeout
@@ -470,12 +482,12 @@ udp_client: sent 2 x 3000 B to 10.30.3.2:9000, 0 echoed, median rtt 0 us
 bad_ip: sent 3 malformed IPv4 frames to 02:30:00:00:00:03 on ch30tap2 (bad checksum, IHL 15, total_length 1500)
 <span class="prompt">$ </span><span class="cmd">ip netns exec ch30ns0 python3 -I icmp_ping.py 10.30.3.2 2</span>
 seq=1: timeout
-echo reply seq=2 from 10.30.3.2 ttl=64 rtt=121 us icmp_cksum=ok
-icmp_ping: 2 sent, 1 received, median rtt 121 us
+echo reply seq=2 from 10.30.3.2 ttl=64 rtt=158 us icmp_cksum=ok
+icmp_ping: 2 sent, 1 received, median rtt 158 us
 <span class="prompt">$ </span><span class="cmd">sleep 2; ip netns exec ch30ns0 python3 -I icmp_ping.py 10.30.3.2 2   # after the ARP entry aged out</span>
-echo reply seq=1 from 10.30.3.2 ttl=64 rtt=87 us icmp_cksum=ok
-echo reply seq=2 from 10.30.3.2 ttl=64 rtt=71 us icmp_cksum=ok
-icmp_ping: 2 sent, 2 received, median rtt 87 us
+echo reply seq=1 from 10.30.3.2 ttl=64 rtt=116 us icmp_cksum=ok
+echo reply seq=2 from 10.30.3.2 ttl=64 rtt=85 us icmp_cksum=ok
+icmp_ping: 2 sent, 2 received, median rtt 116 us
 <span class="hl">--- responder_plus output</span>
 <span class="dim">EAL: Detected CPU lcores: 4</span>
 <span class="dim">EAL: Detected NUMA nodes: 1</span>
@@ -486,13 +498,13 @@ icmp_ping: 2 sent, 2 received, median rtt 87 us
 stage2 responder: ip 10.30.3.2 mac 02:30:00:00:00:03
   tx checksum: software (--no-offload); fragments: drop; ARP age 1500 ms
 [arp] gratuitous ARP sent for our own address
-[arp] learned 10.30.3.1 is at EA:2F:EB:F9:A2:3E
+[arp] learned 10.30.3.1 is at 62:DF:50:2A:A4:62
 [arp] aged out 10.30.3.1 (silent for more than 1500 ms)
-[arp] learned 10.30.3.1 is at EA:2F:EB:F9:A2:3E
+[arp] learned 10.30.3.1 is at 62:DF:50:2A:A4:62
 [arp] aged out 10.30.3.1 (silent for more than 1500 ms)
-[arp] learned 10.30.3.1 is at EA:2F:EB:F9:A2:3E
+[arp] learned 10.30.3.1 is at 62:DF:50:2A:A4:62
 stage2 counters: rx=19 tx=9 arp_reply=1 arp_learn=3 arp_aged=2 garp=1 arp_req_sent=2 arp_miss_drop=2
-                 icmp_echo=3 udp_echo=2 hw_cksum=0 sw_cksum=5 frag_in=6 frag_drop=6 reassembled=0 frag_out=0 prep_fail=0 bad_ip=3</pre></div>
+                 icmp_echo=3 udp_echo=2 hw_cksum=0 sw_cksum=5 frag_in=6 frag_drop=6 reassembled=0 frag_out=0 prep_fail=0 bad_ip=3 tx_full=0</pre></div>
     <p class="output-caption">Run A: offload path only (<code>hw_cksum=11 sw_cksum=0</code>), both big datagrams reassembled and echoed in three fragments each. Run B: software path only, the six fragments dropped by policy. In both runs the first small datagram is lost to the drop-on-miss policy. Aging is driven by real time, so the exact moment an entry expires differs between runs (run B also lost its first ping).</p>
     <div class="terminal" data-copy><div class="term-bar"><span class="title">code/expected_output.txt</span></div>
 <pre><span class="ok">  [PASS] gratuitous ARP: kernel knew 10.30.3.2 -&gt; 02:30:00:00:00:03 before traffic</span>
@@ -593,7 +605,7 @@ stage2 counters: rx=19 tx=9 arp_reply=1 arp_learn=3 arp_aged=2 garp=1 arp_req_se
     <h2 id="forwarding"><span class="sec-num">5</span>Stage 3: forwarding mechanics, one packet at a time</h2>
     <p>Here is the whole per-packet path. Read it top to bottom: every early <code>return</code> is a packet that leaves the fast path.</p>
     <div class="code-block"><div class="code-head"><span class="file">code/router.c</span><span class="lang">C</span></div>
-<pre data-lines data-start="431"><code class="language-c">static void
+<pre data-lines data-start="473"><code class="language-c">static void
 route_one(struct worker *wk, uint16_t wire, struct rte_mbuf *m)
 {
 	struct rte_ether_hdr *eth = rte_pktmbuf_mtod(m, struct rte_ether_hdr *);
@@ -615,9 +627,20 @@ route_one(struct worker *wk, uint16_t wire, struct rte_mbuf *m)
 	if (et == RTE_ETHER_TYPE_ARP) {
 		struct rte_arp_hdr *arp = (struct rte_arp_hdr *)(eth + 1);
 
-		if (rte_pktmbuf_data_len(m) &gt;= sizeof(*eth) + sizeof(*arp))
-			neigh_learn(&amp;wk-&gt;st, arp-&gt;arp_data.arp_sip,
-				    &amp;arp-&gt;arp_data.arp_sha, wire, true);   /* glean */
+		/* Glean, RFC 826 style: any ARP may refresh a sender we already
+		 * know, but a NEW entry is created only when the ARP is addressed
+		 * to us (a request for our IP, or a reply to our request) and the
+		 * sender is on this port's connected subnet. Otherwise an ARP
+		 * flood with random sender IPs (or plain chatter between other
+		 * hosts) would fill the never-aging 1024-slot table for good. */
+		if (rte_pktmbuf_data_len(m) &gt;= sizeof(*eth) + sizeof(*arp)) {
+			rte_be32_t sip = arp-&gt;arp_data.arp_sip;
+			bool create = arp-&gt;arp_data.arp_tip ==
+				rte_atomic_load_explicit(&amp;my_ip[wire], rte_memory_order_relaxed) &amp;&amp;
+				on_link(sip, wire);
+
+			neigh_learn(&amp;wk-&gt;st, sip, &amp;arp-&gt;arp_data.arp_sha, wire, create, true);
+		}
 		punt(wk, wire, m, C_ARP);          /* the kernel answers ARP */
 		return;
 	}
@@ -646,8 +669,19 @@ route_one(struct worker *wk, uint16_t wire, struct rte_mbuf *m)
 		return;
 	}
 
-	/* stage 4 instrumentation: which lcore sees which test flow */
-	if (ip-&gt;next_proto_id == IPPROTO_UDP) {
+	/* RFC 1812 4.2.2.11 / 5.3.4: a unicast IP packet that arrived as a
+	 * link-layer broadcast or multicast is not forwarded */
+	if (unlikely(rte_is_multicast_ether_addr(&amp;eth-&gt;dst_addr))) {
+		wk-&gt;st.l2_mcast_drop++;
+		rte_pktmbuf_free(m);
+		return;
+	}
+
+	/* stage 4 instrumentation: which lcore sees which test flow
+	 * (only if the UDP header is really there) */
+	if (ip-&gt;next_proto_id == IPPROTO_UDP &amp;&amp;
+	    rte_be_to_cpu_16(ip-&gt;total_length) &gt;= ihl + 8 &amp;&amp;
+	    rte_pktmbuf_data_len(m) &gt;= sizeof(*eth) + ihl + 8) {
 		struct rte_udp_hdr *u = (struct rte_udp_hdr *)((char *)ip + ihl);
 		uint16_t sp = rte_be_to_cpu_16(u-&gt;src_port) - 10000;
 
@@ -691,9 +725,10 @@ route_one(struct worker *wk, uint16_t wire, struct rte_mbuf *m)
 }</code></pre></div>
     <ol>
       <li><strong>L2 check.</strong> A router accepts only frames addressed to its own MAC (or broadcast/multicast). With promiscuous mode on, anything else would otherwise be routed by accident.</li>
-      <li><strong>ARP</strong> is <em>gleaned</em> (the sender's IP and MAC go into the neighbour table, which is how the router learns its neighbours) and then punted: the kernel answers ARP for the router.</li>
+      <li><strong>ARP</strong> is <em>gleaned</em> (the sender's IP and MAC go into the neighbour table, which is how the router learns its neighbours) and then punted: the kernel answers ARP for the router. Following RFC 826, any ARP may refresh a neighbour the router already knows, but a <em>new</em> entry is created only when the ARP is addressed to the router (a request for its IP, or a reply to its own request) and the sender lies in a connected subnet of the receiving port (an LPM lookup that lands on a gateway-less route out of that port). The table is bounded (1024 entries) and never ages, so learning from every ARP on the wire would let a flood with random sender addresses fill it for good.</li>
       <li><strong>Validation</strong> (RFC 1812 section 5.2.2): long enough, version 4, a sane header length, a total length that fits the frame, and a correct header checksum. The checksum test is cheap: the one's-complement sum of a valid header including its checksum field is 0xFFFF.</li>
       <li><strong>For me?</strong> Packets to one of the router's addresses, and broadcast/multicast, go to the kernel. That is how ping, TCP and DHCP to the router work without a single line of TCP in our code.</li>
+      <li><strong>Link-layer broadcast or multicast.</strong> A unicast IP packet that arrived in a broadcast or multicast Ethernet frame is dropped and counted (<code>l2_mcast_drop</code>), not routed (RFC 1812 sections 4.2.2.11 and 5.3.4). One gap remains: a directed broadcast such as 10.30.2.255 sent to the router's MAC is still routed like a unicast address, parks, and ends in host unreachable; a complete router would recognise the connected subnet's broadcast address and hand it to the kernel.</li>
       <li><strong>TTL.</strong> A packet arriving with TTL 1 would leave with TTL 0, so it dies here and the sender gets ICMP <em>time exceeded</em> (this is what makes <code>traceroute</code> work).</li>
       <li><strong>LPM lookup.</strong> <code>rte_lpm_lookup()</code> returns a 24-bit next-hop index. Ours points into <code>nh_tbl[]</code>, which holds the output port and gateway (0 for a directly connected network, where the next hop is the destination itself). No match: ICMP <em>net unreachable</em>.</li>
       <li><strong>TTL&minus;&minus; and checksum.</strong> Recomputing the whole 20-byte header checksum would work, but only one 16-bit word changed, so RFC 1624 lets us patch the old checksum instead.</li>
@@ -735,7 +770,7 @@ cap_cksum_adjust(uint16_t hc, uint16_t old16, uint16_t new16)
     <h3 id="icmp-errors">ICMP errors</h3>
     <p>When the router discards a packet for a reason the sender should know about, it sends an ICMP error to the packet's source: type 11 code 0 (TTL exceeded), type 3 code 0 (no route to the network), type 3 code 1 (the host did not answer ARP). The message carries the offending packet's IP header plus the first 8 bytes of its payload, which is enough for the sender to match it to a socket (the UDP ports are in those 8 bytes). Four rules from RFC 1812 (section 4.3.2.7) keep this safe, and <code>icmp_error()</code> checks all of them at the top: no ICMP error about a non-initial fragment (it has no transport header to quote, and the first fragment already caused one); no ICMP error to a source that is not a unicast host (0.0.0.0, 255.255.255.255, multicast, 127/8), or one packet could trigger errors to many hosts; never send an ICMP error about an ICMP error (or errors could ping-pong forever); and rate-limit them, because a flood of TTL=1 packets would otherwise turn the router into an amplifier. Our <code>icmp_error()</code> uses an srTCM meter as the rate limiter (about 100 errors per second per lcore) and sends the error back out of the port the packet came in on, to the MAC it came from.</p>
     <div class="code-block"><div class="code-head"><span class="file">code/router.c</span><span class="lang">C</span></div>
-<pre data-lines data-start="260"><code class="language-c">/* ICMP error (RFC 792/1812): IP header + 8 bytes of the offending packet,
+<pre data-lines data-start="285"><code class="language-c">/* ICMP error (RFC 792/1812): IP header + 8 bytes of the offending packet,
  * sent back out the port it came in on, rate-limited by a meter. */
 static void
 icmp_error(struct worker *wk, struct rte_mbuf *orig, uint8_t type, uint8_t code)
@@ -761,11 +796,16 @@ icmp_error(struct worker *wk, struct rte_mbuf *orig, uint8_t type, uint8_t code)
 		if (s == 0 || s == 0xffffffff || (s &gt;&gt; 28) &gt;= 0xe || (s &gt;&gt; 24) == 127)
 			return;
 	}
-	/* never answer an ICMP error with an ICMP error */
+	/* never answer an ICMP error with an ICMP error. Only read the ICMP
+	 * type if the packet really carries an ICMP header: route_one() checked
+	 * the IP header, not that 8 bytes of L4 follow it. */
 	if (oip-&gt;next_proto_id == IPPROTO_ICMP) {
-		struct rte_icmp_hdr *oi = (struct rte_icmp_hdr *)
-			((char *)oip + rte_ipv4_hdr_len(oip));
-		if (oi-&gt;icmp_type != RTE_ICMP_TYPE_ECHO_REQUEST)
+		uint16_t oihl = rte_ipv4_hdr_len(oip);
+		struct rte_icmp_hdr *oi = (struct rte_icmp_hdr *)((char *)oip + oihl);
+
+		if (rte_be_to_cpu_16(oip-&gt;total_length) &lt; oihl + 8 ||
+		    rte_pktmbuf_data_len(orig) &lt; sizeof(*oeth) + oihl + 8 ||
+		    oi-&gt;icmp_type != RTE_ICMP_TYPE_ECHO_REQUEST)
 			return;
 	}
 	if (in &gt;= NB_WIRE ||
@@ -820,7 +860,7 @@ icmp_error(struct worker *wk, struct rte_mbuf *orig, uint8_t type, uint8_t code)
     </div>
     <p>Our router parks up to 4 packets per next hop in a per-lcore table of 16 entries, sends an ARP request immediately, repeats it every 250 ms, flushes the packets as soon as the neighbour appears in the hash (ARP replies are gleaned by any lcore), and after 1 second sends ICMP host unreachable and frees them. Overflow and timeouts have their own counters, because a policy you cannot observe is a policy you cannot tune.</p>
     <div class="code-block"><div class="code-head"><span class="file">code/router.c</span><span class="lang">C</span></div>
-<pre data-lines data-start="364"><code class="language-c">static void
+<pre data-lines data-start="394"><code class="language-c">static void
 pend_check(struct worker *wk, uint64_t now)
 {
 	uint64_t hz = rte_get_timer_hz();
@@ -889,7 +929,7 @@ pend_check(struct worker *wk, uint64_t now)
     <h2 id="nlsync"><span class="sec-num">8</span>Stage 3: copying the kernel's routes, under RCU</h2>
     <p>The kernel is the source of truth for routes: an administrator types <code>ip route add</code>, a routing daemon (FRR, BIRD) installs what it learned, and the kernel adds a <em>connected</em> route whenever an address is put on an interface. The router mirrors all of it. A separate thread opens a <span class="key-term">netlink</span> socket (<code>NETLINK_ROUTE</code>), subscribes to the <code>RTMGRP_IPV4_ROUTE</code> multicast group, then asks for a dump of the current table. Every <code>RTM_NEWROUTE</code>/<code>RTM_DELROUTE</code> message carries the prefix, its length, the gateway and the output interface index. Routes in the main table whose output interface is one of our taps become LPM entries, with the tap mapped back to its wire port (<code>rte_eth_dev_info_get()</code> gives us each tap's <code>if_index</code>):</p>
     <div class="code-block"><div class="code-head"><span class="file">code/router.c</span><span class="lang">C</span></div>
-<pre data-lines data-start="701"><code class="language-c">static void
+<pre data-lines data-start="765"><code class="language-c">static void
 nl_handle(struct nlmsghdr *h)
 {
 	struct rtmsg *rt = NLMSG_DATA(h);
@@ -919,7 +959,7 @@ nl_handle(struct nlmsghdr *h)
 }</code></pre></div>
     <p>The thread writes to the LPM while the data lcores read it, without any lock. That is safe because of how the pieces are built. <code>rte_lpm_add()</code> and <code>rte_lpm_delete()</code> update entries with single atomic stores, so a concurrent lookup sees either the old or the new next hop. But not every one of those stores is a release store: a new tbl24 entry is, but an entry written into an existing tbl8 group (a /25 next to a /26, say) is stored <em>relaxed</em> (see <code>add_depth_small()</code> and <code>add_depth_big()</code> in <code>lib/lpm/rte_lpm.c</code>), and filling <code>nh_tbl[nh]</code> is a plain store, so nothing in the library orders "next hop written" before "LPM entry visible". <code>route_add()</code> therefore puts <code>rte_atomic_thread_fence(rte_memory_order_release)</code> between the two. On x86 (total store order) the fence compiles to nothing but a compiler barrier; on Arm or POWER, without it, a reader could find the new index in the LPM and then read a stale next hop. The reader side needs no fence: it loads <code>nh_tbl[nhid]</code> through the index it just read, and that address dependency orders the two loads on every CPU DPDK supports. What is <em>not</em> safe is reusing memory a reader may still hold: a reader may have just read next-hop index 2 from the LPM when we delete the route and give slot 2 to another route. <span class="key-term">RCU QSBR</span> (ch14) solves it: each data lcore reports a <em>quiescent state</em> once per loop ("I hold no references now"), and the writer frees the old next hop only after <code>rte_rcu_qsbr_synchronize()</code> has seen every reader pass one. <code>rte_lpm_rcu_qsbr_add()</code> attaches the same QSBR variable to the LPM, so the LPM's own tbl8 groups are recycled the same way.</p>
     <div class="code-block"><div class="code-head"><span class="file">code/router.c</span><span class="lang">C</span></div>
-<pre data-lines data-start="604"><code class="language-c">/* add or replace prefix/depth -&gt; (port, gw). Writers: main before start,
+<pre data-lines data-start="668"><code class="language-c">/* add or replace prefix/depth -&gt; (port, gw). Writers: main before start,
  * then only the netlink thread (and the shell never). */
 static int
 route_add(uint32_t prefix, uint8_t depth, uint16_t port, rte_be32_t gw, const char *src)
@@ -973,7 +1013,7 @@ route_add(uint32_t prefix, uint8_t depth, uint16_t port, rte_be32_t gw, const ch
 	return ret;
 }</code></pre></div>
     <div class="code-block"><div class="code-head"><span class="file">code/router.c</span><span class="lang">C</span></div>
-<pre data-lines data-start="658"><code class="language-c">static int
+<pre data-lines data-start="722"><code class="language-c">static int
 route_del(uint32_t prefix, uint8_t depth)
 {
 	uint32_t i, nh = UINT32_MAX;
@@ -1011,7 +1051,7 @@ route_del(uint32_t prefix, uint8_t depth)
     </div>
     <p>Two limits of this sync are worth knowing. First, only <em>routes</em> are mirrored. Neighbours are learned by the data path itself (gleaning ARP, section 6), not copied from the kernel's neighbour table; mirroring <code>RTM_NEWNEIGH</code>/<code>RTM_DELNEIGH</code> is left as exercise 3. Second, netlink is a datagram socket: if a burst of route events (a BGP session flapping) arrives faster than the thread reads, the kernel drops messages and the next <code>recv()</code> fails with <code>ENOBUFS</code>. The LPM would then silently disagree with the kernel. <code>nl_main()</code> handles that case: it marks every route learned from the kernel as stale, asks for a fresh dump, and when the dump ends (<code>NLMSG_DONE</code>) deletes the routes the dump did not mention.</p>
     <div class="code-block"><div class="code-head"><span class="file">code/router.c</span><span class="lang">C</span></div>
-<pre data-lines data-start="794"><code class="language-c">	while (!done &amp;&amp; !fail &amp;&amp; (n = recv(fd, buf, sizeof(buf), 0)) &gt; 0) {
+<pre data-lines data-start="858"><code class="language-c">	while (!done &amp;&amp; !fail &amp;&amp; (n = recv(fd, buf, sizeof(buf), 0)) &gt; 0) {
 		struct nlmsghdr *h;
 
 		for (h = (struct nlmsghdr *)buf; NLMSG_OK(h, (unsigned int)n);
@@ -1024,13 +1064,13 @@ route_del(uint32_t prefix, uint8_t depth)
 				fail = true;
 		}
 	}</code></pre></div>
-    <p>The grace period measured in the test run was 0.8 microseconds, because the data lcore polls continuously and reports a quiescent state on every loop. The netlink thread itself also teaches a lesson, which stage 5 runs into: see <a href="#dumpcap">section 13</a>.</p>
+    <p>The grace period measured in the test run was 0.7 microseconds, because the data lcore polls continuously and reports a quiescent state on every loop. The netlink thread itself also teaches a lesson, which stage 5 runs into: see <a href="#dumpcap">section 13</a>.</p>
 
     <!-- ============================================================ 9 -->
     <h2 id="copp"><span class="sec-num">9</span>Stage 3: control-plane policing (CoPP)</h2>
     <p>The punt path connects a fast path that can receive millions of packets per second to a kernel, and to a tap that costs a system call per packet. Anyone who can send the router packets can therefore try to drown its control plane: flood it with ARP requests, pings or TCP SYNs to the router address. <span class="key-term">Control-plane policing</span> puts a policer in front of the punt path, per class of traffic, so that a flood in one class can neither starve the kernel nor eat the data lcore's time. ch21's srTCM meter is exactly the right tool: each class gets a profile (CIR in bytes per second, CBS and EBS in bytes), each lcore gets its own meter state (a meter is not thread-safe), and red packets are dropped:</p>
     <div class="code-block"><div class="code-head"><span class="file">code/router.c</span><span class="lang">C</span></div>
-<pre data-lines data-start="402"><code class="language-c">/* ================ the fast path ======================================== */
+<pre data-lines data-start="432"><code class="language-c">/* ================ the fast path ======================================== */
 static inline void
 punt(struct worker *wk, uint16_t wire, struct rte_mbuf *m, int cls)
 {
@@ -1057,16 +1097,16 @@ punt(struct worker *wk, uint16_t wire, struct rte_mbuf *m, int cls)
     <p>The test floods ARP requests for 10.30.1.1 from ns1 for one second (one Python process manages 1.1 to 1.6 million per second) while a separate stream of 1000 UDP datagrams crosses the router. It does this 5 times with CoPP on and 5 times with it off (<code>set copp off</code> in the shell), reading <code>/capstone/stats</code> before and after each round:</p>
     <div class="terminal" data-copy><div class="term-bar"><span class="title">code/expected_output.txt</span></div>
 <pre>per 1-s flood round (5 rounds)                       CoPP on: median [min..max]      CoPP off: median [min..max]
-ARP requests sent by the flooder                 1,230,900 [1,207,200..1,377,000]   1,592,400 [1,391,200..1,640,000]
-frames the router received on wire 0             1,231,900 [1,208,200..1,378,002]       614,273 [564,041..645,734]
-frames the kernel dropped: af_packet ring full                     0 [0..2,002]     995,202 [746,466..1,076,959]
-ARP frames punted to the kernel (tap)                            199 [199..201]       613,742 [563,522..645,107]
-ARP frames dropped by the CoPP meter             1,230,701 [1,207,001..1,376,801]                         0 [0..0]
-kernel frames injected back (ARP replies)                        199 [199..201]          77,792 [71,496..83,962]
-% of the data lcore spent in tap syscalls                     11.1 [10.6..11.2]                40.7 [40.2..40.8]
-of 1000 UDP datagrams forwarded ns1-&gt;ns2                     1,000 [999..1,000]                   545 [519..627]</pre></div>
+ARP requests sent by the flooder                 1,269,700 [1,219,200..1,286,300]   1,571,100 [1,431,000..1,658,000]
+frames the router received on wire 0             1,270,700 [1,220,200..1,287,302]       535,991 [514,255..556,844]
+frames the kernel dropped: af_packet ring full                     0 [0..3,936]   1,023,884 [896,009..1,109,785]
+ARP frames punted to the kernel (tap)                            199 [199..201]       535,433 [513,640..556,328]
+ARP frames dropped by the CoPP meter             1,269,501 [1,219,001..1,286,101]                         0 [0..0]
+kernel frames injected back (ARP replies)                        199 [199..201]          69,978 [65,696..72,968]
+% of the data lcore spent in tap syscalls                     11.0 [10.8..11.1]                41.1 [40.7..41.2]
+of 1000 UDP datagrams forwarded ns1-&gt;ns2                     1,000 [997..1,000]                   558 [485..615]</pre></div>
     <p class="output-caption">Measured on this 4-core VM with software PMDs; median of 5 rounds, [min..max].</p>
-    <p>With CoPP the kernel receives 199 ARP requests per round (the CIR plus the initial bucket) and the data lcore keeps up with about 1.23 million flood frames per second; the stream survives (median 1000 of 1000, worst round 999). Without CoPP, every flood frame becomes a tap <code>writev()</code> plus an ARP reply to inject: tap I/O takes 40.7% of the lcore instead of 11.1%, the lcore can only drain about 614 thousand frames per second, the kernel drops the other 995 thousand at the af_packet socket ring (<code>imissed</code>), and the innocent stream loses almost half of its packets (median 545 of 1000) because it shares that ring. The lesson generalises: the slow path must be cheaper to protect than to overload.</p>
+    <p>With CoPP the kernel receives 199 ARP requests per round (the CIR plus the initial bucket) and the data lcore keeps up with all of the roughly 1.27 million flood frames per second the Python flooder can send (the flooder is the limit here, not the lcore); the stream survives (median 1,000 of 1000, worst round 997). Without CoPP, every flood frame becomes a tap <code>writev()</code> plus an ARP reply to inject: tap I/O takes 41.1% of the lcore instead of 11.0%, the lcore can only drain about 536 thousand frames per second, the kernel drops the other 1,024 thousand at the af_packet socket ring (<code>imissed</code>), and the innocent stream loses a large share of its packets (median 558 of 1000 delivered) because it shares that ring. The lesson generalises: the slow path must be cheaper to protect than to overload.</p>
     <p>One consequence of per-lcore meters is easy to miss. Each data lcore has its own bucket with the full CIR, so with N data lcores the kernel can receive up to N &times; CIR per class. Stage 3 has one data lcore, so the table holds. Stage 4 has two, so the ARP class can punt about 286 frames/s instead of 143. If the rate the kernel sees must stay fixed when you scale out, divide CIR, CBS and EBS by N in each lcore's profile, or meter in one place (for example, data lcores enqueue punts to a ring and a single punt lcore meters and writes to the tap).</p>
     <div class="widget" id="w-copp">
       <div class="widget-head"><span class="widget-title">CoPP under flood: where the data lcore's time goes</span><span class="badge">interactive</span></div>
@@ -1081,13 +1121,13 @@ of 1000 UDP datagrams forwarded ns1-&gt;ns2                     1,000 [999..1,00
           <div class="stat"><div class="stat-label">received by lcore</div><div class="stat-value" id="cp-rx">0</div><div class="stat-unit">frames/s</div></div>
           <div class="stat"><div class="stat-label">dropped in kernel ring</div><div class="stat-value" id="cp-miss">0</div><div class="stat-unit">frames/s</div></div>
           <div class="stat"><div class="stat-label">punted to kernel</div><div class="stat-value" id="cp-punt">0</div><div class="stat-unit">/s</div></div>
-          <div class="stat"><div class="stat-label">forwarding headroom</div><div class="stat-value" id="cp-left">0</div><div class="stat-unit">kpps</div></div>
+          <div class="stat"><div class="stat-label">lcore time free</div><div class="stat-value" id="cp-left">0</div><div class="stat-unit" id="cp-left-u">%</div></div>
         </div>
         <p class="w-note" id="cp-note"></p>
       </div>
     </div>
-    <p>The widget is a cost model calibrated from the measured rounds, not a simulation. Tap polling takes 11.1% of the 2.7 GHz lcore (CoPP-on median). The remaining 88.9% (2.40 billion cycles/s) received 1.23 million frames/s with CoPP on and almost no ring drops, so one af_packet frame costs at most about 1,950 cycles to receive and handle. With CoPP off the same budget drained only 614 thousand frames/s, about 3,900 cycles each, so a frame punted to the tap (and its injected reply) costs about 1,950 extra cycles. Move the sliders to the measured points (1,230 kpps with CoPP on, 1,590 kpps with it off) and compare with the table. The 199 punts per round are the meter at work: 42-byte ARP frames, CIR 6,000 B/s gives 143 per second, plus 2,400 bytes of initial bucket (CBS + EBS) gives 57 more.</p>
-    <div class="callout warning"><div class="callout-title">What CoPP cannot do</div><p>The meter runs after the frame has been received, so it protects the kernel and the lcore's tap time, not the receive path itself. The model shows it: push the flood past about 1.2 million frames/s with CoPP on and the ring overflows anyway. That happened in an earlier run of the same script, when the Python flooder reached 1.21 to 1.25 million frames/s in two rounds: with CoPP on, the stream lost 13% and 20% of its packets in those rounds. Against floods that exceed what the data path can receive, you need filtering earlier: in the NIC with rte_flow drop rules (ch20), in XDP, or upstream. This is also why the acceptance test compares CoPP on with CoPP off instead of demanding a fixed delivery rate.</p></div>
+    <p>The widget is a cost model built from the measured rounds, not a simulation, and it only claims what the rounds can support. Tap polling takes 11.0% of the 2.7 GHz lcore (CoPP-on median), which leaves about 2.40 billion cycles per second. <strong>With CoPP off the lcore was saturated</strong>: the ring overflowed in every round, so its drain rate of about 536 thousand frames/s is a real capacity, about 4,480 cycles for each frame that is received, punted to the tap and answered. <strong>With CoPP on it was not saturated</strong>: in the best clean round it received all 1,287,302 frames the flooder sent, with no ring drops. The flooder, not the lcore, was the limit, so that rate is only a <em>lower bound</em> on the lcore's receive capacity, and the 1,870 cycles per frame it implies is only an <em>upper bound</em> on the cost of receiving and metering one frame. That is why the widget shows the free time with CoPP on as "at least", and why above 1,287 kpps it says "not measured" instead of predicting ring drops. Move the sliders to the measured points (1,270 kpps with CoPP on, 1,571 kpps with it off) and compare with the table. The 199 punts per round are the meter at work: 42-byte ARP frames, CIR 6,000 B/s gives 143 per second, plus 2,400 bytes of initial bucket (CBS + EBS) gives 57 more.</p>
+    <div class="callout warning"><div class="callout-title">What CoPP cannot do</div><p>The meter runs after the frame has been received, so it protects the kernel and the lcore's tap time, not the receive path itself: a frame that CoPP drops has already crossed the af_packet ring and an Rx burst. These rounds did not find the receive limit with CoPP on, because one Python flooder could not reach it; to find it, run several flooders at once and watch for <code>imissed</code> growing with the offered rate. In 1 of the 5 CoPP-on rounds the kernel did drop a few frames (at most 3,936 in one second), while a round with a higher offered rate dropped none. That looks like scheduling noise on a shared 4-core VM (the data lcore briefly losing its CPU), not a capacity limit, but these counters cannot prove it either way. Against a flood that really exceeds what the data path can receive, CoPP cannot help: you need filtering earlier, in the NIC with rte_flow drop rules (ch20), in XDP, or upstream. This is also why the acceptance test compares CoPP on with CoPP off instead of demanding a fixed delivery rate.</p></div>
 
     <!-- ============================================================ 10 -->
     <h2 id="coexist"><span class="sec-num">10</span>Other ways to live next to the kernel</h2>
@@ -1120,16 +1160,16 @@ ch30d: tx-checksumming on -&gt; off
 <span class="prompt">$ </span><span class="cmd">ip netns exec ch30nsr ./router -l 0-1 --no-pci --no-huge -m 256 --file-prefix=ch30-rt --vdev=net_af_packet0,iface=ch30a,ignore_outgoing=1 --vdev=net_af_packet1,iface=ch30c,ignore_outgoing=1 --vdev=net_tap0,iface=ch30tap0,mac=&lt;wire MAC&gt; --vdev=net_tap1,iface=ch30tap1,mac=&lt;wire MAC&gt; -- --ip0 10.30.1.1 --ip1 10.30.2.1  &lt; $TMP/ctl &amp;</span>
 <span class="hl">--- T1 ping the router's address (served by the kernel through the tap)</span>
 <span class="prompt">$ </span><span class="cmd">ip netns exec ch30ns1 python3 -I icmp_ping.py 10.30.1.1 3</span>
-echo reply seq=1 from 10.30.1.1 ttl=64 rtt=195 us icmp_cksum=ok
-echo reply seq=2 from 10.30.1.1 ttl=64 rtt=101 us icmp_cksum=ok
-echo reply seq=3 from 10.30.1.1 ttl=64 rtt=97 us icmp_cksum=ok
-icmp_ping: 3 sent, 3 received, median rtt 101 us
+echo reply seq=1 from 10.30.1.1 ttl=64 rtt=234 us icmp_cksum=ok
+echo reply seq=2 from 10.30.1.1 ttl=64 rtt=135 us icmp_cksum=ok
+echo reply seq=3 from 10.30.1.1 ttl=64 rtt=132 us icmp_cksum=ok
+icmp_ping: 3 sent, 3 received, median rtt 135 us
 <span class="hl">--- T2 100 UDP datagrams ns1 -&gt; ns2 through the fast path</span>
 <span class="prompt">$ </span><span class="cmd">ip netns exec ch30ns2 python3 -I sink.py ch30d 9000 3 --expect 100 &amp;</span>
 <span class="prompt">$ </span><span class="cmd">ip netns exec ch30ns1 python3 -I udp_client.py 10.30.2.2 9000 100 --no-reply --gap 0.001</span>
 udp_client: sent 100 x 32 B to 10.30.2.2:9000 (ttl 64, 1 flow(s)), not waiting for replies
 sink ch30d: 100 datagrams to port 9000, ip_cksum_ok=100 udp_cksum_ok=100 ttl=[63] flows=1
-sink ch30d: L2 d6:59:c7:e2:64:6f -&gt; 66:a8:70:f0:02:e3
+sink ch30d: L2 16:c6:dd:9a:32:e3 -&gt; 16:8b:0f:78:b9:b6
 <span class="ok">sink ch30d: expect 100 with TTL 63 and valid checksums: PASS</span>
 <span class="hl">--- T3 TTL=1 -&gt; ICMP time exceeded; T4 no route -&gt; net unreachable; T5 dead host -&gt; host unreachable</span>
 <span class="prompt">$ </span><span class="cmd">ip netns exec ch30ns1 python3 -I udp_client.py 10.30.2.2 9000 1 --no-reply --ttl 1 --icmp</span>
@@ -1147,7 +1187,7 @@ udp_client: 1 ICMP error(s) received
 <span class="hl">--- T6 TCP to the router's address is served by the kernel</span>
 <span class="prompt">$ </span><span class="cmd">ip netns exec ch30nsr python3 -I tcp_check.py serve 8030 3 &amp;</span>
 <span class="prompt">$ </span><span class="cmd">ip netns exec ch30ns1 python3 -I tcp_check.py connect 10.30.1.1 8030</span>
-tcp_check: connected to 10.30.1.1:8030 in 7.2 ms, got: 'hello from the Linux kernel next to the router'
+tcp_check: connected to 10.30.1.1:8030 in 3.2 ms, got: 'hello from the Linux kernel next to the router'
 <span class="hl">--- T7 netlink sync: a kernel route appears in, and leaves, the LPM</span>
 <span class="prompt">$ </span><span class="cmd">ip netns exec ch30ns1 python3 -I udp_client.py 10.30.99.1 9000 1 --no-reply --icmp     # before</span>
 udp_client: sent 1 x 32 B to 10.30.99.1:9000 (ttl 64, 1 flow(s)), not waiting for replies
@@ -1171,41 +1211,41 @@ udp_client: 1 ICMP error(s) received
 <span class="dim">EAL: Detected static linkage of DPDK</span>
 <span class="dim">EAL: Multi-process socket /var/run/dpdk/ch30-rt/mp_socket</span>
 <span class="dim">EAL: Selected IOVA mode 'VA'</span>
-port 0: 10.30.1.1 mac DE:A8:19:B6:50:37, exception path port 2 = kernel if ch30tap0
-port 1: 10.30.2.1 mac D6:59:C7:E2:64:6F, exception path port 3 = kernel if ch30tap1
+port 0: 10.30.1.1 mac 0A:A3:CC:83:10:C1, exception path port 2 = kernel if ch30tap0
+port 1: 10.30.2.1 mac 16:C6:DD:9A:32:E3, exception path port 3 = kernel if ch30tap1
 router: 1 data lcore(s), 1 queue(s) per port, CoPP on
 READY
 [nl] netlink sync thread registered as lcore 2 (multi-process is now disabled)
 [route] add 10.30.1.0/24 dev port 0 (kernel)
 [route] add 10.30.2.0/24 dev port 1 (kernel)
-[neigh] 10.30.1.2 is at D2:BD:BB:27:1D:F1 on port 0
-[neigh] 10.30.2.2 is at 66:A8:70:F0:02:E3 on port 1
+[neigh] 10.30.1.2 is at B6:E9:62:A8:C2:70 on port 0
+[neigh] 10.30.2.2 is at 16:8B:0F:78:B9:B6 on port 1
 [route] add 10.30.99.0/24 via 10.30.2.2 port 1 (kernel)
-[route] del 10.30.99.0/24 via 10.30.2.2 port 1 (kernel); next hop 2 freed after a 0.8 us grace period
+[route] del 10.30.99.0/24 via 10.30.2.2 port 1 (kernel); next hop 2 freed after a 0.7 us grace period
 show routes
 [shell] route 10.30.1.0/24 dev port 0 (kernel)
 [shell] route 10.30.2.0/24 dev port 1 (kernel)
 show neigh
-[shell] neigh 10.30.1.2 D2:BD:BB:27:1D:F1 port 0
-[shell] neigh 10.30.2.2 66:A8:70:F0:02:E3 port 1
+[shell] neigh 10.30.1.2 B6:E9:62:A8:C2:70 port 0
+[shell] neigh 10.30.2.2 16:8B:0F:78:B9:B6 port 1
 show stats
 [shell] rx_wire=117 fwd=102 l2_other=0 bad_ip=0 ttl_exceeded=1 no_route=3 icmp_err_sent=5 tx_drop=0
 [shell] punt arp/icmp/other=3/3/4 copp_drop=0/0/0 inject=9 copp=on
 [shell] wire0 ipackets=115 imissed=0 opackets=15
 [shell] wire1 ipackets=2 imissed=0 opackets=106
-[shell] neigh_learn=2 arp_req=5 pend_queued=2 pend_flushed=1 pend_timeout=1 pend_overflow=0
+[shell] neigh_learn=2 arp_req=5 pend_queued=2 pend_flushed=1 pend_timeout=1 pend_overflow=0 neigh_full=0 l2_mcast_drop=0
 quit
 final: rx_wire=117 fwd=102 l2_other=0 bad_ip=0 ttl_exceeded=1 no_route=3 icmp_err_sent=5 tx_drop=0
 final: punt arp/icmp/other=3/3/4 copp_drop=0/0/0 inject=9 copp=on
 final: wire0 ipackets=115 imissed=0 opackets=15
 final: wire1 ipackets=2 imissed=0 opackets=106
-final: neigh_learn=2 arp_req=5 pend_queued=2 pend_flushed=1 pend_timeout=1 pend_overflow=0
+final: neigh_learn=2 arp_req=5 pend_queued=2 pend_flushed=1 pend_timeout=1 pend_overflow=0 neigh_full=0 l2_mcast_drop=0
 <span class="hl">--- T8 route storm: 700 route events, 4 KB netlink buffer, sync thread slowed to 200 us per event</span>
 <span class="prompt">$ </span><span class="cmd">ip netns exec ch30nsr ./router -l 0-1 --no-pci --no-huge -m 256 --file-prefix=ch30-nl --vdev=net_af_packet0,iface=ch30a,ignore_outgoing=1 --vdev=net_af_packet1,iface=ch30c,ignore_outgoing=1 --vdev=net_tap0,iface=ch30tap0,mac=&lt;wire MAC&gt; --vdev=net_tap1,iface=ch30tap1,mac=&lt;wire MAC&gt; -- --ip0 10.30.1.1 --ip1 10.30.2.1 --nl-rcvbuf 4096 --nl-delay-us 200 &lt; $TMP/ctl &amp;</span>
 <span class="prompt">$ </span><span class="cmd">ip netns exec ch30nsr ip -batch $TMP/t8batch   # add 200, del 200, add 200, del 100: 700 events in a few ms</span>
 <span class="prompt">$ </span><span class="cmd">grep '^\[nl\]' router log; compare kernel and LPM</span>
 [nl] netlink sync thread registered as lcore 2 (multi-process is now disabled)
-[nl] netlink overrun (ENOBUFS x1): resynced from a full dump, 5 stale route(s) deleted
+[nl] netlink overrun (ENOBUFS x2): resynced from a full dump, 5 stale route(s) deleted
 kernel=100 lpm=100 match=yes
 <span class="hl">--- acceptance</span>
 <span class="ok">  [PASS] T1 3 pings to 10.30.1.1 answered (kernel, via tap)</span>
@@ -1259,7 +1299,7 @@ kernel=100 lpm=100 match=yes
     </figure>
     <p>Because stage 3 was written for N lcores from the start (per-lcore stats, meters, parked-packet tables and Tx buffers; queue <em>q</em> of every port owned by one lcore; one RCU reader id per lcore), the stage 4 diff is tiny. (One thing does change silently: CoPP meters are per lcore, so the total punt rate doubles; see the end of section 9.) <code>router_mq.c</code> is two lines, and the rest is the <code>ROUTER_MQ</code> blocks in <code>router.c</code>:</p>
     <div class="code-block"><div class="code-head"><span class="file">code/router.c</span><span class="lang">C</span></div>
-<pre data-lines data-start="1203"><code class="language-c">	struct rte_hash_parameters hp = {
+<pre data-lines data-start="1268"><code class="language-c">	struct rte_hash_parameters hp = {
 		.name = "neigh", .entries = 2 * NEIGH_MAX, .key_len = sizeof(rte_be32_t),
 		.hash_func = rte_jhash, .socket_id = (int)rte_socket_id(),
 		/* readers never block, writers never wait for readers */
@@ -1269,43 +1309,43 @@ kernel=100 lpm=100 match=yes
 			| RTE_HASH_EXTRA_FLAGS_MULTI_WRITER_ADD
 #endif
 	};</code></pre></div>
-    <p>The neighbour table already used <code>RTE_HASH_EXTRA_FLAGS_RW_CONCURRENCY_LF</code>: readers never block and never retry for long. With two lcores both gleaning ARP, there are now two writers, so <code>MULTI_WRITER_ADD</code> is added. The MAC inside an entry is published with a single 64-bit atomic store (bit 63 marks "resolved"), so a reader never sees half a MAC. The test sends 1000 datagrams in 40 flows (source ports 10000 to 10039), and each lcore records which test flows it saw:</p>
+    <p>The neighbour table already used <code>RTE_HASH_EXTRA_FLAGS_RW_CONCURRENCY_LF</code>: readers never block and never retry for long. With two lcores both gleaning ARP, there are now two writers, so <code>MULTI_WRITER_ADD</code> is added. The hash alone does not stop two lcores from both deciding that the same IP is new and each taking a slot of <code>neigh_tbl[]</code>, which would leave an orphaned duplicate. So <code>neigh_learn()</code> creates entries under a spinlock and checks the hash again once it holds it; creating a neighbour is rare, and readers and refreshes never take the lock. (With that lock only one lcore adds at a time, so the flag is a safety margin rather than a necessity here.) The MAC inside an entry is published with a single 64-bit atomic store (bit 63 marks "resolved"), so a reader never sees half a MAC. The test sends 1000 datagrams in 40 flows (source ports 10000 to 10039), and each lcore records which test flows it saw:</p>
     <div class="terminal" data-copy><div class="term-bar"><span class="title">code/expected_output.txt</span></div>
 <pre><span class="hl">################ Stage 4: scale-out, af_packet fanout qpairs=2, 2 data lcores</span>
 <span class="prompt">$ </span><span class="cmd">ip netns exec ch30nsr ./router_mq -l 0-2 --no-pci --no-huge -m 256 --file-prefix=ch30-mq --vdev=net_af_packet0,iface=ch30a,qpairs=2,fanout_mode=hash,ignore_outgoing=1 --vdev=net_af_packet1,iface=ch30c,qpairs=2,fanout_mode=hash,ignore_outgoing=1 --vdev=net_tap0,iface=ch30tap0,mac=&lt;wire MAC&gt; --vdev=net_tap1,iface=ch30tap1,mac=&lt;wire MAC&gt; -- --ip0 10.30.1.1 --ip1 10.30.2.1  &lt; $TMP/ctl &amp;</span>
 <span class="prompt">$ </span><span class="cmd">ip netns exec ch30ns1 python3 -I icmp_ping.py 10.30.1.1 2</span>
-echo reply seq=1 from 10.30.1.1 ttl=64 rtt=187 us icmp_cksum=ok
-echo reply seq=2 from 10.30.1.1 ttl=64 rtt=95 us icmp_cksum=ok
-icmp_ping: 2 sent, 2 received, median rtt 187 us
+echo reply seq=1 from 10.30.1.1 ttl=64 rtt=276 us icmp_cksum=ok
+echo reply seq=2 from 10.30.1.1 ttl=64 rtt=156 us icmp_cksum=ok
+icmp_ping: 2 sent, 2 received, median rtt 276 us
 <span class="prompt">$ </span><span class="cmd">ip netns exec ch30ns2 python3 -I sink.py ch30d 9000 4 --expect 1000 &amp;</span>
 <span class="prompt">$ </span><span class="cmd">ip netns exec ch30ns1 python3 -I udp_client.py 10.30.2.2 9000 1000 --no-reply --flows 40 --sport 10000 --gap 0.0005</span>
 udp_client: sent 1000 x 32 B to 10.30.2.2:9000 (ttl 64, 40 flow(s)), not waiting for replies
 sink ch30d: 1000 datagrams to port 9000, ip_cksum_ok=1000 udp_cksum_ok=1000 ttl=[63] flows=40
-sink ch30d: L2 32:fd:44:47:59:45 -&gt; d2:30:a3:b6:2e:f9
+sink ch30d: L2 2a:11:12:c9:1f:9c -&gt; 5e:07:7d:a7:22:89
 <span class="ok">sink ch30d: expect 1000 with TTL 63 and valid checksums: PASS</span>
 <span class="prompt">$ </span><span class="cmd">python3 -I tel.py ch30-mq /capstone/stats</span>
-{"/capstone/stats": {"rx_wire": 1004, "fwd": 1000, "inject": 3, "ttl_exceeded": 0, "no_route": 0, "tx_drop": 0, "punt_arp": 2, "copp_drop_arp": 0, "punt_icmp": 2, "copp_drop_icmp": 0, "punt_other": 0, "copp_drop_other": 0, "wire0_imissed": 0, "wire1_imissed": 0, "cyc_tap": 6769201482, "cyc_per_pkt_mean": 1137, "cyc_per_pkt_p50": 1024, "cyc_per_pkt_p99": 4096, "tsc_hz": 2700000000, "copp": "on", "lcore1": {"rx_wire": 600, "fwd": 600}, "lcore2": {"rx_wire": 404, "fwd": 400}}}
+{"/capstone/stats": {"rx_wire": 1004, "fwd": 1000, "inject": 3, "ttl_exceeded": 0, "no_route": 0, "tx_drop": 0, "punt_arp": 2, "copp_drop_arp": 0, "punt_icmp": 2, "copp_drop_icmp": 0, "punt_other": 0, "copp_drop_other": 0, "wire0_imissed": 0, "wire1_imissed": 0, "cyc_tap": 6901881890, "cyc_per_pkt_mean": 1640, "cyc_per_pkt_p50": 1024, "cyc_per_pkt_p99": 8192, "tsc_hz": 2700000000, "copp": "on", "lcore1": {"rx_wire": 600, "fwd": 600}, "lcore2": {"rx_wire": 404, "fwd": 400}}}
 <span class="hl">--- router_mq output</span>
 <span class="dim">EAL: Detected CPU lcores: 4</span>
 <span class="dim">EAL: Detected NUMA nodes: 1</span>
 <span class="dim">EAL: Detected static linkage of DPDK</span>
 <span class="dim">EAL: Multi-process socket /var/run/dpdk/ch30-mq/mp_socket</span>
 <span class="dim">EAL: Selected IOVA mode 'VA'</span>
-port 0: 10.30.1.1 mac 76:1D:9B:90:06:FA, exception path port 2 = kernel if ch30tap0
-port 1: 10.30.2.1 mac 32:FD:44:47:59:45, exception path port 3 = kernel if ch30tap1
+port 0: 10.30.1.1 mac D6:51:0F:80:8E:BB, exception path port 2 = kernel if ch30tap0
+port 1: 10.30.2.1 mac 2A:11:12:C9:1F:9C, exception path port 3 = kernel if ch30tap1
 router: 2 data lcore(s), 2 queue(s) per port, CoPP on
 READY
 [nl] netlink sync thread registered as lcore 3 (multi-process is now disabled)
 [route] add 10.30.1.0/24 dev port 0 (kernel)
 [route] add 10.30.2.0/24 dev port 1 (kernel)
-[neigh] 10.30.1.2 is at 9E:37:5A:BF:B1:0C on port 0
-[neigh] 10.30.2.2 is at D2:30:A3:B6:2E:F9 on port 1
+[neigh] 10.30.1.2 is at 0E:F1:58:3D:92:42 on port 0
+[neigh] 10.30.2.2 is at 5E:07:7D:A7:22:89 on port 1
 show stats
 [shell] rx_wire=1004 fwd=1000 l2_other=0 bad_ip=0 ttl_exceeded=0 no_route=0 icmp_err_sent=0 tx_drop=0
 [shell] punt arp/icmp/other=2/2/0 copp_drop=0/0/0 inject=3 copp=on
 [shell] wire0 ipackets=1003 imissed=0 opackets=3
 [shell] wire1 ipackets=1 imissed=0 opackets=1001
-[shell] neigh_learn=2 arp_req=1 pend_queued=1 pend_flushed=1 pend_timeout=0 pend_overflow=0
+[shell] neigh_learn=2 arp_req=1 pend_queued=1 pend_flushed=1 pend_timeout=0 pend_overflow=0 neigh_full=0 l2_mcast_drop=0
 [shell] lcore1 (queue 0): rx_wire=600 fwd=600 test_flows=24
 [shell] lcore2 (queue 1): rx_wire=404 fwd=400 test_flows=16
 [shell] test flows seen by more than one lcore: 0
@@ -1314,7 +1354,7 @@ final: rx_wire=1004 fwd=1000 l2_other=0 bad_ip=0 ttl_exceeded=0 no_route=0 icmp_
 final: punt arp/icmp/other=2/2/0 copp_drop=0/0/0 inject=3 copp=on
 final: wire0 ipackets=1003 imissed=0 opackets=3
 final: wire1 ipackets=1 imissed=0 opackets=1001
-final: neigh_learn=2 arp_req=1 pend_queued=1 pend_flushed=1 pend_timeout=0 pend_overflow=0
+final: neigh_learn=2 arp_req=1 pend_queued=1 pend_flushed=1 pend_timeout=0 pend_overflow=0 neigh_full=0 l2_mcast_drop=0
 final: lcore1 (queue 0): rx_wire=600 fwd=600 test_flows=24
 final: lcore2 (queue 1): rx_wire=404 fwd=400 test_flows=16
 final: test flows seen by more than one lcore: 0
@@ -1330,7 +1370,7 @@ final: test flows seen by more than one lcore: 0
     <h3 id="telemetry">Telemetry and the shell (ch13, ch11)</h3>
     <p><code>/capstone/stats</code> returns the summed counters, the CoPP state, the cost per packet and one sub-dictionary per data lcore; <code>/capstone/routes</code> returns the route list as an array of strings. Callbacks run in the telemetry thread, so they only read counters and take the route table's spinlock (a writer-side lock, never touched by the data lcores).</p>
     <div class="code-block"><div class="code-head"><span class="file">code/router.c</span><span class="lang">C</span></div>
-<pre data-lines data-start="970"><code class="language-c">static int
+<pre data-lines data-start="1035"><code class="language-c">static int
 tel_stats(const char *cmd __rte_unused, const char *p __rte_unused, struct rte_tel_data *d)
 {
 	struct wstats t;
@@ -1412,21 +1452,21 @@ EAL: Failed to probe device 0000:00:08.0
 <span class="prompt">$ </span><span class="cmd">ip netns exec ch30nsr dpdk-dumpcap --file-prefix=ch30-ops --lcore=2 -i net_af_packet1 -c 10 -w $TMP/routed.pcapng</span>
 ETHDEV: Device 0000:00:08.0 is not driven by the primary process
 EAL: Failed to probe device 0000:00:08.0
-File: /tmp/ch30.coyLH9/s5/routed.pcapng
+File: /tmp/ch30.iacWSl/s5/routed.pcapng
 Packets captured: 0 1 2 3 4 5 6 7 8 9 10 
 Packets received/dropped on interface 'net_af_packet1': 10/0 (100.0)
 Capturing on 'net_af_packet1'
 <span class="prompt">$ </span><span class="cmd">python3 -I pcapng_summary.py $TMP/routed.pcapng 4</span>
 IDB name: ch30c
-EPB if=0 len=74 22:b3:c4:7c:e6:8d -&gt; 32:19:3b:03:4f:bf 10.30.1.2:47234 -&gt; 10.30.2.2:9000 ttl=63
-EPB if=0 len=74 22:b3:c4:7c:e6:8d -&gt; 32:19:3b:03:4f:bf 10.30.1.2:47234 -&gt; 10.30.2.2:9000 ttl=63
-EPB if=0 len=74 22:b3:c4:7c:e6:8d -&gt; 32:19:3b:03:4f:bf 10.30.1.2:47234 -&gt; 10.30.2.2:9000 ttl=63
-EPB if=0 len=74 22:b3:c4:7c:e6:8d -&gt; 32:19:3b:03:4f:bf 10.30.1.2:47234 -&gt; 10.30.2.2:9000 ttl=63
+EPB if=0 len=74 72:53:d8:5b:9e:9f -&gt; e2:1c:69:c4:9b:32 10.30.1.2:50936 -&gt; 10.30.2.2:9000 ttl=63
+EPB if=0 len=74 72:53:d8:5b:9e:9f -&gt; e2:1c:69:c4:9b:32 10.30.1.2:50936 -&gt; 10.30.2.2:9000 ttl=63
+EPB if=0 len=74 72:53:d8:5b:9e:9f -&gt; e2:1c:69:c4:9b:32 10.30.1.2:50936 -&gt; 10.30.2.2:9000 ttl=63
+EPB if=0 len=74 72:53:d8:5b:9e:9f -&gt; e2:1c:69:c4:9b:32 10.30.1.2:50936 -&gt; 10.30.2.2:9000 ttl=63
 blocks: {'SHB': 1, 'IDB': 1, 'EPB': 10, 'ISB': 1}</pre></div>
     <p class="output-caption">The captured frames are the routed ones (TTL 63, our wire MAC as source). The <code>0000:00:08.0</code> messages come from dumpcap's EAL scanning the PCI bus: that device is this VM's own NIC, the primary does not drive it, so the secondary refuses to touch it, which is exactly right. The hugepage files stay after a clean exit (DPDK keeps them for secondaries); <code>run.sh</code>'s trap deletes them.</p>
     <div class="terminal" data-copy><div class="term-bar"><span class="title">code/expected_output.txt</span></div>
 <pre><span class="prompt">$ </span><span class="cmd">echo /capstone/stats | dpdk-telemetry.py -f ch30-ops</span>
-{"/capstone/stats": {"rx_wire": 614, "fwd": 612, "inject": 1, "ttl_exceeded": 0, "no_route": 0, "tx_drop": 0, "punt_arp": 2, "copp_drop_arp": 0, "punt_icmp": 0, "copp_drop_icmp": 0, "punt_other": 0, "copp_drop_other": 0, "wire0_imissed": 0, "wire1_imissed": 0, "cyc_tap": 2486701436, "cyc_per_pkt_mean": 883, "cyc_per_pkt_p50": 1024, "cyc_per_pkt_p99": 2048, "tsc_hz": 2700000000, "copp": "on", "lcore1": {"rx_wire": 614, "fwd": 612}}}</pre></div>
+{"/capstone/stats": {"rx_wire": 614, "fwd": 612, "inject": 1, "ttl_exceeded": 0, "no_route": 0, "tx_drop": 0, "punt_arp": 2, "copp_drop_arp": 0, "punt_icmp": 0, "copp_drop_icmp": 0, "punt_other": 0, "copp_drop_other": 0, "wire0_imissed": 0, "wire1_imissed": 0, "cyc_tap": 2455231956, "cyc_per_pkt_mean": 849, "cyc_per_pkt_p50": 1024, "cyc_per_pkt_p99": 2048, "tsc_hz": 2700000000, "copp": "on", "lcore1": {"rx_wire": 614, "fwd": 612}}}</pre></div>
 
     <h3 id="load">A load test with memif (ch24, ch22)</h3>
     <p>Python cannot load the router, so the load test replaces wire 0 with a <code>net_memif</code> port whose peer is <code>dpdk-testpmd</code> in <code>txonly</code> mode, and wire 1 with <code>net_null,no-rx=1</code> (a sink: without <code>no-rx=1</code>, net_null also <em>generates</em> packets and the router would spend half its time dropping them, which the first attempt did). A static route and neighbour (<code>--route 198.18.0.0/24,1 --neigh 198.18.0.2,1,...</code>) send testpmd's packets to the sink. Each run measures <code>/capstone/stats</code> over one second after two seconds of warm-up; testpmd offers more than the router can take (its TX-dropped counter grows), so the router is saturated:</p>
@@ -1434,42 +1474,42 @@ blocks: {'SHB': 1, 'IDB': 1, 'EPB': 10, 'ISB': 1}</pre></div>
 <pre><span class="hl">======== 5B: load test, testpmd txonly -&gt; memif -&gt; router -&gt; net_null (5 runs)</span>
 <span class="prompt">$ </span><span class="cmd">ip netns exec ch30nsr ./router -l 0-1 --no-pci --no-huge -m 256 --file-prefix=ch30-load --vdev=net_memif0,role=server,socket=$TMP/s5/memif.sock,socket-abstract=no,mac=02:30:00:00:05:01 --vdev=net_null0,no-rx=1 --vdev=net_tap0,iface=ch30tap0 --vdev=net_tap1,iface=ch30tap1 -- --ip0 10.30.5.1 --ip1 10.30.6.1 --route 198.18.0.0/24,1 --neigh 198.18.0.2,1,02:00:00:00:00:02 --no-shell &amp;</span>
 <span class="prompt">$ </span><span class="cmd">dpdk-testpmd -l 2-3 --no-pci --no-huge -m 256 --file-prefix=ch30-gen --vdev=net_memif0,role=client,socket=$TMP/s5/memif.sock,socket-abstract=no -- --total-num-mbufs=8192 --forward-mode=txonly --eth-peer=0,02:30:00:00:05:01 --tx-ip=198.18.0.1,198.18.0.2 --stats-period 1 &amp;</span>
-run 1: {"fwd_mpps": 18.568, "rx_mpps": 18.568, "cyc_mean": 46, "cyc_p50": 64, "cyc_p99": 64, "tx_drop": 0, "ns_per_pkt": 17.0}
-run 2: {"fwd_mpps": 16.643, "rx_mpps": 16.643, "cyc_mean": 48, "cyc_p50": 64, "cyc_p99": 128, "tx_drop": 0, "ns_per_pkt": 17.8}
-run 3: {"fwd_mpps": 15.649, "rx_mpps": 15.649, "cyc_mean": 48, "cyc_p50": 64, "cyc_p99": 64, "tx_drop": 0, "ns_per_pkt": 17.8}
-run 4: {"fwd_mpps": 15.638, "rx_mpps": 15.638, "cyc_mean": 47, "cyc_p50": 64, "cyc_p99": 64, "tx_drop": 0, "ns_per_pkt": 17.4}
-run 5: {"fwd_mpps": 15.845, "rx_mpps": 15.845, "cyc_mean": 47, "cyc_p50": 64, "cyc_p99": 64, "tx_drop": 0, "ns_per_pkt": 17.4}
+run 1: {"fwd_mpps": 18.369, "rx_mpps": 18.369, "cyc_mean": 50, "cyc_p50": 64, "cyc_p99": 64, "tx_drop": 0, "ns_per_pkt": 18.5}
+run 2: {"fwd_mpps": 18.614, "rx_mpps": 18.614, "cyc_mean": 49, "cyc_p50": 64, "cyc_p99": 64, "tx_drop": 0, "ns_per_pkt": 18.1}
+run 3: {"fwd_mpps": 17.137, "rx_mpps": 17.137, "cyc_mean": 49, "cyc_p50": 64, "cyc_p99": 64, "tx_drop": 0, "ns_per_pkt": 18.1}
+run 4: {"fwd_mpps": 15.295, "rx_mpps": 15.295, "cyc_mean": 50, "cyc_p50": 64, "cyc_p99": 64, "tx_drop": 0, "ns_per_pkt": 18.5}
+run 5: {"fwd_mpps": 17.17, "rx_mpps": 17.17, "cyc_mean": 50, "cyc_p50": 64, "cyc_p99": 64, "tx_drop": 0, "ns_per_pkt": 18.5}
 <span class="hl">--- testpmd (generator), last statistics of run 5:</span>
-  TX-packets: 47631328       TX-dropped: 36796832      TX-total: 84428160
-  TX-packets: 47631328       TX-dropped: 36796832      TX-total: 84428160
+  TX-packets: 50536064       TX-dropped: 43604864      TX-total: 94140928
+  TX-packets: 50536064       TX-dropped: 43604864      TX-total: 94140928
 <span class="hl">--- router, run 5:</span>
 port 0: 10.30.5.1 mac 02:30:00:00:05:01, exception path port 2 = kernel if ch30tap0
-port 1: 10.30.6.1 mac 72:23:2D:DB:ED:50, exception path port 3 = kernel if ch30tap1
+port 1: 10.30.6.1 mac AE:0F:69:4C:85:41, exception path port 3 = kernel if ch30tap1
 [route] add 198.18.0.0/24 dev port 1 (static)
 [neigh] 198.18.0.2 is at 02:00:00:00:00:02 on port 1
 router: 1 data lcore(s), 1 queue(s) per port, CoPP on
-final: rx_wire=47631328 fwd=47631328 l2_other=0 bad_ip=0 ttl_exceeded=0 no_route=0 icmp_err_sent=0 tx_drop=0
+final: rx_wire=50536064 fwd=50536064 l2_other=0 bad_ip=0 ttl_exceeded=0 no_route=0 icmp_err_sent=0 tx_drop=0
 final: punt arp/icmp/other=0/0/0 copp_drop=0/0/0 inject=0 copp=on
-final: wire0 ipackets=47631328 imissed=0 opackets=0
-final: wire1 ipackets=0 imissed=0 opackets=47631328
-final: neigh_learn=0 arp_req=0 pend_queued=0 pend_flushed=0 pend_timeout=0 pend_overflow=0
-router forwarding rate, Mpps         median   15.845 [min 15.638 .. max 18.568]
-cycles per packet, mean              median       47 [min 46 .. max 48]
-ns per packet, mean                  median     17.4 [min 17.0 .. max 17.8]
+final: wire0 ipackets=50536064 imissed=0 opackets=0
+final: wire1 ipackets=0 imissed=0 opackets=50536064
+final: neigh_learn=0 arp_req=0 pend_queued=0 pend_flushed=0 pend_timeout=0 pend_overflow=0 neigh_full=0 l2_mcast_drop=0
+router forwarding rate, Mpps         median    17.17 [min 15.295 .. max 18.614]
+cycles per packet, mean              median       50 [min 49 .. max 50]
+ns per packet, mean                  median     18.5 [min 18.1 .. max 18.5]
 cycles/packet p50 (log2 bucket)      median       64 [min 64 .. max 64]
-cycles/packet p99 (log2 bucket)      median       64 [min 64 .. max 128]
+cycles/packet p99 (log2 bucket)      median       64 [min 64 .. max 64]
 CHECK load_ok yes</pre></div>
     <div class="table-wrap">
       <table class="compact">
         <thead><tr><th>Measured (5 runs, one data lcore, VM, software PMDs)</th><th class="num">median</th><th class="num">min</th><th class="num">max</th></tr></thead>
         <tbody>
-          <tr><td>router forwarding rate (Mpps)</td><td class="num">15.85</td><td class="num">15.64</td><td class="num">18.57</td></tr>
-          <tr><td><code>route_one()</code> cycles per packet (mean)</td><td class="num">47</td><td class="num">46</td><td class="num">48</td></tr>
-          <tr><td>whole loop per packet (2.7 GHz / rate)</td><td class="num">~170</td><td class="num"></td><td class="num"></td></tr>
+          <tr><td>router forwarding rate (Mpps)</td><td class="num">17.17</td><td class="num">15.29</td><td class="num">18.61</td></tr>
+          <tr><td><code>route_one()</code> cycles per packet (mean)</td><td class="num">50</td><td class="num">49</td><td class="num">50</td></tr>
+          <tr><td>whole loop per packet (2.7 GHz / median rate)</td><td class="num">~157</td><td class="num"></td><td class="num"></td></tr>
         </tbody>
       </table>
     </div>
-    <p>Two numbers tell the story. <code>route_one()</code> itself costs about 47 cycles; the whole loop costs about 170 cycles per packet, so almost three quarters of the time is the memif Rx copy, the Tx to the sink and the loop overhead. The percentiles come from a log2 histogram of cycles per packet per burst (p50 in the 32 to 63 bucket, p99 below 128): this is <em>processing</em> time inside the router, not wire latency, which would need timestamps in the packets (ch22). Compare with section 9: an af_packet frame costs about 1,950 cycles. The wire PMD, not the routing, dominates; that is why real deployments use real NICs, AF_XDP, or memif/vhost between processes.</p>
+    <p>Two numbers tell the story. <code>route_one()</code> itself costs about 50 cycles; the whole loop costs about 157 cycles per packet, so about 68% of the time is the memif Rx copy, the Tx to the sink and the loop overhead. The percentiles come from a log2 histogram of cycles per packet per burst (p50 in the 32 to 63 bucket, p99 below 64): this is <em>processing</em> time inside the router, not wire latency, which would need timestamps in the packets (ch22). Compare with section 9: an af_packet frame that is received and dropped by CoPP costs at most about 1,870 cycles, and one that is punted and answered about 4,480. The wire PMD, not the routing, dominates; that is why real deployments use real NICs, AF_XDP, or memif/vhost between processes.</p>
 
     <!-- ============================================================ 14 -->
     <h2 id="acceptance"><span class="sec-num">14</span>All acceptance tests at a glance</h2>
@@ -1515,7 +1555,10 @@ CHECK load_ok yes</pre></div>
       <li><strong>A new route works on x86 and sends packets to garbage on Arm</strong>: the next hop was filled with plain stores and published through <code>rte_lpm_add()</code>, whose stores are relaxed. Put a release fence between the two.</li>
       <li><strong>Random crashes after <code>ip route del</code></strong>: a next hop was reused while a lcore still held it. Free only after <code>rte_rcu_qsbr_synchronize()</code>, and make every lcore report quiescent states, including idle ones.</li>
       <li><strong>Load test numbers that make no sense</strong>: a net_null "sink" without <code>no-rx=1</code> is also a source.</li>
-      <li><strong>Learning neighbours from anyone</strong>: our router gleans every ARP sender, so a host can poison entries (ARP spoofing). A hardened router only learns addresses inside a connected subnet of the receiving port, and only for entries it asked for.</li>
+      <li><strong>Learning neighbours from anyone</strong>: a router that gleans every ARP sender can be poisoned (ARP spoofing), and its table can be filled. Ours creates entries only from ARP addressed to it whose sender is in a connected subnet of the receiving port, but any ARP can still <em>refresh</em> a known entry, so spoofing an existing neighbour still works. A hardened router only accepts replies to requests it sent.</li>
+      <li><strong>A neighbour table that never forgets</strong>: <code>neigh_tbl[]</code> has 1024 slots, entries are never aged or deleted, and a slot once taken stays taken. If it fills (<code>neigh_full</code> counts refusals), every packet to a new next hop parks, times out and returns host unreachable, permanently. Exercise 3 (mirroring the kernel's neighbour table, with RCU-deferred deletes) is the fix.</li>
+      <li><strong>A fixed Tx array written by a variable number of replies</strong>: reassembly and re-fragmentation turn one received frame into many output mbufs. Bound every write into the array (stage 2's <code>tx_full</code>), or flush when it is nearly full.</li>
+      <li><strong>Reading the L4 header because the IP header was valid</strong>: a correct IP header with <code>total_length == ihl</code> carries no ICMP or UDP header. Check <code>total_length &gt;= ihl + 8</code> and the segment length before reading ports or the ICMP type (<code>icmp_error()</code> and the stage 4 flow counter do).</li>
     </ul>
 
     <!-- ============================================================ check -->
@@ -1581,7 +1624,7 @@ CHECK load_ok yes</pre></div>
     </div>
     <div class="exercise">
       <div class="box-title">Exercise 3 <span class="tag medium">medium</span></div>
-      <p>Make <code>nl_sync</code> also mirror the kernel's neighbour table (<code>RTMGRP_NEIGH</code>, <code>RTM_NEWNEIGH</code>/<code>RTM_DELNEIGH</code> on the taps) into the neighbour hash, and age entries consistently: an entry the kernel marks <code>NUD_FAILED</code> or deletes must disappear from DPDK too.</p>
+      <p>Make <code>nl_sync</code> also mirror the kernel's neighbour table (<code>RTMGRP_NEIGH</code>, <code>RTM_NEWNEIGH</code>/<code>RTM_DELNEIGH</code> on the taps) into the neighbour hash, and age entries consistently: an entry the kernel marks <code>NUD_FAILED</code> or deletes must disappear from DPDK too. This also fixes a real limit of <code>router.c</code>: its 1024-entry neighbour table never ages, so once it is full no new neighbour can be learned (watch <code>neigh_full</code>).</p>
       <details><summary>Hint</summary><p>Deleting from an LF hash while lcores read it needs the same care as next hops: delete the key, wait a grace period, then reuse the entry. <code>rte_hash_rcu_qsbr_add()</code> can do that for you.</p></details>
       <p class="muted">No solution is provided for this one: <code>router.c</code> deliberately mirrors only routes (see section 8).</p>
     </div>
@@ -1630,6 +1673,7 @@ CHECK load_ok yes</pre></div>
 <footer class="site-footer">DPDK from Zero to Expert: Building Fast Packet Processing in User Space &middot; DPDK 26.11</footer>
 
 <script src="../../assets/course.js"></script>
+<script>window.CH30_DATA = {"hz": 2700000000, "tap_on": 11.0, "on_rmax": 1287302, "off_rx": 535991, "on_flood_med": 1269700, "on_rx_med": 1270700, "on_imissed_med": 0, "on_punt_med": 199, "on_stream_med": 1000, "off_flood_med": 1571100, "off_rx_med": 535991, "off_imissed_med": 1023884, "off_stream_med": 558, "grace_us": 0.7, "tcp_ms": 3.2};</script>
 <script src="ch30.js"></script>
 </body>
 </html>

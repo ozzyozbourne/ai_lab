@@ -119,6 +119,8 @@ int main(int argc, char **argv)
 		rte_exit(EXIT_FAILURE, "fdopen: %s\n", rte_strerror(rte_errno));
 	ret = rte_pcapng_add_interface(png, 0, DLT_EN10MB, "ch16-port0",
 				       "net_null0 demo port", "udp");  /* -> IDB */
+	if (ret < 0)
+		rte_exit(EXIT_FAILURE, "add_interface failed (returns -1)\n");
 	printf("add_interface wrote %d bytes\n", ret);
 
 	for (i = 0; i < NB_PKTS; i++) {
@@ -135,11 +137,15 @@ int main(int argc, char **argv)
 		rte_pktmbuf_free(m);  /* the original can go: the copy is independent */
 	}
 	n = rte_pcapng_write_packets(png, copies, NB_PKTS);     /* -> 8 x EPB */
+	if (n < 0)
+		rte_exit(EXIT_FAILURE, "write_packets: %s\n", rte_strerror(rte_errno));
 	printf("write_packets wrote %zd bytes\n", n);
 	/* 26.11: write_packets does NOT free the mbufs (the header comment says
 	 * it does; the code and dpdk-dumpcap say otherwise). Free them here. */
 	rte_pktmbuf_free_bulk(copies, NB_PKTS);
 	n = rte_pcapng_write_stats(png, 0, NB_PKTS, 0, "end of demo"); /* -> ISB */
+	if (n < 0)
+		rte_exit(EXIT_FAILURE, "write_stats: %s\n", rte_strerror(rte_errno));
 	printf("write_stats wrote %zd bytes\n", n);
 	rte_pcapng_close(png);                                  /* closes fd too */
 	printf("wrote %s\n", path);

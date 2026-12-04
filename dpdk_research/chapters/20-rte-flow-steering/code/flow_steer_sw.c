@@ -435,6 +435,36 @@ describe(struct rte_mbuf *m, char *buf, size_t len)
 /* ------------------------------------------------------------------ */
 /* Step 1: try real rte_flow rules on the tap port.                    */
 /* ------------------------------------------------------------------ */
+/* Names for the item/action types used in this file (for messages). */
+static const char *
+item_name(enum rte_flow_item_type t)
+{
+	switch (t) {
+	case RTE_FLOW_ITEM_TYPE_ETH:  return "ETH";
+	case RTE_FLOW_ITEM_TYPE_IPV4: return "IPV4";
+	case RTE_FLOW_ITEM_TYPE_UDP:  return "UDP";
+	case RTE_FLOW_ITEM_TYPE_TCP:  return "TCP";
+	case RTE_FLOW_ITEM_TYPE_END:  return "END";
+	default:                      return "other";
+	}
+}
+
+static const char *
+action_name(enum rte_flow_action_type t)
+{
+	switch (t) {
+	case RTE_FLOW_ACTION_TYPE_COUNT:    return "COUNT";
+	case RTE_FLOW_ACTION_TYPE_QUEUE:    return "QUEUE";
+	case RTE_FLOW_ACTION_TYPE_RSS:      return "RSS";
+	case RTE_FLOW_ACTION_TYPE_MARK:     return "MARK";
+	case RTE_FLOW_ACTION_TYPE_DROP:     return "DROP";
+	case RTE_FLOW_ACTION_TYPE_JUMP:     return "JUMP";
+	case RTE_FLOW_ACTION_TYPE_PASSTHRU: return "PASSTHRU";
+	case RTE_FLOW_ACTION_TYPE_END:      return "END";
+	default:                            return "other";
+	}
+}
+
 static void
 try_hardware(uint16_t port)
 {
@@ -479,13 +509,64 @@ try_hardware(uint16_t port)
 	else
 		flow_print_error(ret, &err, NULL, 0, NULL, 0);
 
+	/* A MARK rule WITHOUT a leading COUNT, so that the error tap
+	 * returns really is about MARK (in the table below, tap stops at
+	 * the first thing it rejects, which for most rules is COUNT). */
+	{
+		static const struct rte_flow_item pat4789[] = {
+			I(ETH), I(IPV4), ISM(UDP, &udp_4789, &udp_dst_mask),
+			END_I };
+		static const struct rte_flow_action act_mark[] = {
+			A(MARK, &mark_vxlan), A(QUEUE, &q3), END_A };
+
+		printf("rule udp dst 4789 -> mark 4789 / queue 3 (no COUNT)\n");
+		ret = rte_flow_validate(port, &attr, pat4789, act_mark, &err);
+		printf("  rte_flow_validate: ");
+		if (ret == 0)
+			printf("OK\n");
+		else
+			flow_print_error(ret, &err, pat4789, 4, act_mark, 3);
+		f = rte_flow_create(port, &attr, pat4789, act_mark, &err);
+		printf("  rte_flow_create:   ");
+		if (f != NULL)
+			printf("OK (handle %p)\n", (void *)f);
+		else
+			flow_print_error(-rte_errno, &err, pat4789, 4,
+					 act_mark, 3);
+	}
+
+	/* The table: for each rule, show WHICH element tap rejected
+	 * (err.cause points into our pattern[] or actions[] array) and
+	 * its type, not only err.message. */
 	printf("\nThe software rule table, checked by tap's validate():\n");
 	for (unsigned int k = 0; k < NB_RULES; k++) {
-		ret = rte_flow_validate(port, &rules[k].attr, rules[k].pattern,
-					rules[k].actions, &err);
-		printf("  %-18s g%u p%u  tap: %s\n", rules[k].name,
+		const struct rte_flow_item *pat = rules[k].pattern;
+		const struct rte_flow_action *act = rules[k].actions;
+		const char *c;
+		char where[48] = "?";
+
+		memset(&err, 0, sizeof(err));
+		ret = rte_flow_validate(port, &rules[k].attr, pat, act, &err);
+		c = err.cause;
+		if (ret == 0) {
+			printf("  %-18s g%u p%u  tap: valid\n", rules[k].name,
+			       rules[k].attr.group, rules[k].attr.priority);
+			continue;
+		}
+		if (c >= (const char *)pat &&
+		    c < (const char *)(pat + MAX_LAYERS)) {
+			int i = (const struct rte_flow_item *)c - pat;
+			snprintf(where, sizeof(where), "pattern[%d]=%s", i,
+				 item_name(pat[i].type));
+		} else if (c >= (const char *)act &&
+			   c < (const char *)(act + RTE_DIM(rules[k].actions))) {
+			int i = (const struct rte_flow_action *)c - act;
+			snprintf(where, sizeof(where), "actions[%d]=%s", i,
+				 action_name(act[i].type));
+		}
+		printf("  %-18s g%u p%u  tap: %-20s at %s\n", rules[k].name,
 		       rules[k].attr.group, rules[k].attr.priority,
-		       ret == 0 ? "valid" : err.message);
+		       err.message ? err.message : "(none)", where);
 	}
 }
 

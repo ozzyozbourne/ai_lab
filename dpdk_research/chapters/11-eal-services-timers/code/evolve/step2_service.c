@@ -76,8 +76,15 @@ list_services(const char *when)
 	uint32_t i, n = rte_service_get_count();
 
 	printf("[%s] %u service(s) registered:\n", when, n);
+	/*
+	 * rte_service_runstate_get() is NOT the application runstate alone: it
+	 * returns 1 only if the component runstate AND the application runstate
+	 * are both 1 (and, with the mapped check on, the service is mapped to at
+	 * least one lcore). There is no public getter for either switch on its
+	 * own; rte_service_dump() and the map/lcore queries help narrow it down.
+	 */
 	for (i = 0; i < n; i++)
-		printf("  id %u  %-24s MT_SAFE=%d  app runstate=%d  mapped to lcore 2: %d\n",
+		printf("  id %u  %-24s MT_SAFE=%d  runstate_get(comp&&app)=%d  mapped to lcore 2: %d\n",
 		       i, rte_service_get_name(i),
 		       rte_service_probe_capability(i, RTE_SERVICE_CAP_MT_SAFE),
 		       rte_service_runstate_get(i), rte_service_map_lcore_get(i, 2));
@@ -161,8 +168,8 @@ main(int argc, char **argv)
 	/* The forwarding loop on the main lcore no longer prints anything. */
 	rte_timer_subsystem_init();
 	rte_timer_init(&stop_tim);
-	rte_timer_reset(&stop_tim, seconds * svc.hz + svc.hz / 10, SINGLE,
-			rte_lcore_id(), stop_cb, NULL);
+	app_check(rte_timer_reset(&stop_tim, seconds * svc.hz + svc.hz / 10, SINGLE,
+				  rte_lcore_id(), stop_cb, NULL), "rte_timer_reset(stop)");
 	while (!force_quit) {
 		app_forward_once(32);
 		rte_timer_manage();

@@ -397,6 +397,9 @@
       var offered = +root.querySelector('#pp-load').value * 1e6;
       var cap = { rx: GHZ * 1e9 / cyc('rx'), w0: GHZ * 1e9 / cyc('w0'), w1: GHZ * 1e9 / cyc('w1'), tx: GHZ * 1e9 / cyc('tx') };
       var done = { rx: 0, w0: 0, w1: 0, tx: 0 }, d = { nic: 0, rx: 0, w: 0 };
+      /* spin[k]: the stage spent this tick retrying a full ring. pipeline_rings.c
+       * counts that retry loop as busy time, so the model does too. */
+      var spin = { rx: false, w0: false, w1: false, tx: false };
       /* NIC: offered packets arrive in the RX descriptor ring */
       s.acc.off += offered * dt;
       var arr = Math.floor(s.acc.off); s.acc.off -= arr;
@@ -410,7 +413,7 @@
         var m = Math.min(Math.floor(s.acc[w]), s[w]);
         /* 'wait' applies to this hop too (as in pipeline_rings.c): a worker
          * only finishes what the TX ring can take, so it never drops */
-        if (wait) m = Math.min(m, RING - s.tx);
+        if (wait && RING - s.tx < m) { m = RING - s.tx; spin[w] = true; }
         s.acc[w] -= m; if (s.acc[w] > BURST) s.acc[w] = BURST;
         s[w] -= m; done[w] = m;
         var fit = Math.min(m, RING - s.tx); s.tx += fit; d.w += m - fit;
@@ -430,7 +433,7 @@
           continue;
         }
         s[tgt] += put; used += put; s.nic -= put; s.pend -= put;
-        if (s.pend > 0) break; /* wait: stuck on this ring until it drains */
+        if (s.pend > 0) { spin.rx = true; break; } /* wait: stuck on this ring until it drains */
         s.next ^= 1;
       }
       s.acc.rx -= used; if (s.acc.rx > BURST) s.acc.rx = BURST;
@@ -439,7 +442,7 @@
       var a = Math.min(1, dtReal * 3);
       ['rx', 'w0', 'w1', 'tx'].forEach(function (k) {
         ewma(s.rate, k, done[k] / dt / 1e6, a);
-        ewma(s.busy, k, Math.min(1, done[k] / (cap[k] * dt)), a);
+        ewma(s.busy, k, spin[k] ? 1 : Math.min(1, done[k] / (cap[k] * dt)), a);
       });
       ewma(s.rate, 'out', done.tx / dt / 1e6, a);
       ['nic', 'rx', 'w'].forEach(function (k) { ewma(s.dropRate, k, d[k] / dt / 1e6, a); s.drop[k] += d[k]; });
@@ -451,18 +454,25 @@
     }
     function render() {
       setBar(g.rNic, s.nic, NICQ); setBar(g.rW0, s.w0, RING); setBar(g.rW1, s.w1, RING); setBar(g.rTx, s.tx, RING);
-      var best = 'rx', bv = -1;
+      /* Bottleneck: among the saturated stages (busy > 95%), the one with the
+       * highest cost per packet; it limits throughput, the others are either
+       * fed by it or just as overloaded. A stage that is busy only because it
+       * spins on a full ring under 'wait' is not counted. */
+      var NAME = { rx: 'RX', w0: 'worker 0', w1: 'worker 1', tx: 'TX' }, sat = [];
       ['rx', 'w0', 'w1', 'tx'].forEach(function (k) {
         g.lab[k].textContent = s.rate[k].toFixed(1) + ' Mpps, ' + Math.round(s.busy[k] * 100) + '% busy';
-        if (s.busy[k] > bv) { bv = s.busy[k]; best = k; }
+        var work = s.rate[k] * 1e6 * cyc(k) / (GHZ * 1e9); /* fraction doing real work */
+        if (s.busy[k] > 0.95 && work > 0.9) sat.push(k);
         g[k].rect.setAttribute('class', 'svg-box c1' + (s.busy[k] > 0.97 ? ' svg-highlight' : ''));
       });
+      sat.sort(function (x, y) { return cyc(y) - cyc(x); });
       g.out.textContent = s.rate.out.toFixed(1);
       g.dropNic.textContent = s.dropRate.nic > 0.05 ? 'NIC drops ' + s.dropRate.nic.toFixed(1) + ' Mpps' : '';
       g.dropRx.textContent = s.dropRate.rx > 0.05 ? 'RX drops ' + s.dropRate.rx.toFixed(1) + ' Mpps' : '';
       g.dropW.textContent = s.dropRate.w > 0.05 ? 'worker drops ' + s.dropRate.w.toFixed(1) + ' Mpps' : '';
       stat.out.textContent = s.rate.out.toFixed(2);
-      stat.bott.textContent = bv > 0.95 ? ({ rx: 'RX', w0: 'worker 0', w1: 'worker 1', tx: 'TX' })[best] : 'none (load below capacity)';
+      stat.bott.textContent = !sat.length ? 'none (load below capacity)' :
+        NAME[sat[0]] + (sat.length > 1 ? ' (also saturated: ' + sat.slice(1).map(function (k) { return NAME[k]; }).join(', ') + ')' : '');
       stat.drop.textContent = (s.dropRate.nic + s.dropRate.rx + s.dropRate.w).toFixed(2);
     }
     ['rx', 'w0', 'w1', 'tx', 'load'].forEach(function (k) {
@@ -551,7 +561,12 @@
     if (!root) return;
     var svg = root.querySelector('svg');
     var script = [
-      { op: 'ins', v: 1, cap: 'min_seqn_set(b, 0), then insert 1: offset 1 inside the window, stored in slot 1.' },
+      { op: 'ins', v: 1, cap: 'No min_seqn_set: the first insert (1) defines min_seqn = 1 and lands in slot 0.' },
+      { op: 'ins', v: 0, cap: 'Insert 0: it is now "before" the stream start.',
+        predict: { question: 'What does rte_reorder_insert() return for 0?', options: ['0, stored before 1', '-1 with rte_errno = ERANGE', '-1 with rte_errno = ENOSPC'], answer: 1, explain: '0 - min_seqn (1) wraps to a huge unsigned offset: ERANGE. This is the min_seqn_set pitfall.' } },
+      { op: 'drain', cap: 'Drain returns only 1. Packet 0 is lost to the reorder stage.' },
+      { op: 'new', cap: 'Free the buffer and create a new one, this time with rte_reorder_min_seqn_set(b, 0).' },
+      { op: 'ins', v: 1, cap: 'Insert 1: offset 1 inside the window, stored in slot 1.' },
       { op: 'ins', v: 0, cap: 'Insert 0: slot 0. Slots 0 and 1 are now contiguous from min_seqn.' },
       { op: 'ins', v: 3 }, { op: 'ins', v: 2 }, { op: 'ins', v: 5 }, { op: 'ins', v: 4 },
       { op: 'ins', v: 20, cap: 'Insert 20: offset 20 is more than twice the window (16).',
@@ -575,7 +590,10 @@
         caption: s.cap || (s.op === 'ins' ? 'Insert ' + s.v + '.' : 'Drain.'),
         predict: s.predict,
         run: function (ctx) {
-          if (s.op === 'ins') { ctx.data.last = s.v; ctx.data.res = 'insert ' + s.v + ' -> ' + ctx.data.rob.insert(s.v); }
+          if (s.op === 'new') {
+            ctx.data.rob = new Rob(8); ctx.data.rob.min = 0; ctx.data.rob.init = true;
+            ctx.data.out = []; ctx.data.last = null; ctx.data.res = 'new buffer, min_seqn_set(b, 0)';
+          } else if (s.op === 'ins') { ctx.data.last = s.v; ctx.data.res = 'insert ' + s.v + ' -> ' + ctx.data.rob.insert(s.v); }
           else { var o = ctx.data.rob.drain(); ctx.data.out = ctx.data.out.concat(o); ctx.data.last = null; ctx.data.res = 'drain -> [' + o.join(' ') + ']'; }
           robDraw(svg, ctx.data.rob, ctx.data.last, ctx.data.res, ctx.data.out);
         }
@@ -583,8 +601,8 @@
     });
     new CJ.Stepper(root, {
       reset: function (ctx) {
-        ctx.data.rob = new Rob(8); ctx.data.rob.min = 0; ctx.data.rob.init = true;
-        ctx.data.out = []; ctx.data.last = null; ctx.data.res = 'min_seqn_set(b, 0)';
+        ctx.data.rob = new Rob(8);
+        ctx.data.out = []; ctx.data.last = null; ctx.data.res = 'rte_reorder_create(..., 8), no min_seqn_set';
         robDraw(svg, ctx.data.rob, null, ctx.data.res, []);
       },
       steps: steps, interval: 1600

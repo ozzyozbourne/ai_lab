@@ -61,7 +61,7 @@ static struct {
 	uint64_t rx, tx, arp_reply, arp_learn, arp_aged, arp_req_sent, garp;
 	uint64_t arp_miss_drop, icmp_echo, udp_echo, hw_cksum, sw_cksum;
 	uint64_t frag_drop, frag_in, reassembled, frag_out, prep_fail, ignored;
-	uint64_t bad_ip;
+	uint64_t bad_ip, tx_full;
 } st;
 
 /* ---------- ARP cache --------------------------------------------------- */
@@ -302,6 +302,14 @@ handle_ipv4(struct rte_mbuf *m, struct rte_mbuf **out, uint16_t room)
 	eth->dst_addr = *dmac;
 	eth->src_addr = my_mac;
 
+	/* Bound the output: out[] has only `room` free slots. One Rx burst
+	 * can complete many reassembled datagrams (up to 8 fragments each),
+	 * and each may re-fragment into ~9 pieces, so a burst can produce far
+	 * more replies than tx[] holds. Drop instead of writing past it. */
+	if (room == 0) {
+		st.tx_full++;
+		goto drop;
+	}
 	if (rte_pktmbuf_pkt_len(m) > sizeof(*eth) + MTU)
 		return fragment_reply(m, out, room);  /* only after reassembly */
 
@@ -341,10 +349,14 @@ worker(void *arg __rte_unused)
 
 			if (et == RTE_ETHER_TYPE_ARP &&
 			    rte_pktmbuf_data_len(m) >= sizeof(*eth) + sizeof(struct rte_arp_hdr)) {
-				if (handle_arp(eth))
-					tx[ntx++] = m;
-				else
+				if (!handle_arp(eth)) {
 					rte_pktmbuf_free(m);
+				} else if (ntx < RTE_DIM(tx)) {
+					tx[ntx++] = m;
+				} else {              /* tx[] full: never overrun it */
+					st.tx_full++;
+					rte_pktmbuf_free(m);
+				}
 			} else if (et == RTE_ETHER_TYPE_IPV4 &&
 				   rte_pktmbuf_data_len(m) >= sizeof(*eth) + sizeof(struct rte_ipv4_hdr)) {
 				ntx += handle_ipv4(m, tx + ntx, RTE_DIM(tx) - ntx);
@@ -464,9 +476,9 @@ main(int argc, char **argv)
 	printf("                 icmp_echo=%" PRIu64 " udp_echo=%" PRIu64
 	       " hw_cksum=%" PRIu64 " sw_cksum=%" PRIu64 " frag_in=%" PRIu64
 	       " frag_drop=%" PRIu64 " reassembled=%" PRIu64 " frag_out=%" PRIu64
-	       " prep_fail=%" PRIu64 " bad_ip=%" PRIu64 "\n",
+	       " prep_fail=%" PRIu64 " bad_ip=%" PRIu64 " tx_full=%" PRIu64 "\n",
 	       st.icmp_echo, st.udp_echo, st.hw_cksum, st.sw_cksum, st.frag_in,
-	       st.frag_drop, st.reassembled, st.frag_out, st.prep_fail, st.bad_ip);
+	       st.frag_drop, st.reassembled, st.frag_out, st.prep_fail, st.bad_ip, st.tx_full);
 	rte_eth_dev_stop(0);
 	rte_eth_dev_close(0);
 	rte_ip_frag_table_destroy(frag_tbl);

@@ -17,60 +17,113 @@
     var root = $('w-state');
     if (!root) return;
     var svg = root.querySelector('svg');
-    var nodes = {
-      probed:     { x: 12,  y: 30,  label: 'probed', sub: 'not configured' },
-      configured: { x: 190, y: 30,  label: 'configured', sub: 'queues not set up' },
-      ready:      { x: 368, y: 30,  label: 'queues ready', sub: 'rx/tx_queue_setup done' },
-      started:    { x: 546, y: 30,  label: 'started', sub: 'fast path live' },
-      stopped:    { x: 368, y: 150, label: 'stopped', sub: 'config + queues kept' },
-      closed:     { x: 12,  y: 150, label: 'closed', sub: 'port id released' }
+    // Two layouts: a wide one (720 x 320) and, for phone-width screens, a
+    // vertical one (360 x 560) with the fp_ops lines wrapped. Same states,
+    // same edges; the SVG is rebuilt when the breakpoint is crossed.
+    var LAYOUT = {
+      wide: {
+        vb: '0 0 720 320', W: 162, H: 58,
+        nodes: { probed: [12, 30], configured: [190, 30], ready: [368, 30], started: [546, 30], stopped: [368, 150], closed: [12, 150] },
+        edges: function (eg) {
+          S.arrow(eg, 174, 59, 188, 59, 'c7');
+          S.text(eg, 181, 20, 'configure()', 'svg-label small center mono muted');
+          S.arrow(eg, 352, 59, 366, 59, 'c7');
+          S.text(eg, 359, 102, 'queue_setup()', 'svg-label small center mono muted');
+          S.arrow(eg, 530, 59, 544, 59, 'c7');
+          S.text(eg, 537, 20, 'start()', 'svg-label small center mono muted');
+          S.path(eg, 'M627,88 L627,179 L532,179', 'svg-arrow c7');
+          S.text(eg, 640, 136, 'stop()', 'svg-label small mono muted');
+          S.path(eg, 'M500,150 C520,120 560,110 590,90', 'svg-arrow c7');
+          S.text(eg, 525, 128, 'start()', 'svg-label small mono muted');
+          // configure() on a stopped port with the same queue counts: a self-loop
+          S.path(eg, 'M446,150 C438,118 486,118 478,148', 'svg-arrow c7');
+          S.text(eg, 436, 130, 'configure()', 'svg-label small mono muted', { 'text-anchor': 'end' });
+          S.text(eg, 436, 144, 'same counts: queues kept', 'svg-label small muted', { 'text-anchor': 'end' });
+          S.arrow(eg, 366, 192, 176, 192, 'c7');
+          S.text(eg, 271, 206, 'close()', 'svg-label small center mono muted');
+        },
+        panel: [12, 236, 696, 76], title: ['rte_eth_fp_ops[0]   (what rte_eth_rx_burst(0, ...) will call)'],
+        wrap: false
+      },
+      narrow: {
+        vb: '0 0 360 560', W: 150, H: 52,
+        nodes: { probed: [10, 24], configured: [200, 24], ready: [200, 124], started: [200, 224], stopped: [200, 324], closed: [10, 324] },
+        edges: function (eg) {
+          S.arrow(eg, 162, 50, 198, 50, 'c7');
+          S.text(eg, 180, 16, 'configure()', 'svg-label small center mono muted');
+          S.arrow(eg, 275, 78, 275, 122, 'c7');
+          S.text(eg, 268, 104, 'queue_setup()', 'svg-label small mono muted', { 'text-anchor': 'end' });
+          S.arrow(eg, 275, 178, 275, 222, 'c7');
+          S.text(eg, 268, 204, 'start()', 'svg-label small mono muted', { 'text-anchor': 'end' });
+          S.arrow(eg, 250, 278, 250, 322, 'c7');
+          S.text(eg, 243, 304, 'stop()', 'svg-label small mono muted', { 'text-anchor': 'end' });
+          S.arrow(eg, 300, 322, 300, 278, 'c7');
+          S.text(eg, 307, 304, 'start()', 'svg-label small mono muted');
+          S.arrow(eg, 198, 350, 162, 350, 'c7');
+          S.text(eg, 85, 396, 'close()', 'svg-label small center mono muted');
+          S.path(eg, 'M245,376 C245,404 305,404 305,378', 'svg-arrow c7');
+          S.text(eg, 275, 416, 'configure(): same counts,', 'svg-label small center muted');
+          S.text(eg, 275, 430, 'queues kept', 'svg-label small center muted');
+        },
+        panel: [6, 442, 348, 112], title: ['rte_eth_fp_ops[0]', '(what rte_eth_rx_burst(0, ...) will call)'],
+        wrap: true
+      }
     };
-    var W = 162, H = 58;
-    var edges = [
-      ['probed', 'configured', 'configure()'],
-      ['configured', 'ready', 'queue_setup()'],
-      ['ready', 'started', 'start()'],
-      ['started', 'stopped', 'stop()'],
-      ['stopped', 'started', 'start()'],
-      ['stopped', 'configured', 'configure()'],
-      ['stopped', 'closed', 'close()']
-    ];
-    var eg = S.group(svg);
-    function cx(n) { return nodes[n].x + W / 2; }
-    function cy(n) { return nodes[n].y + H / 2; }
-    // straight edges along the top row
-    S.arrow(eg, 174, 59, 188, 59, 'c7');
-    S.text(eg, 181, 20, 'configure()', 'svg-label small center mono muted');
-    S.arrow(eg, 352, 59, 366, 59, 'c7');
-    S.text(eg, 359, 102, 'queue_setup()', 'svg-label small center mono muted');
-    S.arrow(eg, 530, 59, 544, 59, 'c7');
-    S.text(eg, 537, 20, 'start()', 'svg-label small center mono muted');
-    S.path(eg, 'M627,88 L627,179 L532,179', 'svg-arrow c7');
-    S.text(eg, 640, 136, 'stop()', 'svg-label small mono muted');
-    S.path(eg, 'M500,150 C520,120 560,110 590,90', 'svg-arrow c7');
-    S.text(eg, 525, 128, 'start()', 'svg-label small mono muted');
-    S.path(eg, 'M368,170 C330,150 300,120 276,90', 'svg-arrow c7');
-    S.text(eg, 250, 140, 'configure()', 'svg-label small mono muted');
-    S.arrow(eg, 366, 192, 176, 192, 'c7');
-    S.text(eg, 271, 206, 'close()', 'svg-label small center mono muted');
-
-    var boxes = {};
-    Object.keys(nodes).forEach(function (k) {
-      var n = nodes[k];
-      var g = S.group(svg);
-      var r = S.rect(g, n.x, n.y, W, H, 'svg-box c7 svg-fade');
-      S.text(g, n.x + W / 2, n.y + 22, n.label, 'svg-label center bold');
-      S.text(g, n.x + W / 2, n.y + 41, n.sub, 'svg-label center small muted');
-      boxes[k] = r;
-    });
-    // fp_ops panel
-    S.rect(svg, 12, 236, 696, 76, 'svg-box c1');
-    S.text(svg, 24, 256, 'rte_eth_fp_ops[0]   (what rte_eth_rx_burst(0, ...) will call)', 'svg-label bold');
-    var fpFn = S.text(svg, 24, 278, '', 'svg-label mono');
-    var fpQ = S.text(svg, 24, 299, '', 'svg-label mono');
-    var flash = S.rect(svg, 12, 236, 696, 76, 'svg-box c1 svg-fade', { style: 'fill:none;stroke-width:3;opacity:0' });
+    var mq = window.matchMedia ? window.matchMedia('(max-width: 640px)') : null;
+    var fpLines, flash, boxes, layoutName = null;
+    function build() {
+      var name = mq && mq.matches ? 'narrow' : 'wide';
+      if (name === layoutName) return;
+      layoutName = name;
+      var L = LAYOUT[name], W = L.W, H = L.H;
+      S.clear(svg);
+      svg.setAttribute('viewBox', L.vb);
+      svg.parentNode.classList.toggle('svg-scroll', !L.wrap);
+      var eg = S.group(svg);
+      L.edges(eg);
+      var labels = {
+        probed: ['probed', 'not configured'], configured: ['configured', 'queues not set up'],
+        ready: ['queues ready', 'rx/tx_queue_setup done'], started: ['started', 'fast path live'],
+        stopped: ['stopped', 'config + queues kept'], closed: ['closed', 'port id released']
+      };
+      boxes = {};
+      Object.keys(L.nodes).forEach(function (k) {
+        var x = L.nodes[k][0], y = L.nodes[k][1];
+        var g = S.group(svg);
+        boxes[k] = S.rect(g, x, y, W, H, 'svg-box c7 svg-fade');
+        S.text(g, x + W / 2, y + H / 2 - 7, labels[k][0], 'svg-label center bold');
+        S.text(g, x + W / 2, y + H / 2 + 12, labels[k][1], 'svg-label center small muted');
+      });
+      // fp_ops panel
+      var P = L.panel;
+      S.rect(svg, P[0], P[1], P[2], P[3], 'svg-box c1');
+      var y = P[1] + 20;
+      L.title.forEach(function (t, i) { S.text(svg, P[0] + 12, y, t, 'svg-label ' + (i ? 'small muted' : 'bold')); y += i ? 22 : 17; });
+      fpLines = [];
+      var nLines = L.wrap ? 4 : 2;
+      for (var i = 0; i < nLines; i++) {
+        fpLines.push(S.text(svg, P[0] + 12, y, '', 'svg-label mono' + (L.wrap && i % 2 ? ' small muted' : ''), L.wrap && i % 2 ? { dx: 8 } : null));
+        y += L.wrap ? (i % 2 ? 22 : 16) : 21;
+      }
+      flash = S.rect(svg, P[0], P[1], P[2], P[3], 'svg-box c1 svg-fade', { style: 'fill:none;stroke-width:3;opacity:0' });
+      if (m) draw();
+    }
+    // fp: [[fnValue, fnNote], [qValue, qNote]]
+    function setFp(fn, q) {
+      if (layoutName === 'narrow') {
+        fpLines[0].textContent = '.rx_pkt_burst = ' + fn[0];
+        fpLines[1].textContent = fn[1];
+        fpLines[2].textContent = '.rxq.data     = ' + q[0];
+        fpLines[3].textContent = q[1];
+      } else {
+        fpLines[0].textContent = '.rx_pkt_burst = ' + (fn[0] + '                     ').slice(0, 21) + '(' + fn[1].replace(/^\(|\)$/g, '') + ')';
+        fpLines[1].textContent = '.rxq.data     = ' + q[0] + (q[1] ? '   ' + q[1] : '');
+      }
+    }
 
     var m, logEl = $('w-state-log');
+    build();
+    if (mq) { if (mq.addEventListener) mq.addEventListener('change', build); else if (mq.addListener) mq.addListener(build); }
     function resetModel() {
       m = { configured: false, ready: false, started: false, everStarted: false, closed: false, warned: false, noq: false, crashed: false };
       logEl.innerHTML = '';
@@ -92,15 +145,12 @@
         boxes[k].setAttribute('class', 'svg-box svg-fade ' + (k === s ? 'c3 svg-highlight' : 'c7'));
       });
       if (m.started && m.noq) {
-        fpFn.textContent = '.rx_pkt_burst = eth_null_rx          (the PMD’s function)';
-        fpQ.textContent = m.crashed ? '.rxq.data     = NULL   ->  eth_null_rx crashed (SIGSEGV)'
-          : '.rxq.data     = NULL   (rx_queues[0] was never set up!)';
+        setFp(['eth_null_rx', '(the PMD’s function)'],
+          ['NULL', m.crashed ? '->  eth_null_rx crashed (SIGSEGV)' : '(rx_queues[0] was never set up!)']);
       } else if (m.started) {
-        fpFn.textContent = '.rx_pkt_burst = eth_null_rx          (the PMD’s function)';
-        fpQ.textContent = '.rxq.data     = dev->data->rx_queues  (the PMD’s queue structs)';
+        setFp(['eth_null_rx', '(the PMD’s function)'], ['dev->data->rx_queues', '(the PMD’s queue structs)']);
       } else {
-        fpFn.textContent = '.rx_pkt_burst = dummy_eth_rx_burst   (logs once, rte_errno=ENOTSUP, returns 0)';
-        fpQ.textContent = '.rxq.data     = dummy_queues_array[0]';
+        setFp(['dummy_eth_rx_burst', '(logs once, rte_errno=ENOTSUP, returns 0)'], ['dummy_queues_array[0]', '']);
       }
       setText('w-state-now', s);
     }
@@ -120,8 +170,10 @@
       configure: function () {
         if (m.closed) return { ret: -19, msg: 'ETHDEV: Invalid port_id=0' };
         if (m.started) return { ret: -16, msg: 'ETHDEV: Port 0 must be stopped to allow configuration' };
-        return { ret: 0, note: m.everStarted ? 'Re-configured. Set the queues up again: their settings came from the old configuration.' : 'nb_rx_queues=1, nb_tx_queues=1 recorded; queue arrays allocated.',
-          apply: function () { m.configured = true; m.ready = false; } };
+        var note = !m.configured ? 'nb_rx_queues=1, nb_tx_queues=1 recorded; queue arrays allocated.'
+          : m.ready ? 'Same queue counts (1, 1): ethdev releases only queues whose index is &ge; the new count (eth_dev_rx_queue_config() in ethdev_private.c), so queue 0 is KEPT and start() + rx_burst() still work. Setting the queues up again is still good practice: their settings came from the old configuration.'
+          : 'Same counts recorded again. No queue has been set up yet, so there is still nothing to keep.';
+        return { ret: 0, note: note, apply: function () { m.configured = true; } };
       },
       setup: function () {
         if (m.closed) return { ret: -19, msg: 'ETHDEV: Invalid port_id=0' };
@@ -212,11 +264,15 @@
     var root = $('w-desc');
     if (!root) return;
     var svg = root.querySelector('svg');
-    var CX = 250, CY = 150, R = 105;
-    S.box(svg, 8, 128, 92, 44, 'wire / NIC', 'c4');
+    // Ring geometry. The NIC head pointer and its label sit OUTSIDE the ring,
+    // the software tail pointer and its label INSIDE, so the two labels can
+    // never collide (even when head has caught up with tail), and the centre
+    // of the ring holds nothing else: the caption is in the bottom-left corner.
+    var CX = 262, CY = 150, R = 92;
+    S.box(svg, 4, 128, 62, 44, 'wire', 'c4');
     S.box(svg, 560, 128, 100, 44, 'lcore: app', 'c1');
     S.box(svg, 560, 30, 100, 40, 'mempool', 'c2');
-    S.arrow(svg, 100, 150, 138, 150, 'c4');
+    S.arrow(svg, 66, 150, 150, 150, 'c4');
     S.arrow(svg, 378, 150, 556, 150, 'c1');
     S.arrow(svg, 556, 56, 392, 86, 'c2 dashed');
     S.text(svg, 480, 90, 'refill', 'svg-label small muted');
@@ -224,10 +280,10 @@
     var ringG = S.group(svg), flyG = S.group(svg);
     var headArrow = S.path(svg, 'M0,0', 'svg-arrow c4');
     var tailArrow = S.path(svg, 'M0,0', 'svg-arrow c1');
-    var headLbl = S.text(svg, 0, 0, 'NIC head', 'svg-label small center bold');
+    var headLbl = S.text(svg, 0, 0, 'NIC head', 'svg-label small bold');
     var tailLbl = S.text(svg, 0, 0, 'SW tail', 'svg-label small center bold');
-    S.text(svg, CX, CY - 6, 'Rx descriptor ring', 'svg-label center small bold');
-    var fillLbl = S.text(svg, CX, CY + 12, '', 'svg-label center small mono');
+    S.text(svg, 4, 262, 'Rx descriptor ring', 'svg-label small bold');
+    var fillLbl = S.text(svg, 4, 280, '', 'svg-label small mono');
 
     var rate = $('d-rate'), poll = $('d-poll'), burst = $('d-burst'), size = $('d-size'), empty = $('d-empty');
     CourseJS.bindRange(rate, '#d-rate-o', function (v) { return v + ' pkt/s'; });
@@ -257,11 +313,18 @@
       draw();
     }
     function pointer(el, lbl, idx, outer, txt) {
-      var p1 = slotPos(idx % st.n, st.n, R + (outer ? 40 : -38));
-      var p2 = slotPos(idx % st.n, st.n, R + (outer ? 16 : -16));
+      var i = idx % st.n;
+      var p1 = slotPos(i, st.n, R + (outer ? 38 : -32));
+      var p2 = slotPos(i, st.n, R + (outer ? 15 : -14));
       el.setAttribute('d', 'M' + p1.x.toFixed(1) + ',' + p1.y.toFixed(1) + ' L' + p2.x.toFixed(1) + ',' + p2.y.toFixed(1));
-      var p3 = slotPos(idx % st.n, st.n, R + (outer ? 50 : -50));
-      lbl.setAttribute('x', p3.x.toFixed(1)); lbl.setAttribute('y', p3.y.toFixed(1));
+      var p3 = slotPos(i, st.n, R + (outer ? 42 : -58));
+      var c = Math.cos(p3.a), sn = Math.sin(p3.a), y = p3.y + (outer ? 4 : 0);
+      if (outer) {
+        // anchor the text away from the ring so it never covers a slot
+        lbl.setAttribute('text-anchor', c > 0.35 ? 'start' : c < -0.35 ? 'end' : 'middle');
+        if (sn > 0.35) y += 6;
+      }
+      lbl.setAttribute('x', p3.x.toFixed(1)); lbl.setAttribute('y', y.toFixed(1));
       lbl.textContent = txt;
     }
     function draw() {
@@ -303,10 +366,10 @@
       if (d.armed && !d.dd) {
         d.dd = true; d.armed = false;          // NIC wrote the packet into the buffer
         st.written++; st.head++;
-        fly(100, 150, pos.x, pos.y);
+        fly(66, 150, pos.x, pos.y);
       } else {
         st.imissed++;                         // no free descriptor: dropped in the NIC
-        fly(100, 150, 110, 230, 'dropped');
+        fly(66, 150, 70, 215, 'dropped');
       }
     }
     function rxBurst() {
@@ -348,32 +411,59 @@
     if (!root) return;
     var svg = root.querySelector('svg');
     var TOTAL = 48, RXN = 8;
-    var zones = {
-      pool: { x: 10, y: 40, w: 150, h: 150, cols: 6, cls: 'c2', title: 'mempool (free)' },
-      rx:   { x: 180, y: 40, w: 90, h: 150, cols: 2, cls: 'c4', title: 'Rx ring (armed)' },
-      app:  { x: 290, y: 40, w: 120, h: 150, cols: 4, cls: 'c1', title: 'app: pkts[]' },
-      tx:   { x: 430, y: 40, w: 120, h: 150, cols: 4, cls: 'c5', title: 'Tx ring' },
-      leak: { x: 570, y: 40, w: 140, h: 150, cols: 5, cls: 'c7', title: 'leaked (nobody)' }
+    // Wide layout: five zones in one row (720 x 245). Below 640px the same
+    // zones go in two rows (360 x 470) so titles and counts stay readable.
+    var ZW = {
+      pool: [10, 40, 150, 6], rx: [180, 40, 90, 2], app: [290, 40, 120, 4], tx: [430, 40, 120, 4], leak: [570, 40, 140, 5]
     };
-    Object.keys(zones).forEach(function (k) {
-      var z = zones[k];
-      S.rect(svg, z.x, z.y, z.w, z.h, 'svg-box ' + z.cls + (k === 'leak' ? ' dashed' : ''));
-      S.text(svg, z.x + z.w / 2, z.y - 12, z.title, 'svg-label center small bold');
-      z.cnt = S.text(svg, z.x + z.w / 2, z.y + z.h + 16, '0', 'svg-label center mono');
-    });
-    S.text(svg, 360, 236, 'Each square is one mbuf. Total is always ' + TOTAL + ': pool + Rx ring + app + Tx ring + leaked.', 'svg-label center small muted');
-    var tokG = S.group(svg);
+    var ZN = {
+      pool: [6, 34, 148, 6], rx: [164, 34, 60, 2], app: [234, 34, 120, 4], tx: [6, 262, 120, 4], leak: [140, 262, 140, 5]
+    };
+    var meta = {
+      pool: ['c2', 'mempool (free)'], rx: ['c4', 'Rx ring'], app: ['c1', 'app: pkts[]'], tx: ['c5', 'Tx ring'], leak: ['c7', 'leaked (nobody)']
+    };
+    var zones = {};
+    var bgG = S.group(svg);
+    var tokG = S.group(svg);          // tokens drawn on top of the zones
     var toks = [];
     for (var i = 0; i < TOTAL; i++) {
       var r = S.rect(tokG, -6, -6, 12, 12, 'svg-packet', { rx: 2 });
       r.style.transition = 'transform .5s ease, fill .3s';
       toks.push({ el: r, z: 'pool' });
     }
+    var mqO = window.matchMedia ? window.matchMedia('(max-width: 640px)') : null;
+    var ownLayout = null;
+    function buildZones() {
+      var narrow = !!(mqO && mqO.matches);
+      if (ownLayout === narrow) return;
+      ownLayout = narrow;
+      var src = narrow ? ZN : ZW;
+      S.clear(bgG);
+      svg.setAttribute('viewBox', narrow ? '0 0 360 470' : '0 0 720 245');
+      var big = narrow ? { style: 'font-size:13px' } : null;
+      Object.keys(src).forEach(function (k) {
+        var d = src[k];
+        var z = zones[k] = { x: d[0], y: d[1], w: d[2], h: 150, cols: d[3], cls: meta[k][0],
+          title: k === 'rx' && !narrow ? 'Rx ring (armed)' : meta[k][1] };
+        S.rect(bgG, z.x, z.y, z.w, z.h, 'svg-box ' + z.cls + (k === 'leak' ? ' dashed' : ''));
+        S.text(bgG, z.x + z.w / 2, z.y - 12, z.title, 'svg-label center small bold', big);
+        z.cnt = S.text(bgG, z.x + z.w / 2, z.y + z.h + 16, '0', 'svg-label center mono', big);
+      });
+      if (narrow) {
+        S.text(bgG, 180, 448, 'Each square is one mbuf. Total is always ' + TOTAL + ':', 'svg-label center small muted', big);
+        S.text(bgG, 180, 465, 'pool + Rx ring + app + Tx ring + leaked.', 'svg-label center small muted', big);
+      } else {
+        S.text(bgG, 360, 236, 'Each square is one mbuf. Total is always ' + TOTAL + ': pool + Rx ring + app + Tx ring + leaked.', 'svg-label center small muted');
+      }
+      if (stats) layout();
+    }
+    var stats;
+    buildZones();
+    if (mqO) { if (mqO.addEventListener) mqO.addEventListener('change', buildZones); else if (mqO.addListener) mqO.addListener(buildZones); }
     var freeTail = $('o-free'), cap = $('o-cap'), drain = $('o-drain'), bsz = $('o-burst');
     CourseJS.bindRange(cap, '#o-cap-o', function (v) { return v + ' slots'; });
     CourseJS.bindRange(drain, '#o-drain-o', function (v) { return v + ' pkts/tick'; });
     CourseJS.bindRange(bsz, '#o-burst-o', function (v) { return v; });
-    var stats;
     function layout() {
       var per = {};
       toks.forEach(function (t) {
@@ -532,7 +622,7 @@
     if (!root) return;
     var svg = root.querySelector('svg');
     var data = JSON.parse(root.getAttribute('data-sweep'));   // [[B, med, min, max], ...]
-    var fit = JSON.parse(root.getAttribute('data-fit'));      // [a, c]
+    var fit = JSON.parse(root.getAttribute('data-fit'));      // [a, c], fitted on B <= data-fit-max only
     var X0 = 60, X1 = 620, Y0 = 250, Y1 = 20, YMAX = 70;
     function xs(b) { return X0 + (Math.log(b) / Math.LN2) / 7 * (X1 - X0); }
     function ys(v) { return Y0 - Math.min(v, YMAX) / YMAX * (Y0 - Y1); }

@@ -42,6 +42,8 @@
     var dots = S.group(svg, '');
     var flash = S.text(svg, 470, 132, '', 'svg-label center bold small');
     flash.setAttribute('style', 'fill: var(--c4)');
+    /* keep the per-flow sink text above the moving dots */
+    sinkTxt.forEach(function (t) { svg.appendChild(t); });
 
     var st;
     function newState() {
@@ -108,7 +110,9 @@
       }
     }
     function toSink(ev) {
-      ev.tx = SX + 40; ev.ty = SY; ev.dying = 0.6;
+      /* land in the free strip at the right edge of the sink box, not on
+       * the 'fN last #k' lines the learner needs to read */
+      ev.tx = SX + 59; ev.ty = SY; ev.dying = 0.6;
       if (st.sinkLast[ev.flow] > ev.fseq) st.reord++;
       st.sinkLast[ev.flow] = Math.max(st.sinkLast[ev.flow], ev.fseq);
       st.done++;

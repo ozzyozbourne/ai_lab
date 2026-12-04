@@ -239,11 +239,12 @@ main(int argc, char **argv)
 
 	printf("\n%d ethdev events seen. Closing remaining ports.\n",
 	       atomic_load(&n_events));
+	/* cancel a pending deferred check first, so it cannot run on a closed port */
+	rte_eal_alarm_cancel(deferred_link_check, (void *)-1); /* -1 = any arg */
 	RTE_ETH_FOREACH_DEV(p) {
 		rte_eth_dev_stop(p);
 		rte_eth_dev_close(p);
 	}
-	rte_eal_alarm_cancel(deferred_link_check, (void *)-1); /* -1 = any arg */
 	rte_mempool_free(mp);
 	rte_eal_cleanup();
 	return 0;

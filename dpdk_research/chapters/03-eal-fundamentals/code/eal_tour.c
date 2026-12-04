@@ -271,7 +271,9 @@ main(int argc, char **argv)
 	if (id < RTE_MAX_LCORE) {
 		printf("  before launch: lcore %u is %s\n", id,
 		       state_name(rte_eal_get_lcore_state(id)));
-		rte_eal_remote_launch(work_wait_for_go, NULL, id);
+		ret = rte_eal_remote_launch(work_wait_for_go, NULL, id);
+		if (ret != 0)
+			rte_exit(EXIT_FAILURE, "launch on %u failed: %d\n", id, ret);
 		printf("  after launch:  lcore %u is %s\n", id,
 		       state_name(rte_eal_get_lcore_state(id)));
 		ret = rte_eal_remote_launch(work_square, NULL, id);
@@ -296,8 +298,12 @@ main(int argc, char **argv)
 	printf("\n== 6. a non-EAL pthread and rte_thread_register()\n");
 	{
 		pthread_t t;
-		pthread_create(&t, NULL, plain_thread, NULL);
-		pthread_join(t, NULL);
+		int err = pthread_create(&t, NULL, plain_thread, NULL);
+
+		if (err != 0)              /* t is undefined on failure: no join */
+			printf("  pthread_create failed: %s\n", strerror(err));
+		else
+			pthread_join(t, NULL);
 	}
 
 	printf("\n== 7. rte_thread_create_control()\n");

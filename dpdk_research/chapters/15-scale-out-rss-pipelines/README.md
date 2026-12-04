@@ -33,7 +33,9 @@ sudo ./run.sh               # ~90 s: everything, incl. the shipped samples and c
 Needs root (veth, AF_PACKET) and 4 CPUs. Every run uses `--no-pci --no-huge`,
 a unique `--file-prefix=ch15-*` and `timeout -s INT`; the veth pair is deleted
 by a trap. The shipped samples run from `$DPDK_SRC/build/examples`
-(`dpdk-distributor` with `-m 640 --lcores='(0-4)@(0-3)'`, `dpdk-packet_ordering`
+(`dpdk-distributor -m 640`, once with `-l 0-3 -- -c` (RX and distributor on one
+lcore; it does not exit on SIGINT, so `timeout -k` kills it) and once in its
+default 5-lcore mode with `--lcores='(0-4)@(0-3)'`; `dpdk-packet_ordering`
 with `-m 384`; `-m 256` fails, which is captured too).
 
 Numbers come from a shared 4-vCPU VM with software PMDs (`net_null`); they show

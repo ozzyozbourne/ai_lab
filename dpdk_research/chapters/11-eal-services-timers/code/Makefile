@@ -2,9 +2,9 @@
 # Chapter 11 Makefile. "source <dpdk-env.sh>" first so that pkg-config finds
 # libdpdk.pc. Every program links DPDK statically.
 #
-# -DALLOW_EXPERIMENTAL_API: rte_argparse_parse() (step 5) and the rte_bitset
-# functions (toolbox.c) are __rte_experimental in 26.11. Without the flag gcc
-# warns "... is deprecated: Symbol is not yet part of stable ABI".
+# -DALLOW_EXPERIMENTAL_API: rte_argparse_parse() and rte_argparse_parse_type()
+# (step 5 and the ex4 solution) are __rte_experimental in 26.11. Without the
+# flag gcc warns "... is deprecated: Symbol is not yet part of stable ABI".
 
 PKGCONF ?= pkg-config
 

@@ -119,10 +119,14 @@ int main(int argc, char **argv)
 		empty++;
 		if (use_intr) {
 			struct rte_epoll_event ev;
-			rte_eth_dev_rx_intr_enable(port, 0);   /* arm   */
-			rte_epoll_wait(RTE_EPOLL_PER_THREAD, &ev, 1, 100); /* sleep */
-			rte_eth_dev_rx_intr_disable(port, 0);  /* disarm */
-			wakeups++;
+			/* arm: if this fails we would sleep 100 ms blind; say so */
+			if (rte_eth_dev_rx_intr_enable(port, 0) != 0)
+				rte_exit(EXIT_FAILURE, "rte_eth_dev_rx_intr_enable failed\n");
+			/* sleep: > 0 = an event, 0 = 100 ms timeout, < 0 = error */
+			int nev = rte_epoll_wait(RTE_EPOLL_PER_THREAD, &ev, 1, 100);
+			rte_eth_dev_rx_intr_disable(port, 0);  /* disarm (re-armed next time) */
+			if (nev >= 0)
+				wakeups++;     /* a real wake-up: event or timeout */
 		}
 	}
 	double wall = (double)(rte_rdtsc() - start) / hz;
@@ -147,6 +151,7 @@ int main(int argc, char **argv)
 
 	rte_eth_dev_stop(port);
 	rte_eth_dev_close(port);
+	rte_mempool_free(mp);                  /* give the pool's memory back */
 	rte_eal_cleanup();
 	return 0;
 }

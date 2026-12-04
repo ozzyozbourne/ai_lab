@@ -47,9 +47,9 @@ echo "### 2. open the directories to group dpdkmon (chgrp 29030, chmod 0750), um
 chgrp 29030 "$BASE/dpdk" "$BASE/dpdk/$PFX" "$BASE/dpdk/$PFX/dpdk_telemetry.v2"
 chmod 0750 "$BASE/dpdk" "$BASE/dpdk/$PFX"; show; probe
 stop
-echo "### 3. service started with umask 007, same chgrp/chmod"
+echo "### 3. service started with umask 007, then the unit's ExecStartPost helper"
 start 007
-chgrp 29030 "$BASE/dpdk" "$BASE/dpdk/$PFX" "$BASE/dpdk/$PFX/dpdk_telemetry.v2"
-chmod 0750 "$BASE/dpdk" "$BASE/dpdk/$PFX"; show; probe
+echo "\$ ./telemetry_share.sh $PFX \$BASE 29030"
+./telemetry_share.sh $PFX "$BASE" 29030 | sed "s#$BASE#\$BASE#"; show; probe
 echo "    (the monitor can now also reach mp_socket? $( $MON test -w "$BASE/dpdk/$PFX/mp_socket" && echo 'yes: chgrp only the telemetry socket in production' || echo 'no: mp_socket kept its root group'))"
 stop

@@ -43,5 +43,5 @@ Single step by hand, for example the shell:
     --vdev=net_ring0 --vdev=net_ring1
 ```
 
-`-DALLOW_EXPERIMENTAL_API` is needed because `rte_argparse_parse()` and the
-`rte_bitset` functions are experimental in DPDK 26.11.
+`-DALLOW_EXPERIMENTAL_API` is needed because `rte_argparse_parse()` and
+`rte_argparse_parse_type()` (step 5, exercise 4) are experimental in DPDK 26.11.

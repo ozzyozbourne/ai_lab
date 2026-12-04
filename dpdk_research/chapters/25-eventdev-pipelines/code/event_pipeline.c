@@ -264,11 +264,18 @@ static void map_service(uint32_t id, const char *what)
 		return;
 	}
 	/* The step this program exists to teach. We only MAP here; the
-	 * runstate is switched on after the device is started, because EAL
-	 * already started the -S lcore (rte_service_start_with_defaults()):
-	 * an enabled + mapped service would run at once, on a device that
-	 * is not started yet. */
-	rte_service_map_lcore_set(id, SVC_LCORE, 1);
+	 * runstate is switched on after the device is started. A service
+	 * runs only when BOTH its app runstate and its component runstate
+	 * are on. event_sw and the Rx/timer adapters set the component
+	 * runstate at start, but the SW Tx adapter sets it at create, so
+	 * once enabled it would poll an unstarted eventdev. Enabling
+	 * services last is the simple rule that is always safe.
+	 * A failed map is the silent failure this chapter warns about,
+	 * so check it (e.g. -EINVAL if the lcore is not a service lcore). */
+	int ret = rte_service_map_lcore_set(id, SVC_LCORE, 1);
+	if (ret)
+		rte_exit(1, "map %s service to lcore %d: %s\n", what,
+			 SVC_LCORE, rte_strerror(-ret));
 	printf("  %-10s service %-28s id=%u -> service lcore %d\n",
 	       what, rte_service_get_name(id), id, SVC_LCORE);
 }
@@ -286,7 +293,8 @@ static void eventdev_init(int nb_workers)
 	struct rte_event_port_conf pc;
 	uint8_t qs[3] = { 0, 1, 2 };
 
-	rte_event_dev_info_get(evdev, &info);
+	if (rte_event_dev_info_get(evdev, &info))
+		rte_exit(1, "event_dev_info_get failed\n");
 	q_tx = nb_stages;                 /* stages use Q0..Q(n-1); Tx = Qn */
 	struct rte_event_dev_config cfg = {
 		.nb_event_queues = nb_stages + 1,
@@ -332,8 +340,9 @@ static void vector_adapter_init(void)
 	struct rte_event_vector_adapter_conf vc;
 	uint32_t caps, id;
 
-	rte_event_vector_adapter_caps_get(evdev, &caps);
-	rte_event_vector_adapter_info_get(evdev, &vi);
+	if (rte_event_vector_adapter_caps_get(evdev, &caps) ||
+	    rte_event_vector_adapter_info_get(evdev, &vi))
+		rte_exit(1, "vector adapter caps/info get failed\n");
 	printf("  vector adapter: caps=0x%x size %u..%u timeout %" PRIu64 "..%" PRIu64
 	       " ns, max %u adapters/queue\n", caps, vi.min_vector_sz, vi.max_vector_sz,
 	       vi.min_vector_timeout_ns, vi.max_vector_timeout_ns,
@@ -378,7 +387,8 @@ static void adapters_init(void)
 		goto tx;
 	}
 	/* ---- Rx adapter: ethdev Rx queue -> NEW events on Q0 ---- */
-	rte_event_eth_rx_adapter_caps_get(evdev, eth_port, &caps);
+	if (rte_event_eth_rx_adapter_caps_get(evdev, eth_port, &caps))
+		rte_exit(1, "rx adapter caps_get\n");
 	if (rte_event_eth_rx_adapter_create(RXA_ID, evdev, &pc))
 		rte_exit(1, "rx adapter create\n");
 	memset(&qconf, 0, sizeof(qconf));
@@ -412,7 +422,8 @@ static void adapters_init(void)
 
 tx:
 	/* ---- Tx adapter: events on QTX -> ethdev Tx queue ---- */
-	rte_event_eth_tx_adapter_caps_get(evdev, eth_port, &caps);
+	if (rte_event_eth_tx_adapter_caps_get(evdev, eth_port, &caps))
+		rte_exit(1, "tx adapter caps_get\n");
 	if (rte_event_eth_tx_adapter_create(TXA_ID, evdev, &pc))
 		rte_exit(1, "tx adapter create\n");
 	if (rte_event_eth_tx_adapter_queue_add(TXA_ID, eth_port, -1))
@@ -522,9 +533,10 @@ int main(int argc, char **argv)
 	 * service ever polls a device that is not started. */
 	if (rte_event_dev_start(evdev) < 0)
 		rte_exit(1, "eventdev start\n");
-	if (!use_vector)
-		rte_event_eth_rx_adapter_start(RXA_ID);
-	rte_event_eth_tx_adapter_start(TXA_ID);
+	if (!use_vector && rte_event_eth_rx_adapter_start(RXA_ID))
+		rte_exit(1, "rx adapter start\n");
+	if (rte_event_eth_tx_adapter_start(TXA_ID))
+		rte_exit(1, "tx adapter start\n");
 	enable_services();                       /* only now may they run */
 	ret = rte_service_lcore_start(SVC_LCORE);
 	printf("  rte_service_lcore_start(%d) = %d%s\n", SVC_LCORE, ret,

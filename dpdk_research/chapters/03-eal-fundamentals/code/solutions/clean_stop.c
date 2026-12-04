@@ -59,6 +59,11 @@ main(int argc, char **argv)
 
 	/* Touch some hugepage memory so a hugepage file really exists. */
 	buf = rte_malloc("ch03-buf", 4 << 20, 0);
+	if (buf == NULL) {
+		fprintf(stderr, "rte_malloc(4 MB) failed: %s\n", rte_strerror(rte_errno));
+		rte_eal_cleanup();
+		return 1;
+	}
 	printf("main: allocated 4 MB at %p; polling until SIGINT\n", buf);
 
 	/* Workers poll; the main lcore polls too (CALL_MAIN). */

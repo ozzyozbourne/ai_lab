@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # run.sh - build and run every chapter 01 example. Run as root.
-#   ./run.sh                 # everything (about 50 s)
+#   ./run.sh                 # everything (about 45 s)
 #   ./run.sh | tee my_output.txt ; diff my_output.txt expected_output.txt
 # Numbers will differ from expected_output.txt; the shape should not.
 set -u
@@ -37,8 +37,8 @@ show ./hello_dpdk -l 0 --no-pci --no-huge -m 64 --file-prefix=ch01-hello --vdev=
 $T 20 ./hello_dpdk -l 0 --no-pci --no-huge -m 64 --file-prefix=ch01-hello \
 	--vdev=net_null0 --vdev=net_ring0 2>&1 | clean
 
-echo; echo "== 2. prebuilt dpdk-helloworld on 4 lcores (run twice: order changes) =="
-for i in 1 2; do
+echo; echo "== 2. prebuilt dpdk-helloworld on 4 lcores (run 3 times: worker order is not guaranteed) =="
+for i in 1 2 3; do
 	show \$E/dpdk-helloworld -l 0-3 --no-huge -m 64 --no-pci --file-prefix=ch01-hw
 	$T 10 "$E/dpdk-helloworld" -l 0-3 --no-huge -m 64 --no-pci --file-prefix=ch01-hw 2>&1 | clean | grep -v '^EAL'
 done
@@ -46,9 +46,9 @@ done
 echo; echo "== 3. PEEK AHEAD: bypass_bench, kernel syscall path vs DPDK burst path =="
 show ./bypass_bench -l 1 --no-pci --no-huge -m 128 --file-prefix=ch01-bb --vdev=net_null0
 $T 30 ./bypass_bench -l 1 --no-pci --no-huge -m 128 --file-prefix=ch01-bb --vdev=net_null0 2>&1 | clean
-echo "# exercise 2: the same with bursts of 1, 8 and 32"
-show ./bypass_bench -l 1 --no-pci --no-huge -m 128 --file-prefix=ch01-bb --vdev=net_null0 -- 1 8 32
-$T 30 ./bypass_bench -l 1 --no-pci --no-huge -m 128 --file-prefix=ch01-bb --vdev=net_null0 -- 1 8 32 2>&1 | clean | grep -v '^EAL'
+echo "# exercise 2: the same with bursts of 1, 4, 8, 16, 32 and 64"
+show ./bypass_bench -l 1 --no-pci --no-huge -m 128 --file-prefix=ch01-bb --vdev=net_null0 -- 1 4 8 16 32 64
+$T 30 ./bypass_bench -l 1 --no-pci --no-huge -m 128 --file-prefix=ch01-bb --vdev=net_null0 -- 1 4 8 16 32 64 2>&1 | clean | grep -v '^EAL'
 
 echo; echo "== 4. PEEK AHEAD: intr_vs_poll on net_tap, offered rate 0..10000 pkt/s =="
 echo "# each run: 4 s; inject.py writes frames into ch01tap0 from t=1.0 s to t=3.5 s"
@@ -85,7 +85,7 @@ show "ls -d \$DPDK_SRC/lib/*/ | wc -l   # library directories"
 ls -d "$DPDK_SRC"/lib/*/ | wc -l
 show "pkg-config --libs --static libdpdk | tr ' ' '\\n' | grep -c 'l:librte_'   # static archives linked"
 pkg-config --libs --static libdpdk | tr ' ' '\n' | grep -c 'l:librte_'
-show "ls -d \$DPDK_SRC/drivers/net/*/ | wc -l   # driver directories (intel/ alone holds 9 PMDs)"
+show "ls -d \$DPDK_SRC/drivers/net/*/ | wc -l   # driver directories (intel/ alone has 9 driver dirs)"
 ls -d "$DPDK_SRC"/drivers/net/*/ | wc -l
 show "grep -c \"^ *'\" \$DPDK_SRC/drivers/net/meson.build   # Ethernet drivers the build knows"
 grep -c "^ *'" "$DPDK_SRC/drivers/net/meson.build"

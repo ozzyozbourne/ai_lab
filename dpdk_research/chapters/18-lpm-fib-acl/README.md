@@ -28,7 +28,7 @@ Widgets (in `chapter18.js`):
 | `solutions/routes100k.c` | Exercise 1: 100k routes, LPM vs FIB |
 | `solutions/dns_acl.c` | Exercise 2: drop UDP to port 53, except from 10/8 |
 | `solutions/mkpcap_em.py` | Exercise 3: a pcap whose packets hit l3fwd's `em_default_v4.cfg` |
-| `solutions/rib_walk.c` | Exercise 4: `rte_rib_get_nxt` (ALL and COVER), the `lookup_parent` chain and per-node extension metrics |
+| `solutions/rib_walk.c` | Exercise 4: `rte_rib_get_nxt` (ALL and COVER), the `lookup_parent` chain and per-node extension metrics, first on a stand-alone RIB, then on the RIB inside a DIR24_8 FIB (`rte_fib_get_rib`) |
 | `gen_pcap.py`, `pcap_summary.py`, `gen_acl_input.py`, `acl_rules_v4/6.txt` | Input generators, a summariser for the output pcaps, and the l3fwd ACL rule files |
 
 The Makefile also compiles `dpdk-test-fib` and `dpdk-test-acl` from

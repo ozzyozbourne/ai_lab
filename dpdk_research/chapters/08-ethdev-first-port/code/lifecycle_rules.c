@@ -17,6 +17,9 @@
  * first rte_eth_rx_burst() calls eth_null_rx(NULL, ...) and crashes. That
  * burst is done in a forked child so this program survives to print it.
  *
+ * It also shows that re-configuring a stopped port with the same queue
+ * counts keeps the queues that were already set up (start + rx_burst work).
+ *
  * Run here (with lib.ethdev at INFO so its explanations are printed):
  *   ./lifecycle_rules -l 0 --no-pci --no-huge -m 64 --file-prefix=ch08-rules \
  *       --vdev=net_null0 --log-level=lib.ethdev:info
@@ -110,8 +113,21 @@ main(int argc, char **argv)
 	show("rte_eth_dev_stop", rte_eth_dev_stop(port));
 	printf("state: stopped\n");
 	show("rte_eth_dev_stop  [again]", rte_eth_dev_stop(port));
-	show("rte_eth_dev_configure(1, 1)", rte_eth_dev_configure(port, 1, 1, &conf));
-	show("rte_eth_rx_queue_setup(q0)", rte_eth_rx_queue_setup(port, 0, 512, SOCKET_ID_ANY, NULL, mp));
+	/* Re-configure with the SAME queue counts. eth_dev_rx/tx_queue_config()
+	 * (lib/ethdev/ethdev_private.c) only release queues whose index is
+	 * >= the new count, so queue 0 survives and start + rx_burst work
+	 * without a new queue setup. Setting the queues up again is still the
+	 * clean thing to do: their settings came from the old configuration. */
+	show("rte_eth_dev_configure(1,1) [same counts]", rte_eth_dev_configure(port, 1, 1, &conf));
+	show("rte_eth_dev_start  [queues kept]", rte_eth_dev_start(port));
+	{
+		struct rte_mbuf *pkts[32];
+		uint16_t n = rte_eth_rx_burst(port, 0, pkts, 32);
+		printf("  %-40s -> %4u (no crash: queue 0 survived)\n", "rte_eth_rx_burst  [queues kept]", n);
+		rte_pktmbuf_free_bulk(pkts, n);
+	}
+	show("rte_eth_dev_stop", rte_eth_dev_stop(port));
+	show("rte_eth_rx_queue_setup(q0) [redo anyway]", rte_eth_rx_queue_setup(port, 0, 512, SOCKET_ID_ANY, NULL, mp));
 	show("rte_eth_dev_close", rte_eth_dev_close(port));
 	printf("state: closed (port id released)\n");
 	show("rte_eth_dev_is_valid_port", rte_eth_dev_is_valid_port(port));

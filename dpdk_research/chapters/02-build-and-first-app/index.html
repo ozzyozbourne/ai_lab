@@ -219,7 +219,7 @@ ldconfig                               # refresh the shared-library cache (syste
       <table class="compact">
         <thead><tr><th>Option</th><th>What it controls</th><th>This build</th></tr></thead>
         <tbody>
-          <tr><td><code>buildtype</code></td><td>Optimisation and debug info: <code>debug</code>, <code>debugoptimized</code> (default, <code>-O2 -g</code>), <code>release</code> (<code>-O3</code>).</td><td><code>release</code></td></tr>
+          <tr><td><code>buildtype</code></td><td>Optimisation and debug info: <code>debug</code>, <code>debugoptimized</code> (<code>-O2 -g</code>, meson's generic default), <code>release</code> (<code>-O3</code>). DPDK's top-level <span class="src-path">meson.build</span> sets <code>buildtype=release</code> and <code>default_library=static</code> in its project <code>default_options</code>, so a plain <code>meson setup build</code> gives <code>release</code> and static libraries (the sentence in <span class="src-path">doc/guides/linux_gsg/build_dpdk.rst</span> calling debugoptimized the default is out of date).</td><td><code>release</code></td></tr>
           <tr><td><code>platform</code></td><td><code>native</code> tunes for <em>this</em> CPU (<code>-march=native</code>); <code>generic</code> builds a binary that runs on any CPU of the architecture; or a named SoC.</td><td><code>native</code></td></tr>
           <tr><td><code>cpu_instruction_set</code></td><td>Overrides the <code>-march</code> value picked by <code>platform</code>.</td><td><code>auto</code></td></tr>
           <tr><td><code>enable_drivers</code> / <code>disable_drivers</code></td><td>Which drivers to build. The default is "all that can be built here". This course enables 26 software drivers.</td><td>26 drivers</td></tr>
@@ -473,7 +473,7 @@ main(int argc, char **argv)
 	printf(&quot;lcores=%u ports=%u\n&quot;, rte_lcore_count(),
 	       (unsigned int)rte_eth_dev_count_avail());
 
-	/* Step 4: give back hugepages/memory, threads, and runtime files. */
+	/* Step 4: release memory, buses/devices and the mp channel (threads are not joined). */
 	rte_eal_cleanup();
 	return 0;
 }</code></pre>
@@ -483,7 +483,7 @@ main(int argc, char **argv)
       <li><strong>Lines 48-52.</strong> Compile time vs run time: <code>RTE_VERSION</code> comes from the headers you compiled with; <code>rte_version()</code> from the library you run with. They differ only with shared libraries.</li>
       <li><strong>Lines 56-60.</strong> Launch <code>lcore_hello</code> on every worker lcore, run it on the main lcore too, and wait. Chapter 3 explains lcores and launching; for now, "lcore" means "a thread pinned to one CPU that EAL created for you".</li>
       <li><strong>Lines 64-65.</strong> <code>rte_eth_dev_count_avail()</code> counts the Ethernet ports the EAL found. We pass no device, so expect 0, then add <code>--vdev=net_null0</code>.</li>
-      <li><strong>Line 68.</strong> <code>rte_eal_cleanup()</code> releases memory, stops the lcore threads and removes runtime files. Call it before you return from <code>main()</code>.</li>
+      <li><strong>Line 68.</strong> <code>rte_eal_cleanup()</code> finalises the service cores, cleans up buses and devices, closes the multi-process channel and alarm thread, detaches memory, frees the malloc heap and the EAL configuration (see <span class="src-path">lib/eal/linux/eal.c</span>). It does <em>not</em> stop or join the worker lcore threads: they stay parked in their wait loop until the process exits, which is why line 60 calls <code>rte_eal_mp_wait_lcore()</code> first to make sure every worker has finished its function. Call it before you return from <code>main()</code>.</li>
     </ul>
     <div class="terminal" data-copy>
       <div class="term-bar"><span class="title">code/expected_output.txt (section 1)</span></div>
@@ -802,7 +802,7 @@ main(int argc, char **argv)
 	return 0;
 }</code></pre>
     </div>
-    <p>After the shift, plain <code>getopt_long()</code> works as in any C program (lines 50-51). Reset <code>optind = 1</code> first: getopt keeps its position in a global variable. (EAL 26.11 parses with <code>rte_argparse</code>, which does not use getopt, but older EALs did, and the reset costs nothing.) Chapter 11 replaces getopt with <code>rte_argparse</code> and a config file.</p>
+    <p>After the shift, plain <code>getopt_long()</code> works as in any C program (lines 52-53). Reset <code>optind = 1</code> first: getopt keeps its position in a global variable. (EAL 26.11 parses with <code>rte_argparse</code>, which does not use getopt, but older EALs did, and the reset costs nothing.) Chapter 11 replaces getopt with <code>rte_argparse</code> and a config file.</p>
 
     <div class="terminal" data-copy>
       <div class="term-bar"><span class="title">code/expected_output.txt (section 2)</span></div>
@@ -1199,7 +1199,7 @@ Build targets in project: 1
   /usr/bin/ld: (.text.change_capability+0x58): undefined reference to `cap_set_flag&#x27;
 <span class="hl">  ... 59 undefined references in total (all cap_* from libcap)</span></pre>
     </div>
-    <p class="output-caption">The pitfall in the generated <code>build.ninja</code>: meson treats the link arguments of a <code>declare_dependency()</code> as a set to de-duplicate and reorder, and the result is <code>-Wl,--whole-archive -Wl,--no-whole-archive</code> with nothing in between, then the archives. It links, it runs, and it has zero drivers. The third variant, <code>dependency('libdpdk', static: true)</code> (<code>-Dlink_mode=static_dep</code>, last command above), makes meson resolve <em>all</em> system libraries statically too. <code>libdpdk.pc</code> lists <code>libsystemd</code>, and the static <code>libsystemd.a</code> calls <code>libcap</code> functions that nothing adds to the link line, so it fails with 59 undefined <code>cap_*</code> references on this machine.</p>
+    <p class="output-caption">The pitfall in the generated <code>build.ninja</code>: meson treats the link arguments of a <code>declare_dependency()</code> as a set to de-duplicate and reorder, and the result is <code>-Wl,--whole-archive -Wl,--no-whole-archive</code> with nothing in between, then the archives. It links, it runs, and it has zero drivers. The third variant, <code>dependency('libdpdk', static: true)</code> (<code>-Dlink_mode=static_dep</code>, last command above), makes meson resolve <em>all</em> system libraries statically too. <code>libdpdk.pc</code> requires <code>libpcap</code>, whose own <code>.pc</code> pulls in <code>dbus-1</code> and from it <code>libsystemd</code>; the static <code>libsystemd.a</code> calls <code>libcap</code> functions that nothing adds to the link line, so it fails with 59 undefined <code>cap_*</code> references on this machine.</p>
 
     <h3 id="experimental">Experimental APIs</h3>
     <p><code>util.c</code> calls <code>rte_cpu_socket_id()</code>, which is marked <code>__rte_experimental</code> in <span class="src-path">lib/eal/include/rte_lcore.h</span>. Without the define, every call warns:</p>

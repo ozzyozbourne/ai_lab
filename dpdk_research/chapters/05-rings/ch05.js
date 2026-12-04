@@ -102,6 +102,7 @@ function ringClock() {
   if (mq) { if (mq.addEventListener) mq.addEventListener('change', layout); else if (mq.addListener) mq.addListener(layout); }
 
   function draw(st) {
+    var narrow = !!(mq && mq.matches);
     for (var i = 0; i < N; i++) {
       var v = st.slots[i];
       slotG[i].setAttribute('class', 'svg-slot svg-fade' + (v ? ' full' : ''));
@@ -118,24 +119,31 @@ function ringClock() {
       var m = marks[d[0]], idx = st[d[0]] & 15;
       var p = bpos(idx, m.r);
       m.g.setAttribute('transform', 'translate(' + p[0].toFixed(1) + ',' + p[1].toFixed(1) + ')');
-      // label sits further along the same radius (outwards for prod, inwards for cons)
-      var q = bpos(idx, m.r + m.dir * (d[4] ? 14 : 12));
+      // head == tail: one combined label on the head marker, none on the tail
+      var label = d[1], hidden = false, side = d[0].charAt(0);
+      var same = (st[side + 'h'] & 15) === (st[side + 't'] & 15);
+      if (same) {
+        if (d[4]) label = d[1] + '=tail'; else hidden = true;
+      }
+      // label sits further along the same radius (outwards for prod, inwards
+      // for cons). A combined cons label goes inside BOTH cons dots (the tail
+      // dot is the inner one), so it never covers either of them.
+      var rr = m.r + m.dir * (d[4] ? 14 : 12);
+      if (same && m.dir < 0) rr = marks[side + 't'].r - (narrow ? 22 : 18);
+      var q = bpos(idx, rr);
       var ox = q[0] - p[0], oy = q[1] - p[1];
       var a = Math.atan2(oy, ox), w = 30;
       var lx = ox + Math.cos(a) * w * Math.abs(Math.cos(a)), ly = oy + Math.sin(a) * 4;
-      // head == tail: one combined label on the head marker, none on the tail
-      var label = d[1], hidden = false, side = d[0].charAt(0);
-      if ((st[side + 'h'] & 15) === (st[side + 't'] & 15)) {
-        if (d[4]) label = d[1] + '=tail'; else hidden = true;
-      }
       m.t.textContent = label;
       m.t.style.display = hidden ? 'none' : '';
-      var hw = Math.max(26, label.length * 3.3);
+      // phones: the whole SVG is scaled down, so draw these labels larger
+      m.t.style.fontSize = narrow ? '13px' : '';
+      var hw = Math.max(26, label.length * (narrow ? 3.9 : 3.3));
       // keep the label inside the circle's area (the variable panel starts at x=398)
       var cx = p[0] + lx;
       if (cx + hw > 392) lx -= cx + hw - 392;
       if (cx - hw < -30) lx += -30 - (cx - hw);
-      if (!hidden) boxesL.push({ m: m, px: p[0], py: p[1], lx: lx, ly: ly, hw: hw, hh: 8 });
+      if (!hidden) boxesL.push({ m: m, px: p[0], py: p[1], lx: lx, ly: ly, hw: hw, hh: narrow ? 9 : 8 });
       dots.push({ px: p[0], py: p[1], lx: 0, ly: 0, hw: 6, hh: 6 });
     });
     function ov(a, b) {
@@ -291,40 +299,56 @@ function gantt() {
   var root = document.getElementById('w-gantt');
   if (!root) return;
   var svg = root.querySelector('svg.gantt');
-  var T = 56, X0 = 64, W = 600, DX = W / T, LANE = [40, 82, 124], H = 26;
+  var T = 80, X0 = 64, W = 600, DX = W / T, LANE = [40, 82, 124], H = 26;
   var modeSel = root.querySelector('#g-mode'), pre = root.querySelector('#g-pre');
   var stats = root.querySelector('.g-stats');
   var KIND = { R: 'c1', C: 'c3', P: 'c2', S: 'c4', W: 'c6', X: 'c7', F: 'c6' };
-  // simulate: returns cells[th][t] and visible[t]
+  // Toy model parameters.
+  //  WORK: ticks each producer spends on its own work (outside the ring)
+  //        between two enqueues; drawn as an empty cell.
+  //  LENS: copy lengths, cycled per thread, so the threads drift in and out
+  //        of step (as real threads do) instead of locking into one rhythm.
+  //  HTD : RTS htd_max, in objects (1 object per enqueue here). DPDK's
+  //        default is capacity/8 (rte_ring.c, HTD_MAX_DEF), e.g. 15 for a
+  //        128-slot ring; 16 keeps the model in that range.
+  //  PRE : how long T2 is descheduled; PT: earliest tick it can happen.
+  var WORK = 2, LENS = [2, 4, 1, 3, 1, 2, 4, 2], HTD = 16, PRE = 30, PT = 10;
+  // simulate: returns cells[th][t], visible[t] and per-thread ops.
   // preempt: 'none'; 'op' = T2 is descheduled in the middle of its copy
   // (inside an operation, holding a reservation); 'wait' = T2 is descheduled
-  // the first time it has to wait (a spinning waiter burns its timeslice and
-  // is the thread the scheduler most likely takes away).
+  // the first time it really has to wait (MP/MC: spinning on an earlier tail,
+  // holding its reservation; RTS: head is htd_max ahead of tail; HTS: another
+  // op is in flight). A spinning waiter burns its timeslice, so it is the
+  // thread the scheduler most likely takes away. A lost CAS (F) is retried
+  // at once and does not count as waiting.
+  // Tail rules: MP/MC and HTS publish in reservation order; RTS moves the
+  // tail only when no operation is in flight (tail.cnt == head.cnt).
   function simulate(mode, preempt) {
-    var nth = 3, HTD = 4, cells = [[], [], []], visible = [];
+    var nth = 3, cells = [[], [], []], visible = [];
     var th = [], res = [], tailpos = 0, inflight = 0, preDone = false;
-    for (var k = 0; k < nth; k++) th.push({ ph: 'R', left: 0, seq: -1, pre: 0, ops: 0 });
+    for (var k = 0; k < nth; k++) th.push({ ph: 'N', left: WORK, seq: -1, pre: 0, ops: 0, n: 0 });
     for (var t = 0; t < T; t++) {
       var reservedThisTick = false;
       for (k = 0; k < nth; k++) {
         var s = th[k];
         if (s.pre > 0) { s.pre--; cells[k][t] = 'X'; continue; }
-        var canPreWait = preempt === 'wait' && !preDone && k === 1 && s.ops >= 1 && t >= 6;
+        var canPreWait = preempt === 'wait' && !preDone && k === 1 && t >= PT;
+        if (s.ph === 'N') { if (--s.left <= 0) s.ph = 'R'; continue; }
         if (s.ph === 'R') {
           var ok = true, why = 'F';
           if (mode === 'hts' && inflight > 0) { ok = false; why = 'W'; }
           if (mode === 'rts' && res.length - tailpos >= HTD) { ok = false; why = 'W'; }
           if (ok && reservedThisTick) { ok = false; why = 'F'; }
           if (!ok) {
-            if (canPreWait) { preDone = true; s.pre = 15; cells[k][t] = 'X'; continue; }
+            if (canPreWait && why === 'W') { preDone = true; s.pre = PRE - 1; cells[k][t] = 'X'; continue; }
             cells[k][t] = why; continue;
           }
           reservedThisTick = true; s.seq = res.length; res.push(false); inflight++;
-          cells[k][t] = 'R'; s.ph = 'C'; s.left = 2; continue;
+          cells[k][t] = 'R'; s.ph = 'C'; s.left = LENS[(k * 3 + s.n++) % LENS.length]; continue;
         }
         if (s.ph === 'C') {
           cells[k][t] = 'C'; s.left--;
-          if (preempt === 'op' && !preDone && k === 1 && s.ops >= 1 && t >= 6) { preDone = true; s.pre = 16; }
+          if (preempt === 'op' && !preDone && k === 1 && t >= PT) { preDone = true; s.pre = PRE; }
           if (s.left === 0) s.ph = 'P';
           continue;
         }
@@ -333,11 +357,11 @@ function gantt() {
             var allPrev = true;
             for (var j = 0; j < s.seq; j++) if (!res[j]) { allPrev = false; break; }
             if (!allPrev) {
-              if (canPreWait) { preDone = true; s.pre = 15; cells[k][t] = 'X'; continue; }
+              if (canPreWait) { preDone = true; s.pre = PRE - 1; cells[k][t] = 'X'; continue; }
               cells[k][t] = 'S'; continue;
             }
           }
-          cells[k][t] = 'P'; res[s.seq] = true; inflight--; s.ops++; s.ph = 'R';
+          cells[k][t] = 'P'; res[s.seq] = true; inflight--; s.ops++; s.ph = 'N'; s.left = WORK;
         }
       }
       // tail position seen by consumers
@@ -357,10 +381,11 @@ function gantt() {
   txt(svg, X0 + W, 250, 'time (ticks)', 'svg-label small muted', { 'text-anchor': 'end' });
   var cellG = el('g', {}, svg), visG = el('g', {}, svg);
   var cursor = el('line', { x1: X0, y1: 30, x2: X0, y2: 214, 'class': 'svg-line', 'stroke-dasharray': '3 3', style: 'stroke:var(--accent);stroke-width:2' }, svg);
-  var sim, rects = [], visPath;
+  var sim, base, rects = [], visPath;
   function build() {
     S.clear(cellG); S.clear(visG); rects = [];
     sim = simulate(modeSel.value, pre.value);
+    base = simulate(modeSel.value, 'none');
     for (var k = 0; k < 3; k++) for (var t = 0; t < T; t++) {
       var c = sim.cells[k][t]; if (!c) continue;
       var r = el('rect', { x: X0 + t * DX + 0.5, y: LANE[k], width: DX - 1, height: H, rx: 2, style: 'fill:var(--' + KIND[c] + ');opacity:0' }, cellG);
@@ -379,12 +404,16 @@ function gantt() {
     for (var i = 0; i < shown; i++) d += ' L' + visPath._pts[i][0].toFixed(1) + ',' + visPath._pts[i][1].toFixed(1);
     visPath.setAttribute('d', d);
     cursor.setAttribute('x1', X0 + shown * DX); cursor.setAttribute('x2', X0 + shown * DX);
-    var ops = [0, 0, 0];
-    for (var k = 0; k < 3; k++) for (var t2 = 0; t2 < shown; t2++) if (sim.cells[k][t2] === 'P') ops[k]++;
+    function count(cells, k, n) { var c = 0; for (var t2 = 0; t2 < n; t2++) if (cells[k][t2] === 'P') c++; return c; }
+    var ops = [0, 1, 2].map(function (k) { return count(sim.cells, k, shown); });
+    var others = ops[0] + ops[2], baseOthers = count(base.cells, 0, shown) + count(base.cells, 2, shown);
     var spin = 0;
-    for (k = 0; k < 3; k++) for (t2 = 0; t2 < shown; t2++) { var c = sim.cells[k][t2]; if (c === 'S' || c === 'W' || c === 'F') spin++; }
+    for (var k = 0; k < 3; k++) for (var t2 = 0; t2 < shown; t2++) { var c = sim.cells[k][t2]; if (c === 'S' || c === 'W' || c === 'F') spin++; }
+    var lost = baseOthers - others;
     stats.innerHTML = 'tick <b>' + shown + '</b> &nbsp; enqueues done: T1 <b>' + ops[0] + '</b>, T2 <b>' + ops[1] + '</b>, T3 <b>' + ops[2] +
-      '</b> &nbsp; visible to consumer: <b>' + (shown ? sim.visible[shown - 1] : 0) + '</b> &nbsp; wasted (spin/wait) ticks: <b>' + spin + '</b>';
+      '</b> &nbsp; visible to consumer: <b>' + (shown ? sim.visible[shown - 1] : 0) + '</b> &nbsp; wasted (spin/wait) ticks: <b>' + spin + '</b>' +
+      '<br>T1+T3 (the threads that were <em>not</em> preempted): <b>' + others + '</b> enqueues, versus <b>' + baseOthers +
+      '</b> in this mode with no preemption: ' + (pre.value === 'none' ? 'baseline' : (lost > 0 ? '<b>' + lost + ' lost</b> to T2\'s preemption' : (lost < 0 ? '<b>' + (-lost) + ' more</b> (T2 is out of their way)' : '<b>nothing lost</b>')));
   }
   var anim = new CourseJS.Animator({
     root: root, autoplay: 'visible', speed: 1,
@@ -458,7 +487,14 @@ function bulkBurst() {
       if (miss > 0) {
         var x = X0 + CAP * SW + 6;
         el('rect', { x: x, y: row.y - 3, width: 100, height: 34, rx: 5, style: 'fill:var(--c4-soft);stroke:var(--c4);stroke-dasharray:4 3' }, row.over);
-        txt(row.over, x + 50, row.y + 14, miss + ' not ' + (deq ? 'there' : 'moved'), 'svg-label small center');
+        if (row.name === 'bulk' && take === 0) {
+          // bulk is all-or-nothing: the shortfall (req - room) is why it
+          // failed, but it moved nothing at all.
+          txt(row.over, x + 50, row.y + 7, (req - room) + (deq ? ' missing:' : ' too few free:'), 'svg-label small center');
+          txt(row.over, x + 50, row.y + 22, 'nothing moved', 'svg-label small center');
+        } else {
+          txt(row.over, x + 50, row.y + 14, miss + ' not ' + (deq ? 'there' : 'moved'), 'svg-label small center');
+        }
       }
       var fn = deq ? 'rte_ring_dequeue_' : 'rte_ring_enqueue_';
       var out = deq ? 'available' : 'free_space';

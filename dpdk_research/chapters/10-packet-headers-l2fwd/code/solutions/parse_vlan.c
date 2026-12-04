@@ -156,8 +156,15 @@ parse_l4(const struct rte_mbuf *m, uint32_t off, uint32_t l4_len, uint8_t proto,
 		return;
 	}
 	if (proto == IPPROTO_UDP && ((const struct rte_udp_hdr *)l4)->dgram_cksum == 0) {
-		/* UDP over IPv4 may omit the checksum (0 means "none"). */
-		out(" l4csum=none");
+		/*
+		 * UDP over IPv4 may omit the checksum (0 means "none"). Over
+		 * IPv6 it may not: RFC 8200 8.1 says a receiver must discard a
+		 * UDP packet whose checksum is zero.
+		 */
+		if (ip4 != NULL)
+			out(" l4csum=none");
+		else
+			out(" l4csum=BAD(zero not allowed in IPv6)");
 	} else if (proto == IPPROTO_ICMP) {
 		/* ICMP has no pseudo-header: plain sum over the message. */
 		out(" l4csum=%s", rte_raw_cksum(l4, l4_len) == 0xffff ? "ok" : "BAD");

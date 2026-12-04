@@ -56,7 +56,8 @@ static void show(const char *what, const void *p)
 	size_t usable = 0;
 
 	if (p == NULL) {
-		printf("  %-28s NULL (%s)\n", what, rte_strerror(rte_errno));
+		/* rte_malloc() does not set rte_errno, so there is no reason to print */
+		printf("  %-28s NULL (rte_malloc does not set rte_errno)\n", what);
 		return;
 	}
 	rte_malloc_validate(p, &usable);         /* 0 = it is a live rte_malloc block */

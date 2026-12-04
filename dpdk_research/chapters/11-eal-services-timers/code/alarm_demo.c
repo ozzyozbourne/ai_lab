@@ -69,15 +69,25 @@ where_cb(void *arg)
 static void
 tick_cb(void *arg)
 {
-	static double last;
+	static double last = -1.0;     /* < 0: no previous tick yet */
 	double now = ms_now();
+	int ret;
 
 	(void)arg;
-	printf("tick_cb   at +%6.1f ms (%.1f ms since the previous tick)\n",
-	       now, last ? now - last : 0.0);
+	if (last < 0)
+		printf("tick_cb   at +%6.1f ms (first tick)\n", now);
+	else
+		printf("tick_cb   at +%6.1f ms (%.1f ms since the previous tick)\n",
+		       now, now - last);
 	last = now;
-	if (--ticks_left > 0)
-		rte_eal_alarm_set(50 * 1000, tick_cb, NULL);   /* re-arm */
+	if (--ticks_left > 0) {
+		ret = rte_eal_alarm_set(50 * 1000, tick_cb, NULL);   /* re-arm */
+		if (ret != 0) {
+			/* Don't rte_exit() from the interrupt thread: tell main() to stop waiting. */
+			printf("tick_cb: re-arm failed (%d)\n", ret);
+			ticks_left = 0;
+		}
+	}
 }
 
 /* 3c. an alarm that tries to cancel itself */
@@ -119,6 +129,16 @@ victim_cb(void *arg)
 	done_victim = true;
 }
 
+/* An alarm that fails to arm would leave main() waiting forever: fail loudly. */
+static void
+alarm_set_or_die(uint64_t us, rte_eal_alarm_callback cb, void *arg)
+{
+	int ret = rte_eal_alarm_set(us, cb, arg);
+
+	if (ret != 0)
+		rte_exit(EXIT_FAILURE, "rte_eal_alarm_set(%" PRIu64 " us) failed (%d)\n", us, ret);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -131,21 +151,21 @@ main(int argc, char **argv)
 	print_where("main()");
 
 	printf("\n--- 1. where an alarm runs ---\n");
-	rte_eal_alarm_set(100 * 1000, where_cb, (void *)(uintptr_t)100);
+	alarm_set_or_die(100 * 1000, where_cb, (void *)(uintptr_t)100);
 	while (!done_where)
 		rte_delay_us_sleep(1000);
 
 	printf("\n--- 2. periodic work by re-arming (5 ticks, 50 ms) ---\n");
 	t0 = rte_get_timer_cycles();
 	ticks_left = 5;
-	rte_eal_alarm_set(50 * 1000, tick_cb, NULL);
+	alarm_set_or_die(50 * 1000, tick_cb, NULL);
 	while (ticks_left > 0)
 		rte_delay_us_sleep(1000);
 
 	printf("\n--- 3. cancelling ---\n");
-	rte_eal_alarm_set(1000 * 1000, never_cb, (void *)1);
-	rte_eal_alarm_set(1000 * 1000, never_cb, (void *)2);
-	rte_eal_alarm_set(1000 * 1000, never_cb, (void *)3);
+	alarm_set_or_die(1000 * 1000, never_cb, (void *)1);
+	alarm_set_or_die(1000 * 1000, never_cb, (void *)2);
+	alarm_set_or_die(1000 * 1000, never_cb, (void *)3);
 	n = rte_eal_alarm_cancel(never_cb, (void *)2);
 	printf("cancel(never_cb, arg 2)            -> %d (one alarm matched cb AND arg)\n", n);
 	n = rte_eal_alarm_cancel(never_cb, (void *)-1);
@@ -154,13 +174,13 @@ main(int argc, char **argv)
 	n = rte_eal_alarm_cancel(never_cb, (void *)-1);
 	printf("cancel again                       -> %d, rte_errno=%s\n", n,
 	       rte_errno == ENOENT ? "ENOENT" : rte_strerror(rte_errno));
-	rte_eal_alarm_set(10 * 1000, self_cancel_cb, NULL);
+	alarm_set_or_die(10 * 1000, self_cancel_cb, NULL);
 	rte_delay_us_sleep(50 * 1000);
 
 	printf("\n--- 4. a blocking callback delays everyone ---\n");
 	t0 = rte_get_timer_cycles();
-	rte_eal_alarm_set(20 * 1000, slow_cb, NULL);
-	rte_eal_alarm_set(70 * 1000, victim_cb, (void *)(uintptr_t)70);
+	alarm_set_or_die(20 * 1000, slow_cb, NULL);
+	alarm_set_or_die(70 * 1000, victim_cb, (void *)(uintptr_t)70);
 	while (!done_victim)
 		rte_delay_us_sleep(1000);
 

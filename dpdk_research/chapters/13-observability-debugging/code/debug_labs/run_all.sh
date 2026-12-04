@@ -62,7 +62,8 @@ run_bg 15 mtu_noscatter/lab_fixed -l 0 $EAL --file-prefix=ch13-dbg-mtu --vdev=ne
 sleep 1.4
 diag $TQ ch13-dbg-mtu /ethdev/info,0 mtu scattered_rx rx_offloads
 show
-echo "--- what net_tap logs with rxmode.mtu=9000 but no SCATTER flag (warning only):"
+echo "--- what testpmd and net_tap log with max-pkt-len 9018 but no SCATTER flag (warning only):"
+echo "\$ dpdk-testpmd -l 0-1 $EAL --file-prefix=ch13-dbg-mtu --vdev=net_tap0,iface=ch13tap2 -- --total-num-mbufs=4096 --max-pkt-len=9018 --stats-period 1 | grep -m2 -E 'scatter|TAP'"
 timeout -s INT 15 dpdk-testpmd -l 0-1 $EAL --file-prefix=ch13-dbg-mtu --vdev=net_tap0,iface=ch13tap2 \
 	-- --total-num-mbufs=4096 --max-pkt-len=9018 --stats-period 1 2>&1 < /dev/null |
 	grep -m2 -E "scatter|TAP"
@@ -74,7 +75,8 @@ sleep 1.6
 diag $TQ ch13-dbg-leak /mempool/info,lab_pool size populated_size common_pool_count total_cache_count
 diag $TQ ch13-dbg-leak /ethdev/stats,0 ipackets rx_nombuf
 sleep 0.5
-diag $TQ ch13-dbg-leak /ethdev/stats,0 ipackets rx_nombuf
+echo "--- diag (same query again, 0.5 s later: has ipackets moved?)"
+$TQ ch13-dbg-leak /ethdev/stats,0 ipackets rx_nombuf 2>&1
 echo "--- symptom (program output):"
 show
 echo "--- fixed:"

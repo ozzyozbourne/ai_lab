@@ -39,6 +39,13 @@
   .widget > .ctl-row { padding-top: .7rem; }
   .widget > .w-note { padding-bottom: .8rem; }
   .widget > .stat-row { margin: .75rem 1rem; }
+  /* narrow screens: keep figure text readable (about 10 px or more) and
+   * let the figure scroll sideways instead of shrinking a 640/720 viewBox */
+  @media (max-width: 680px) {
+    figure.diagram.scroll-x > svg { min-width: 620px; }
+    figure.diagram.scroll-x > svg[viewBox^="0 0 720"] { min-width: 700px; }
+    #w-hist .widget-body.scroll-x > svg { min-width: 620px; }
+  }
 </style>
 </head>
 <body>
@@ -103,7 +110,7 @@
       </ul>
     </section>
 
-    <div class="callout warning"><div class="callout-title">Read every number in this chapter as "on this VM"</div><p>The machine is a shared KVM guest and the ports are software PMDs. The numbers are real and repeatable enough to show <em>mechanisms</em> and <em>ratios</em>. They are not what a physical NIC on bare metal does: there is no PCIe, no DDIO, no descriptor write-back, no interrupt moderation, and the hypervisor can stop a vCPU at any time. Section 14 ends with a table of what changes on real hardware.</p></div>
+    <div class="callout warning"><div class="callout-title">Read every number in this chapter as "on this VM"</div><p>The machine is a shared KVM guest and the ports are software PMDs. The numbers are real and repeatable enough to show <em>mechanisms</em> and <em>ratios</em>. They are not what a physical NIC on bare metal does: there is no PCIe, no DDIO, no descriptor write-back, no interrupt moderation, and the hypervisor can stop a vCPU at any time. Section 15 is a table of what changes on real hardware.</p></div>
 
     <!-- ============================================================ 1 -->
     <h2 id="budget"><span class="sec-num">1</span>Measure first: the cycle budget</h2>
@@ -121,7 +128,7 @@
         <tr><td>Last-level cache hit (+ TLB walk)</td><td class="num">39</td><td class="num">106</td><td>16 MB pointer chase, 4 KB pages</td></tr>
         <tr><td>DRAM (+ TLB miss)</td><td class="num">163</td><td class="num">439</td><td>256 MB pointer chase, 4 KB pages</td></tr>
         <tr><td>Branch mispredict</td><td class="num"></td><td class="num">~20</td><td><code>branch_simd_lab</code> part A, random minus sorted</td></tr>
-        <tr><td>Atomic add, own cache line / shared line (3 cores)</td><td class="num"></td><td class="num">13 / 165</td><td>chapter 14, <code>counters.c</code></td></tr>
+        <tr><td>Atomic add, own cache line / shared line (3 cores)</td><td class="num"></td><td class="num">13 / 187</td><td>chapter 14, <code>counters.c</code></td></tr>
         <tr><td>One rx + one tx per packet (net_null, burst 32)</td><td class="num"></td><td class="num">28.7</td><td>testpmd <code>--record-core-cycles</code> (section 3)</td></tr>
         <tr><td>System call into the kernel</td><td class="num">&gt; 100s</td><td class="num">1000s</td><td>why net_tap and af_packet stay near 1 Mpps (ch9)</td></tr>
       </tbody>
@@ -206,20 +213,21 @@ testpmd io forwarding, net_null0 &lt;-&gt; net_null1, 1 forwarding lcore, 3s x 5
   RX-bursts : 4911383 [0% of 0 pkts + 100% of 32 pkts]
   TX-bursts : 4911383 [0% of 0 pkts + 100% of 32 pkts]
 
-Side by side with chapter 8's burst_sweep.c (cycles per packet, median of 5):
+Side by side with chapter 8's burst_sweep.c (cycles per packet, median of 5;
+read from 08-ethdev-first-port/code/expected_output.txt, so it follows that file):
  burst  ch8 burst_sweep.c        ch22 testpmd io
-     1              49.61                 124.99
-     2              33.88                      -
-     4              21.36                  42.83
-     8              17.84                  29.31
-<span class="hl">    16              23.94                  26.65</span>
-<span class="hl">    32              25.24                  28.67</span>
-    64              28.86                  30.18
-   128              29.60                  30.83</pre>
+     1              46.82                 124.99
+     2              34.09                      -
+     4              21.42                  42.83
+     8              18.37                  29.31
+<span class="hl">    16              23.12                  26.65</span>
+<span class="hl">    32              27.18                  28.67</span>
+    64              28.58                  30.18
+   128              30.06                  30.83</pre>
     </div>
-    <figure class="diagram">
+    <figure class="diagram scroll-x">
       <svg id="chart-burst" viewBox="0 0 640 280" role="img" aria-label="Cycles per packet versus burst size for testpmd and the chapter 8 program"></svg>
-      <figcaption><span class="fig-num"></span>Measured cycles per packet versus burst size (median of 5; bars are min and max). Both curves fall steeply from burst 1 to 8 (fixed cost shared), bottom out around 8 to 16, then creep up again.</figcaption>
+      <figcaption><span class="fig-num"></span>Measured cycles per packet versus burst size (median of 5; bars are min and max). Both curves fall steeply from burst 1 to 8 (fixed cost shared), bottom out around 8 to 16, then creep up again. The chapter 8 curve is that chapter's captured output as it stood when this page was captured; <code>burst_sweep.sh</code> reads it live, so a re-run after chapter 8 is re-captured shows slightly different chapter 8 numbers.</figcaption>
     </figure>
     <p>Three things to read from it:</p>
     <ol>
@@ -237,7 +245,7 @@ Side by side with chapter 8's burst_sweep.c (cycles per packet, median of 5):
       <li><code>RTE_CACHE_GUARD</code>: a padding member of one or more lines placed between two per-lcore structures, so the hardware's adjacent-line prefetcher does not drag the neighbour's line into your cache.</li>
       <li>Field order. The compiler keeps your order, so <em>you</em> decide which fields share a line.</li>
     </ul>
-    <p>Chapter 14 measured the most dramatic layout bug, <span class="key-term">false sharing</span>: three lcores incrementing counters 8 bytes apart in one line paid 236 cycles per atomic increment, against 12.8 once each counter had its own line (<code>counters.c</code>). We do not repeat that here. This section is about the single-core version of the same idea: a structure whose hot fields are spread over more lines than necessary.</p>
+    <p>Chapter 14 measured the most dramatic layout bug, <span class="key-term">false sharing</span>: three lcores incrementing counters 8 bytes apart in one line paid 187 cycles per atomic increment (201 when all three hammer one shared counter), against 12.7 once each counter had its own line (<code>counters.c</code>, chapter 14 section 6 of its captured output). We do not repeat that here. This section is about the single-core version of the same idea: a structure whose hot fields are spread over more lines than necessary.</p>
 
     <h3 id="hotcold">Hot/cold splitting</h3>
     <p>The fast path of a flow table reads and writes a few fields per packet (counters, a timestamp, the next hop, flags). Other fields are only used by the control plane or for debugging. If the hot fields share lines with cold ones, every packet drags more lines through the cache than it needs. <code>struct rte_mbuf</code> is the textbook example (<span class="src-path">lib/mbuf/rte_mbuf_core.h</span>): the first cache line holds what Rx and free need on every packet (buffer address, data offset, reference count, number of segments, port, ol_flags, packet type, packet and data length, RSS hash, VLAN tags, and, as its last field, the <code>pool</code> pointer, because every free must find the pool). The second line, marked "fields only used in slow path or on Tx", starts with <code>next</code> (the next segment, when the IOVA is kept in the mbuf) and holds <code>tx_offload</code> (the <code>l2_len</code>/<code>l3_len</code>/<code>l4_len</code>/<code>tso_segsz</code> bit-fields), <code>shinfo</code> for external buffers, private data size, timesync and the dynamic fields. An Rx path that never touches the second line saves a miss per packet.</p>
@@ -276,7 +284,7 @@ Side by side with chapter 8's burst_sweep.c (cycles per packet, median of 5):
                                /* total size (bytes):  128 */
                              }</pre>
     </div>
-    <figure class="diagram">
+    <figure class="diagram scroll-x">
       <svg viewBox="0 0 720 210" role="img" aria-labelledby="f-lay-t"><title id="f-lay-t">The two layouts drawn as two cache lines each, hot fields highlighted</title>
         <text class="svg-label bold" x="10" y="20">struct flow_mixed: hot fields on both lines</text>
         <rect class="svg-box c7" x="10" y="30" width="340" height="40"/><rect class="svg-box c7" x="360" y="30" width="340" height="40"/>
@@ -385,7 +393,7 @@ hot fields: mixed at offsets 0,60,64,112,120  hot at 0,8,16,24,28
       128 MB    140.15   124.65   150.62   #########################################################
       256 MB    162.55   151.16   173.32   ##########################################################</pre>
     </div>
-    <figure class="diagram">
+    <figure class="diagram scroll-x">
       <svg id="chart-ladder" viewBox="0 0 640 280" role="img" aria-label="Latency per dependent load versus working-set size, log-log"></svg>
       <figcaption><span class="fig-num"></span>The staircase: L1 (48 KB), L2 (2 MB), then the shared LLC from about 4 MB, then DRAM from 64 MB. On this guest the LLC steps are blurred by the 4 KB pages: from a few MB up, most loads also miss the TLB and pay a page walk.</figcaption>
     </figure>
@@ -432,51 +440,60 @@ gather(const struct elem *tab, const uint32_t *idx, uint32_t n,
 }</code></pre>
     </div>
     <div class="terminal" data-copy>
-      <div class="term-bar"><span class="title">code/expected_output.txt (prefetch_lab, 4 KB pages)</span></div>
+      <div class="term-bar"><span class="title">code/expected_output.txt (prefetch_lab, 4 KB pages, first of the four interleaved runs)</span></div>
 <pre><span class="prompt">$ </span><span class="cmd">./prefetch_lab -l 0 --no-pci --no-huge -m 256 --file-prefix=ch22-pf -- --mb 64</span>
 prefetch_lab: table 64 MB (1048576 lines), 2097152 random reads, work=8 dependent steps, pages: 4 KB (--no-huge)
  distance   cyc/elem      min      max    vs d=0  (median of 5)
-        0       50.2     48.2     72.5     1.00x  ############
-        1       41.9     37.5     44.9     1.20x  ##########
-        2       32.0     30.4     42.1     1.57x  ########
-        4       24.9     23.5     25.4     2.02x  ######
-        8       20.2     16.4     22.4     2.49x  #####
-       12       19.7     17.2     20.6     2.55x  ####
-       16       15.3     14.9     16.7     3.28x  ###
-       24       14.7     14.0     14.9     3.40x  ###
-       32       13.6     13.2     13.8     3.70x  ###
-       64       13.2     13.1     13.3     3.79x  ###
-      256       14.3     14.2     14.8     3.51x  ###
-     1024       18.4     18.3     18.5     2.73x  ####
-     4096       21.5     21.0     36.6     2.34x  #####
-    16384       42.4     41.6     48.6     1.19x  ##########
-    65536       44.6     43.3     45.8     1.13x  ###########
-<span class="hl">best distance 64: 13.2 cycles/elem (3.79x faster than no prefetch)</span>
+        0       70.6     68.4     87.7     1.00x  #################
+        1       66.6     62.4     68.4     1.06x  ################
+        2       55.1     53.3     56.3     1.28x  #############
+        4       32.0     29.5     39.8     2.21x  #######
+        8       20.0     17.0     24.2     3.53x  ####
+       12       17.8     16.0     20.8     3.96x  ####
+       16       16.1     15.7     17.0     4.38x  ####
+       24       14.6     14.4     15.1     4.85x  ###
+       32       14.1     13.9     14.4     5.03x  ###
+       64       14.1     14.0     15.1     5.01x  ###
+      256       14.9     14.8     15.0     4.75x  ###
+     1024       19.5     19.4     19.7     3.63x  ####
+     4096       22.6     22.5     22.9     3.12x  #####
+    16384       39.6     38.6     40.8     1.78x  #########
+    65536       44.5     43.6     44.8     1.59x  ###########
+<span class="hl">best distance 32: 14.1 cycles/elem (5.03x faster than no prefetch)</span>
 
-prefetch flavours at distance 64:
-  rte_prefetch0              13.7 cyc/elem (min 13.6, max 14.2)
-  rte_prefetch1              14.1 cyc/elem (min 13.9, max 14.8)
-  rte_prefetch2              13.7 cyc/elem (min 13.7, max 13.8)
-<span class="hl">  prefetch_non_temporal      36.0 cyc/elem (min 35.0, max 36.9)</span></pre>
+prefetch flavours at distance 32:
+  rte_prefetch0              14.1 cyc/elem (min 13.9, max 14.3)
+  rte_prefetch1              14.3 cyc/elem (min 14.1, max 14.6)
+  rte_prefetch2              14.1 cyc/elem (min 14.0, max 14.6)
+<span class="hl">  prefetch_non_temporal      32.4 cyc/elem (min 32.0, max 34.2)</span></pre>
     </div>
-    <figure class="diagram">
+    <figure class="diagram scroll-x">
       <svg id="chart-prefetch" viewBox="0 0 640 280" role="img" aria-label="Cycles per element versus prefetch distance for 4 KB pages and 2 MB hugepages"></svg>
       <figcaption><span class="fig-num"></span>The U-curve, measured with 4 KB pages and with 2 MB hugepages (median of 5, min/max bars). Left arm: too close, the line is still in flight when you need it. Floor: wide. Right arm: too far, the line has been evicted again before use. With 4 KB pages the rise starts earlier, because each prefetch to a new page also needs a TLB entry.</figcaption>
     </figure>
     <p>Read the curve from left to right:</p>
     <ul>
-      <li><strong>d = 0</strong>: 50.2 cycles per element. The out-of-order core already overlaps several misses, which is why this is far below the 439-cycle miss latency, but the dependent work keeps its window busy.</li>
+      <li><strong>d = 0</strong>: 70.6 cycles per element. The out-of-order core already overlaps several misses, which is why this is far below the 439-cycle miss latency, but the dependent work keeps its window busy.</li>
       <li><strong>d = 1 to 8</strong>: each step helps; the prefetched line arrives a little earlier each time.</li>
-      <li><strong>d = 16 to 256</strong>: the floor, 13.2 cycles at d = 64, 3.8&times; faster. The memory latency is now almost fully hidden: what remains is the work itself and the cost of issuing loads.</li>
-      <li><strong>d = 16384</strong>: 42.4 cycles, almost no gain. Sixteen thousand lines are at least 1 MB of prefetched data waiting to be used (2 MB if the adjacent-line prefetcher brings each buddy line too), the size of L2: the line is evicted before its turn comes. Hugepages show the same jump at 16384; with 4 KB pages the curve already rises from 1024, since each prefetch to a new page also needs a TLB entry and a prefetch that misses the TLB may be dropped.</li>
+      <li><strong>d = 16 to 256</strong>: the floor, 14.1 cycles at d = 32 and d = 64, 5.0&times; faster. The memory latency is now almost fully hidden: what remains is the work itself and the cost of issuing loads.</li>
+      <li><strong>d = 16384</strong>: 39.6 cycles, most of the gain gone again. Sixteen thousand lines are at least 1 MB of prefetched data waiting to be used (2 MB if the adjacent-line prefetcher brings each buddy line too), the size of L2: the line is evicted before its turn comes. Hugepages show the same jump at 16384; with 4 KB pages the curve already rises from 1024, since each prefetch to a new page also needs a TLB entry and a prefetch that misses the TLB may be dropped.</li>
     </ul>
-    <p>With hugepages the whole curve moves down (d = 0 is 42.7 instead of 50.2, the floor 11.2 instead of 13.2) and the floor stays flat for longer: 64 MB in 2 MB pages is 32 TLB entries, so the page walks disappear. This is the TLB argument for hugepages from chapter 4, measured.</p>
+    <p><code>run.sh</code> runs the two page sizes interleaved (4 KB, 2 MB, 2 MB, 4 KB) and prints a summary of all four runs, so that one slow phase of the shared VM cannot fake a difference. Two effects of hugepages held in every run: the floor is lower (11.2 to 11.4 cycles against 14.0 to 14.1) and it stays flat for longer (at d = 4096: 13.4 to 13.7 against 22.6 to 22.9). 64 MB in 2 MB pages is 32 TLB entries, so the page walks disappear. The d = 0 point is <em>not</em> robust: in this capture it was 42 to 47 cycles with hugepages and 61 to 71 with 4 KB pages, but in an earlier interleaved run on a busier VM both page sizes gave about 102, and the min/max spread at d = 0 is 20 to 30 cycles wide. Do not quote a difference that is smaller than the spread. This is the TLB argument for hugepages from chapter 4, measured.</p>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt (end of section 2: all four interleaved runs)</span></div>
+<pre>Summary of the 4 runs (cycles/elem, median of 5 within each run):
+  run  pages     d=0 [min-max]         best d     d=4096    d=16384
+  1    4K     70.6 [68.4-87.7]    14.1 (d=32)       22.6       39.6
+  2    2M     46.7 [46.1-68.6]    11.4 (d=64)       13.7       29.5
+  3    2M     42.3 [41.7-70.5]    11.2 (d=64)       13.4       29.0
+  4    4K     60.8 [58.4-72.2]    14.0 (d=64)       22.9       39.5</pre>
+    </div>
     <p>The flavours at the best distance: <code>rte_prefetch0</code>, <code>1</code> and <code>2</code> behave alike here, because the line is used soon after it arrives and every level of the hierarchy is between it and the core anyway. <code>rte_prefetch_non_temporal</code> is two to three times slower: on Intel it brings the line only into L1 (and a restricted way of the LLC) to avoid polluting the caches, so with 64 lines in flight many are evicted before use. Use it for data you touch exactly once, such as a payload you copy, not for a lookup table.</p>
 
     <div class="widget" id="w-prefetch">
       <div class="widget-head"><span class="widget-title">Prefetch pipeline: what the distance does to time</span><span class="badge">interactive</span></div>
       <div class="ctl-row">
-        <label>distance d <input type="range" id="pf-d" min="0" max="32" step="1" value="0"> <output id="pf-d-out">0</output></label>
+        <label>distance d <input type="range" id="pf-d" min="0" max="64" step="1" value="0"> <output id="pf-d-out">0</output></label>
         <label>miss latency <input type="range" id="pf-lat" min="60" max="400" step="10" value="200"> <output id="pf-lat-out">200 cyc</output></label>
       </div>
       <div class="widget-body">
@@ -488,7 +505,7 @@ prefetch flavours at distance 64:
         <div class="stat"><div class="stat-label">speed-up vs d = 0</div><div class="stat-value" id="pf-gain">-</div></div>
         <div class="stat"><div class="stat-label">time stalled</div><div class="stat-value" id="pf-stall">-</div><div class="stat-unit">waiting for memory</div></div>
       </div>
-      <p class="w-note">A model, not a measurement: each packet needs one line (latency set by the slider) and 12 cycles of work; at most 10 misses can be in flight; and a prefetched line survives only 24 later fetches before it is evicted. Rows are packets; the purple bar is its memory fetch, red is the core stalled, green is work. Slide d from 0 to 32 and watch the red disappear, then come back at the far end as lines are evicted.</p>
+      <p class="w-note">A model, not a measurement: each packet needs one line (latency set by the slider) and 12 cycles of work; at most 10 misses can be in flight; and a prefetched line survives only 24 later fetches before it is evicted. Rows are packets; the purple bar is its memory fetch, red is the core stalled, green is work. Slide d from 0 to 64 and watch the red disappear, then come back at the far end as lines are evicted.</p>
     </div>
 
     <h3 id="pfdpdk">Where DPDK code prefetches</h3>
@@ -664,7 +681,7 @@ destination 64-byte aligned
     <!-- ============================================================ 9 -->
     <h2 id="numa"><span class="sec-num">9</span>NUMA: keep the packet, the memory and the core together</h2>
     <p>A server with two CPU sockets has two memory controllers and, usually, NICs attached to the PCIe lanes of one socket. Memory attached to the other socket is a <span class="key-term">remote</span> access: it crosses the inter-socket link (UPI on Intel, Infinity Fabric on AMD), costs 30 to 50% more latency and shares that link's bandwidth. The same holds for the NIC: DMA into remote memory and reading a remote NIC's descriptors both cross the link. The rule is simple: <strong>poll a port from an lcore on the port's socket, and allocate the port's mempool and rings on that socket.</strong></p>
-    <figure class="diagram">
+    <figure class="diagram scroll-x">
       <svg viewBox="0 0 720 230" role="img" aria-labelledby="f-numa-t"><title id="f-numa-t">Two sockets, a NIC on socket 0, local and remote paths</title>
         <rect class="svg-box c1" x="20" y="30" width="300" height="150"/><text class="svg-label bold" x="34" y="52">socket 0</text>
         <rect class="svg-box c2" x="40" y="66" width="120" height="44"/><text class="svg-label small center" x="100" y="92">lcores 0-15</text>
@@ -919,7 +936,7 @@ tap_sender: sent 100 frames to ch22tap1 (100 bursts of 1, every 20 ms)</pre>
     <!-- ============================================================ 12 -->
     <h2 id="power"><span class="sec-num">12</span>Power management: five knobs, and what a VM has</h2>
     <p>Interrupts are one way to save power. <code>lib/power</code> offers others, each needing something from the platform. <code>power_probe.c</code> calls each API and prints its real return code; the diagram maps them:</p>
-    <figure class="diagram">
+    <figure class="diagram scroll-x">
       <svg viewBox="0 0 720 330" role="img" aria-labelledby="f-pw-t"><title id="f-pw-t">The power APIs, what each needs, and the result with this build on this VM</title>
         <text class="svg-label bold" x="10" y="20">API (header)</text><text class="svg-label bold" x="290" y="20">needs</text><text class="svg-label bold" x="560" y="20">here (build + VM)</text>
         <rect class="svg-box c1" x="10" y="32" width="260" height="42"/><text class="svg-label small" x="20" y="50">per-lcore frequency: rte_power_init,</text><text class="svg-label small" x="20" y="65">freq_up/down/max/min (rte_power_cpufreq.h)</text>
@@ -949,14 +966,14 @@ tap_sender: sent 100 frames to ch22tap1 (100 bursts of 1, every 20 ms)</pre>
   rte_power_check_env_supported(AMD_PSTATE_CPUFREQ)    -&gt;    0 OK                     no driver (and no sysfs)
 <span class="dim">POWER: Env isn't set yet!</span>
 <span class="dim">POWER: Unable to set Power Management Environment for lcore 1</span>
-  rte_power_init(1)  (auto-detect env)                 -&gt;   -1 Operation not permitted no env could be initialised
+  rte_power_init(1)  (auto-detect env)                 -&gt;   -1 failed (plain -1)      no env could be initialised
   rte_power_freq_up(1)                                    skipped: init failed, the call would SIGSEGV
 2. Uncore frequency (lib/power/rte_power_uncore.h)
 <span class="hl">  uncore drivers registered: NONE;  /sys/devices/system/cpu/intel_uncore_frequency exists: NO</span>
 <span class="dim">POWER: Probe uncore driver failed, ret = -19</span>
   rte_power_set_uncore_env(AUTO_DETECT)                -&gt;  -19 No such device         no uncore driver to probe
 <span class="dim">POWER: Please set uncore environment first.</span>
-  rte_power_uncore_init(pkg 0, die 0)                  -&gt;   -1 Operation not permitted no uncore env was set
+  rte_power_uncore_init(pkg 0, die 0)                  -&gt;   -1 failed (plain -1)      no uncore env was set
 3. PM QoS resume latency (lib/power/rte_power_qos.h)
   rte_power_qos_get_cpu_resume_latency(1)              -&gt; 2147483647 OK                     us (INT32_MAX = no constraint)
 <span class="hl">  rte_power_qos_set_cpu_resume_latency(1, 0)           -&gt;    0 OK                     0 = forbid deep C-states on CPU 1</span>
@@ -972,7 +989,7 @@ tap_sender: sent 100 frames to ch22tap1 (100 bursts of 1, every 20 ms)</pre>
 <span class="hl">  rte_power_ethdev_pmgmt_queue_enable(1,0,0,SCALE)     -&gt;  -95 Operation not supported needs a cpufreq driver (rte_power_init)</span>
   emptypoll_max=512 (consecutive empty polls before sleeping), pause_duration=1 us</pre>
     </div>
-    <p class="output-caption">Read the codes carefully. <code>rte_power_check_env_supported()</code> returns 1 for supported and 0 for unsupported (the "OK" only means "not an error"). In 26.11 the backends are drivers in <span class="src-path">drivers/power/</span> (acpi, intel_pstate, cppc, amd_pstate, kvm_vm, intel_uncore, amd_uncore) that register themselves with <code>rte_power_register_cpufreq_ops()</code> / <code>rte_power_register_uncore_ops()</code>; <code>rte_power_check_env_supported()</code> returns 0 for any env whose driver did not register (<span class="src-path">lib/power/rte_power_cpufreq.c</span>), before it ever looks at sysfs. The probe finds out which drivers are in the binary by trying <code>rte_power_set_env()</code> for each env (it succeeds only for a registered name) and undoing it: none are, because this installation was built with an <code>enable_drivers</code> list that has no <code>power/*</code>. On top of that the guest has no <code>/sys/devices/system/cpu/cpu1/cpufreq</code> and no uncore sysfs, and the <code>kvm_vm</code> env would also need a virtio-serial channel to a host power agent (<code>examples/vm_power_manager</code>). <code>rte_power_init()</code> then fails, the uncore auto-detect finds no driver to probe (-19), and <code>SCALE</code> is refused by the same <code>rte_power_check_env_supported()</code> test. Calling <code>rte_power_freq_up()</code> after that failure crashes with SIGSEGV in 26.11 (the frequency ops pointer is still NULL), so the probe skips it: always check <code>rte_power_init()</code>. The PM QoS knob works: writing 0 forbids deep C-states on CPU 1, so a sleeping lcore wakes up fast. The probe restores the old value.</p>
+    <p class="output-caption">Read the codes carefully. <code>rte_power_check_env_supported()</code> returns 1 for supported and 0 for unsupported (the "OK" only means "not an error"). In 26.11 the backends are drivers in <span class="src-path">drivers/power/</span> (acpi, intel_pstate, cppc, amd_pstate, kvm_vm, intel_uncore, amd_uncore) that register themselves with <code>rte_power_register_cpufreq_ops()</code> / <code>rte_power_register_uncore_ops()</code>; <code>rte_power_check_env_supported()</code> returns 0 for any env whose driver did not register (<span class="src-path">lib/power/rte_power_cpufreq.c</span>), before it ever looks at sysfs. The probe finds out which drivers are in the binary by trying <code>rte_power_set_env()</code> for each env (it succeeds only for a registered name) and undoing it: none are, because this installation was built with an <code>enable_drivers</code> list that has no <code>power/*</code>. On top of that the guest has no <code>/sys/devices/system/cpu/cpu1/cpufreq</code> and no uncore sysfs, and the <code>kvm_vm</code> env would also need a virtio-serial channel to a host power agent (<code>examples/vm_power_manager</code>). <code>rte_power_init()</code> then fails (it and <code>rte_power_uncore_init()</code> return a plain -1, not an errno, so the probe prints "failed" rather than <code>strerror(1)</code>), the uncore auto-detect finds no driver to probe (-19), and <code>SCALE</code> is refused by the same <code>rte_power_check_env_supported()</code> test. Calling <code>rte_power_freq_up()</code> after that failure crashes with SIGSEGV in 26.11 (the frequency ops pointer is still NULL), so the probe skips it: always check <code>rte_power_init()</code>. The PM QoS knob works: writing 0 forbids deep C-states on CPU 1, so a sleeping lcore wakes up fast. The probe restores the old value.</p>
     <p>Each knob in one sentence:</p>
     <ul>
       <li><strong>Frequency scaling</strong> (<code>rte_power_freq_down()</code> when queues are idle, <code>freq_max()</code> under load) was l3fwd-power's original "legacy" mode. It saves power and costs performance while the core ramps up again.</li>
@@ -1072,7 +1089,7 @@ RESULT rate=200000 sent=596260 rx=596260 drops=0 p99_us=24.27
         <label><input type="checkbox" id="lh-noisy"> busy loop on the receiver's CPU</label>
         <label><input type="checkbox" id="lh-mean"> show the mean</label>
       </div>
-      <div class="widget-body"><svg viewBox="0 0 640 270" role="img" aria-label="Latency histogram, log scales, with percentile markers"></svg></div>
+      <div class="widget-body scroll-x"><svg viewBox="0 0 640 270" role="img" aria-label="Latency histogram, log scales, with percentile markers"></svg></div>
       <div class="stat-row">
         <div class="stat"><div class="stat-label">p50</div><div class="stat-value" id="lh-p50">-</div><div class="stat-unit">&micro;s</div></div>
         <div class="stat"><div class="stat-label">p99</div><div class="stat-value" id="lh-p99">-</div><div class="stat-unit">&micro;s</div></div>
@@ -1228,7 +1245,7 @@ probe   rate (pps)  drops per trial                                p99 (us)  ver
         <div class="q-opts"><button class="q-opt">about 200 cycles</button><button class="q-opt">about 67 cycles</button><button class="q-opt">about 20 cycles</button><button class="q-opt">about 2 cycles</button></div>
       </div>
       <div class="q" data-answer="1" data-explain="At distance 16384 the prefetched lines (1 MB) no longer fit the nearer caches, and with 4 KB pages many prefetches miss the TLB and are dropped. The useful window is between the latency (too close) and the capacity (too far): the U-curve.">
-        <div class="q-text">In <code>prefetch_lab</code> with 4 KB pages, distance 64 gave 13.2 cycles per element but distance 16384 gave 42.4, almost as slow as no prefetch. Why?</div>
+        <div class="q-text">In <code>prefetch_lab</code> with 4 KB pages, distance 64 gave 14.1 cycles per element but distance 16384 gave 39.6, most of the way back to no prefetch (70.6). Why?</div>
         <div class="q-opts"><button class="q-opt">The prefetch instruction is more expensive for distant addresses</button><button class="q-opt">The lines are evicted before use, or the prefetch is dropped on a TLB miss</button><button class="q-opt">The hardware prefetcher is disabled by software prefetches</button></div>
       </div>
       <div class="q" data-answer="0" data-explain="The default maximum SIMD bitwidth on x86 is 256. Code that respects the limit picks AVX2 even on an AVX-512 CPU, until --force-max-simd-bitwidth=512 raises it.">
@@ -1321,7 +1338,7 @@ probe   rate (pps)  drops per trial                                p99 (us)  ver
 </div>
 <footer class="site-footer">DPDK from Zero to Expert: Building Fast Packet Processing in User Space &middot; DPDK 26.11</footer>
 
-<script>window.CH22_DATA = {"burst":[[1,124.99,124.28,125.8],[4,42.83,42.17,43.56],[8,29.31,29.07,29.81],[16,26.65,25.99,28.26],[32,28.67,25.98,30.26],[64,30.18,28.43,31.42],[128,30.83,30.39,31.42]],"burst_ch8":[[1,49.61],[2,33.88],[4,21.36],[8,17.84],[16,23.94],[32,25.24],[64,28.86],[128,29.6]],"ladder":[[32,1.58,1.57,1.64],[64,4.46,4.45,4.5],[128,4.48,4.46,4.53],[256,4.47,4.47,4.54],[512,4.91,4.89,4.94],[1024,5.86,5.77,6.55],[2048,19.32,18.89,19.78],[4096,34.1,33.76,34.34],[8192,35.63,35.53,35.74],[16384,39.19,39.19,40.09],[32768,46.9,44.22,86.06],[65536,142.44,71.6,150.99],[131072,140.15,124.65,150.62],[262144,162.55,151.16,173.32]],"pf4k":[[0,50.2,48.2,72.5],[1,41.9,37.5,44.9],[2,32.0,30.4,42.1],[4,24.9,23.5,25.4],[8,20.2,16.4,22.4],[12,19.7,17.2,20.6],[16,15.3,14.9,16.7],[24,14.7,14.0,14.9],[32,13.6,13.2,13.8],[64,13.2,13.1,13.3],[256,14.3,14.2,14.8],[1024,18.4,18.3,18.5],[4096,21.5,21.0,36.6],[16384,42.4,41.6,48.6],[65536,44.6,43.3,45.8]],"pfhuge":[[0,42.7,37.4,63.7],[1,36.0,33.5,36.3],[2,23.9,23.6,27.2],[4,25.0,21.9,26.2],[8,13.8,13.2,17.6],[12,11.8,11.5,12.5],[16,11.8,11.1,12.1],[24,11.4,11.2,11.6],[32,11.5,11.2,11.8],[64,11.2,11.1,11.5],[256,11.5,11.3,11.7],[1024,12.6,12.5,12.8],[4096,14.3,14.2,14.5],[16384,43.4,30.9,44.8],[65536,33.9,32.8,45.4]],"lat":{"200000_quiet":{"b":[[0.379,0.759,328601],[0.759,1.517,205943],[1.517,3.034,2623],[3.034,6.068,2838],[6.068,12.136,5156],[12.136,24.273,5678],[24.273,48.545,1722],[48.545,97.09,1032],[97.09,194.181,1115],[194.181,388.361,1129],[388.361,776.723,398],[776.723,1553.446,97]],"rate":200000,"drops":0,"mean":2.6,"p50":0.76,"p90":0.95,"p99":24.27,"p999":388.36,"max":1413.94,"p99act":9.1},"200000_noisy":{"b":[[0.379,0.759,108152],[0.759,1.517,160405],[1.517,3.034,1725],[3.034,6.068,1426],[6.068,12.136,2370],[12.136,24.273,2443],[24.273,48.545,1850],[48.545,97.09,3627],[97.09,194.181,6913],[194.181,388.361,13898],[388.361,776.723,27518],[776.723,1553.446,54976],[1553.446,3106.892,109986],[3106.892,6213.784,64711]],"rate":200000,"drops":0,"mean":1022.86,"p50":72.82,"p90":3495.25,"p99":4271.98,"p999":4271.98,"max":4816.86,"p99act":4271.98},"1000000_quiet":{"b":[[0.19,0.379,3632],[0.379,0.759,2180406],[0.759,1.517,489867],[1.517,3.034,10190],[3.034,6.068,16487],[6.068,12.136,27034],[12.136,24.273,30270],[24.273,48.545,5182],[48.545,97.09,2765],[97.09,194.181,2734],[194.181,388.361,2999],[388.361,776.723,1927],[776.723,1553.446,715],[1553.446,3106.892,1590]],"rate":1000000,"drops":2546,"mean":3.28,"p50":0.66,"p90":0.85,"p99":18.2,"p999":631.09,"max":2360.48,"p99act":4.93},"1000000_noisy":{"b":[[0.19,0.379,7],[0.379,0.759,1278202],[0.759,1.517,41968],[1.517,3.034,5142],[3.034,6.068,8716],[6.068,12.136,12846],[12.136,24.273,18538],[24.273,48.545,12138],[48.545,97.09,4184],[97.09,194.181,601],[194.181,388.361,585],[388.361,776.723,580],[776.723,1553.446,400],[1553.446,3106.892,26063],[3106.892,6213.784,325852],[6213.784,12427.567,3069]],"rate":1000000,"drops":1043666,"mean":728.66,"p50":0.66,"p90":3883.61,"p99":4271.98,"p999":7767.23,"max":8020.59,"p99act":4271.98}},"tokens":[{"n":"rx+tx, burst 32","short":"rx+tx","cyc":29,"c":"c5","src":"testpmd io --record-core-cycles at burst 32 (section 3)"},{"n":"L1 hit","short":"L1","cyc":4,"c":"c2","src":"layout_lab sweep, 32 KB"},{"n":"L2 hit","short":"L2","cyc":12,"c":"c2","src":"layout_lab sweep, 256 KB"},{"n":"LLC hit","short":"LLC","cyc":106,"c":"c3","src":"layout_lab sweep, 16 MB"},{"n":"DRAM + TLB miss","short":"DRAM","cyc":439,"c":"c4","src":"layout_lab sweep, 256 MB, 4 KB pages"},{"n":"hash lookup (hot table)","short":"hash","cyc":42,"c":"c1","src":"layout_lab hash+update, 16 Ki flows"},{"n":"branch mispredict","short":"mispr.","cyc":20,"c":"c4","src":"branch_simd_lab part A: (random - sorted) / 0.5"},{"n":"uncontended atomic add","short":"atomic","cyc":13,"c":"c6","src":"ch14 counters.c, padded fetch_add: 12.81"},{"n":"contended atomic (3 cores)","short":"shared atomic","cyc":165,"c":"c4","src":"ch14 counters.c, shared fetch_add: 165.29"},{"n":"IPv4 checksum, scalar","short":"cksum","cyc":7,"c":"c7","src":"branch_simd_lab part B, rte_ipv4_cksum"}]};</script>
+<script>window.CH22_DATA = {"burst":[[1,124.99,124.28,125.8],[4,42.83,42.17,43.56],[8,29.31,29.07,29.81],[16,26.65,25.99,28.26],[32,28.67,25.98,30.26],[64,30.18,28.43,31.42],[128,30.83,30.39,31.42]],"burst_ch8":[[1,46.82],[2,34.09],[4,21.42],[8,18.37],[16,23.12],[32,27.18],[64,28.58],[128,30.06]],"ladder":[[32,1.58,1.57,1.64],[64,4.46,4.45,4.5],[128,4.48,4.46,4.53],[256,4.47,4.47,4.54],[512,4.91,4.89,4.94],[1024,5.86,5.77,6.55],[2048,19.32,18.89,19.78],[4096,34.1,33.76,34.34],[8192,35.63,35.53,35.74],[16384,39.19,39.19,40.09],[32768,46.9,44.22,86.06],[65536,142.44,71.6,150.99],[131072,140.15,124.65,150.62],[262144,162.55,151.16,173.32]],"pf4k":[[0,70.6,68.4,87.7],[1,66.6,62.4,68.4],[2,55.1,53.3,56.3],[4,32.0,29.5,39.8],[8,20.0,17.0,24.2],[12,17.8,16.0,20.8],[16,16.1,15.7,17.0],[24,14.6,14.4,15.1],[32,14.1,13.9,14.4],[64,14.1,14.0,15.1],[256,14.9,14.8,15.0],[1024,19.5,19.4,19.7],[4096,22.6,22.5,22.9],[16384,39.6,38.6,40.8],[65536,44.5,43.6,44.8]],"pfhuge":[[0,46.7,46.1,68.6],[1,46.1,42.0,47.1],[2,34.4,30.1,37.6],[4,31.7,28.2,34.8],[8,21.9,16.6,25.0],[12,14.8,12.6,16.9],[16,13.6,12.9,14.5],[24,12.2,11.8,12.6],[32,11.5,11.2,11.9],[64,11.4,11.3,11.5],[256,11.6,11.4,11.9],[1024,12.7,12.6,12.8],[4096,13.7,13.6,14.4],[16384,29.5,29.4,30.0],[65536,35.1,34.7,35.9]],"lat":{"200000_quiet":{"b":[[0.379,0.759,328601],[0.759,1.517,205943],[1.517,3.034,2623],[3.034,6.068,2838],[6.068,12.136,5156],[12.136,24.273,5678],[24.273,48.545,1722],[48.545,97.09,1032],[97.09,194.181,1115],[194.181,388.361,1129],[388.361,776.723,398],[776.723,1553.446,97]],"rate":200000,"drops":0,"mean":2.6,"p50":0.76,"p90":0.95,"p99":24.27,"p999":388.36,"max":1413.94,"p99act":9.1},"200000_noisy":{"b":[[0.379,0.759,108152],[0.759,1.517,160405],[1.517,3.034,1725],[3.034,6.068,1426],[6.068,12.136,2370],[12.136,24.273,2443],[24.273,48.545,1850],[48.545,97.09,3627],[97.09,194.181,6913],[194.181,388.361,13898],[388.361,776.723,27518],[776.723,1553.446,54976],[1553.446,3106.892,109986],[3106.892,6213.784,64711]],"rate":200000,"drops":0,"mean":1022.86,"p50":72.82,"p90":3495.25,"p99":4271.98,"p999":4271.98,"max":4816.86,"p99act":4271.98},"1000000_quiet":{"b":[[0.19,0.379,3632],[0.379,0.759,2180406],[0.759,1.517,489867],[1.517,3.034,10190],[3.034,6.068,16487],[6.068,12.136,27034],[12.136,24.273,30270],[24.273,48.545,5182],[48.545,97.09,2765],[97.09,194.181,2734],[194.181,388.361,2999],[388.361,776.723,1927],[776.723,1553.446,715],[1553.446,3106.892,1590]],"rate":1000000,"drops":2546,"mean":3.28,"p50":0.66,"p90":0.85,"p99":18.2,"p999":631.09,"max":2360.48,"p99act":4.93},"1000000_noisy":{"b":[[0.19,0.379,7],[0.379,0.759,1278202],[0.759,1.517,41968],[1.517,3.034,5142],[3.034,6.068,8716],[6.068,12.136,12846],[12.136,24.273,18538],[24.273,48.545,12138],[48.545,97.09,4184],[97.09,194.181,601],[194.181,388.361,585],[388.361,776.723,580],[776.723,1553.446,400],[1553.446,3106.892,26063],[3106.892,6213.784,325852],[6213.784,12427.567,3069]],"rate":1000000,"drops":1043666,"mean":728.66,"p50":0.66,"p90":3883.61,"p99":4271.98,"p999":7767.23,"max":8020.59,"p99act":4271.98}},"tokens":[{"n":"rx+tx, burst 32","short":"rx+tx","cyc":29,"c":"c5","src":"testpmd io --record-core-cycles at burst 32 (section 3)"},{"n":"L1 hit","short":"L1","cyc":4,"c":"c2","src":"layout_lab sweep, 32 KB"},{"n":"L2 hit","short":"L2","cyc":12,"c":"c2","src":"layout_lab sweep, 256 KB"},{"n":"LLC hit","short":"LLC","cyc":106,"c":"c3","src":"layout_lab sweep, 16 MB"},{"n":"DRAM + TLB miss","short":"DRAM","cyc":439,"c":"c4","src":"layout_lab sweep, 256 MB, 4 KB pages"},{"n":"hash lookup (hot table)","short":"hash","cyc":42,"c":"c1","src":"layout_lab hash+update, 16 Ki flows"},{"n":"branch mispredict","short":"mispr.","cyc":20,"c":"c4","src":"branch_simd_lab part A: (random - sorted) / 0.5"},{"n":"uncontended atomic add","short":"atomic","cyc":13,"c":"c6","src":"ch14 counters.c, padded+GUARD fetch_add: 12.72"},{"n":"contended atomic (3 cores)","short":"shared atomic","cyc":187,"c":"c4","src":"ch14 counters.c, packed array fetch_add (false sharing): 186.87"},{"n":"IPv4 checksum, scalar","short":"cksum","cyc":7,"c":"c7","src":"branch_simd_lab part B, rte_ipv4_cksum"}]};</script>
 <script src="../../assets/course.js"></script>
 <script src="ch22.js"></script>
 </body>

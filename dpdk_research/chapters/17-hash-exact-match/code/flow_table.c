@@ -9,9 +9,14 @@
  *   4. use the returned position as an index into our own stats array.
  * At the end, rte_hash_iterate() walks every flow and we print the top 10.
  *
- * The "position" pattern: rte_hash hands out a unique index in
- * [0, entries) for every key. Keeping the per-flow data in a plain array
- * indexed by position avoids a pointer per key and keeps it cache friendly.
+ * The "position" pattern: rte_hash hands out a unique index for every key,
+ * always below rte_hash_max_key_id(h). Keeping the per-flow data in a plain
+ * array indexed by position avoids a pointer per key and keeps it cache
+ * friendly. Without RTE_HASH_EXTRA_FLAGS_MULTI_WRITER_ADD (as here)
+ * rte_hash_max_key_id(h) == entries, so positions are in [0, entries) and
+ * stats[MAX_FLOWS] is big enough. WITH that flag the key store gets extra
+ * slots for per-lcore caches and positions can exceed entries: size the
+ * array with rte_hash_max_key_id(h) instead. We check it after creation.
  *
  * Run:
  *   python3 -I mkflows.py flows.pcap
@@ -157,6 +162,11 @@ int main(int argc, char **argv)
 	struct rte_hash *h = rte_hash_create(&hp);
 	if (h == NULL)
 		rte_exit(EXIT_FAILURE, "rte_hash_create: %s\n", rte_strerror(rte_errno));
+	/* Every position is < rte_hash_max_key_id(h): make sure stats[] covers it. */
+	if (rte_hash_max_key_id(h) < 0 ||
+	    (uint32_t)rte_hash_max_key_id(h) > RTE_DIM(stats))
+		rte_exit(EXIT_FAILURE, "stats[] too small for %d positions\n",
+			 rte_hash_max_key_id(h));
 
 	while (idle < IDLE_POLLS) {
 		uint16_t nb = rte_eth_rx_burst(port, 0, pkts, BURST);

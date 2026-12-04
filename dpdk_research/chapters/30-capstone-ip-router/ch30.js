@@ -3,6 +3,9 @@
 (function () {
   'use strict';
   var CJ = window.CourseJS, S = CJ.svg;
+  /* measured numbers, injected by build_page.py from code/expected_output.txt */
+  var D = window.CH30_DATA || {};
+  function num(v, d) { return (typeof v === 'number' && isFinite(v)) ? v : d; }
 
   function hex4(v) { return '0x' + ('0000' + (v & 0xffff).toString(16)).slice(-4); }
   function ipStr(a) { return [a >>> 24, (a >>> 16) & 255, (a >>> 8) & 255, a & 255].join('.'); }
@@ -37,12 +40,14 @@
       t: 'Find the headers', d: 'The frame starts at the mbuf data pointer. EtherType is big-endian on the wire, so it is converted once and compared with host-order constants.' },
     { code: 'if (unlikely(!same(eth->dst, my_mac[wire]) && !multicast(eth->dst)))\n    { l2_other++; free(m); return; }', ch: [10, 22],
       t: 'L2 check', d: 'Promiscuous mode delivers every frame; a router must only route frames sent to its own MAC. unlikely() keeps the hot path straight.' },
-    { code: 'if (et == RTE_ETHER_TYPE_ARP) { neigh_learn(sip, sha); punt(C_ARP); }', ch: [10, 17, 14],
-      t: 'ARP: glean and punt', d: 'The sender of any ARP frame goes into the neighbour hash (lock-free for readers); the MAC is published with one atomic 64-bit store. The kernel answers.' },
+    { code: 'if (et == RTE_ETHER_TYPE_ARP) {\n    create = tip == my_ip[wire] && on_link(sip, wire);\n    neigh_learn(sip, sha, create); punt(C_ARP); }', ch: [10, 17, 18, 14],
+      t: 'ARP: glean and punt', d: 'Any ARP may refresh a known neighbour; a new entry is created only for ARP addressed to the router whose sender is in a connected subnet of this port (an LPM lookup). The table is bounded and never ages, so this keeps floods from filling it. Readers are lock-free; the MAC is published with one atomic 64-bit store. The kernel answers.' },
     { code: 'rte_raw_cksum(ip, ihl) != 0xffff  -> bad_ip++', ch: [10],
       t: 'Validate the IPv4 header', d: 'RFC 1812 checks: version, IHL, total length within the frame, and the header checksum (a valid header sums to 0xFFFF in one\'s complement).' },
     { code: 'if (is_for_me(ip->dst_addr)) punt(ICMP or OTHER);', ch: [14, 9],
       t: 'For me? Punt to the tap', d: 'Router addresses are read with relaxed atomic loads (the shell may change them). Punted frames go to the tap port, whose kernel side owns the address.' },
+    { code: 'if (unlikely(multicast(eth->dst))) { l2_mcast_drop++; free(m); return; }', ch: [10, 22],
+      t: 'No routing of L2 broadcasts', d: 'RFC 1812: a unicast IP packet that arrived as a link-layer broadcast or multicast is not forwarded. It is dropped and counted.' },
     { code: 'if (ip->time_to_live <= 1) icmp_error(11, 0);', ch: [10, 21],
       t: 'TTL expiry', d: 'Builds an ICMP time-exceeded message from the offending header plus 8 bytes, rate-limited by an srTCM meter.' },
     { code: 'if (rte_lpm_lookup(lpm, dst, &nhid)) icmp_error(3, 0);\nnh = nh_tbl[nhid];', ch: [18, 14],
@@ -252,7 +257,7 @@
       ping: { lab: 'ICMP', path: ['ns1', 'p0', 'lc', 't0', 'k'], at: { lc: 'punt' }, reply: { lab: 'ICMP', path: ['k', 't0', 'lc', 'p0', 'ns1'], at: { lc: 'inj' } },
         note: 'Ping to the router: IPv4 addressed to one of our IPs, class icmp. The kernel\'s echo reply comes back through the tap and is injected.' },
       tcp: { lab: 'SYN', path: ['ns1', 'p0', 'lc', 't0', 'k'], at: { lc: 'punt' }, reply: { lab: 'ACK', path: ['k', 't0', 'lc', 'p0', 'ns1'], at: { lc: 'inj' } },
-        note: 'TCP to the router: class other. The kernel\'s TCP stack does the handshake; DPDK never parses TCP. (T1b measured a 3 to 5 ms connect through this path.)' },
+        note: 'TCP to the router: class other. The kernel\'s TCP stack does the handshake; DPDK never parses TCP. (T1b measured a ' + num(D.tcp_ms, 3) + ' ms connect through this path.)' },
       udp: { lab: 'UDP', path: ['ns1', 'p0', 'lc', 'p1', 'ns2'], at: { lc: 'fwd' },
         note: 'Transit: validate, LPM, TTL-- with RFC 1624, MAC rewrite, out of wire 1. The kernel never sees it.' },
       ttl1: { lab: 'TTL1', path: ['ns1', 'p0', 'lc'], at: {}, reply: { lab: '11/0', path: ['lc', 'p0', 'ns1'], at: { p0: 'icmp' }, cls: 'c4' },
@@ -391,7 +396,7 @@
           if (cur) { d.lpm[2].r.classList.add('svg-highlight'); d.lc[0].g.rect.classList.add('svg-highlight'); }
           d.nh[2].t.textContent = '2: may be in use';
         } },
-      { caption: '<code>rte_rcu_qsbr_synchronize()</code>: the thread notes the current token and waits until every registered reader has reported a quiescent state after it. lcore 2 reports one at once; lcore 1 finishes its packet, ends its loop iteration and reports too. Measured here: 1.2 microseconds, because both lcores poll without sleeping.',
+      { caption: '<code>rte_rcu_qsbr_synchronize()</code>: the thread notes the current token and waits until every registered reader has reported a quiescent state after it. lcore 2 reports one at once; lcore 1 finishes its packet, ends its loop iteration and reports too. Measured here: ' + num(D.grace_us, 0.8) + ' microseconds, because both lcores poll without sleeping.',
         run: function (ctx, cur) {
           var d = ctx.data; d.lpm[2].t.textContent = '(deleted)'; d.lpm[2].r.style.opacity = 0.3;
           qs(d, 0, 1); qs(d, 1, 1); d.lc[0].h.textContent = 'done with nh 2'; if (cur) d.thr.rect.classList.add('svg-highlight');
@@ -404,23 +409,37 @@
   }
 
   /* ================================================================
-     5. CoPP cost model (calibrated from the measured rounds)
+     5. CoPP cost model (built from the measured rounds)
+     CoPP off: the af_packet ring overflowed in every round, so the
+     lcore was saturated and COFF (cycles per received + punted frame)
+     is a real measurement. CoPP on: the lcore kept up with everything
+     the flooder sent, so RMAX is only a LOWER bound on its capacity and
+     AUB = avail / RMAX only an UPPER bound on the cost per frame. The
+     model therefore never predicts ring drops with CoPP on: above RMAX
+     it says "not measured".
      ================================================================ */
   function initCopp() {
     var root = CJ.$('#w-copp'); if (!root) return;
     var svg = CJ.$('svg', root);
     var rate = CJ.$('#cp-rate'), cir = CJ.$('#cp-cir'), on = CJ.$('#cp-on');
-    var HZ = 2.7e9, POLL = 0.111, A = 1950, B = 1960, ARPB = 42;
+    var HZ = num(D.hz, 2.7e9), POLL = num(D.tap_on, 11.1) / 100, ARPB = 42;
+    var AVAIL = HZ * (1 - POLL);
+    var RMAX = num(D.on_rmax, 1.2e6), AUB = AVAIL / RMAX;
+    var COFF = AVAIL / num(D.off_rx, 6e5);
+    var ON_K = Math.round(num(D.on_flood_med, 1.23e6) / 1000), OFF_K = Math.round(num(D.off_flood_med, 1.59e6) / 1000);
     cir.min = 420; cir.max = 420000; cir.step = 6; cir.value = 6000;
+    rate.value = ON_K;
     function model() {
-      var F = +rate.value * 1000, avail = HZ * (1 - POLL), cap = on.checked ? (+cir.value / ARPB) : Infinity;
-      var R = F, P = Math.min(F, cap);
-      if (F * A + P * B > avail) {
-        if (!on.checked) { R = avail / (A + B); P = R; }
-        else { R = Math.min(F, (avail - P * B) / A); P = Math.min(R, cap); }
+      var F = +rate.value * 1000;
+      if (!on.checked) {             /* measured at saturation: a real capacity */
+        var R = Math.min(F, AVAIL / COFF);
+        return { F: F, R: R, P: R, miss: F - R, rxc: R * COFF, pc: 0, free: AVAIL - R * COFF, known: true, bound: false };
       }
-      var used = R * A + P * B;
-      return { F: F, R: R, P: P, miss: Math.max(0, F - R), poll: HZ * POLL, rxc: R * A, pc: P * B, left: Math.max(0, avail - used) };
+      var P = Math.min(F, +cir.value / ARPB);
+      var rxc = (F - P) * AUB, pc = P * COFF, used = rxc + pc;
+      if (F <= RMAX && used <= AVAIL)
+        return { F: F, R: F, P: P, miss: 0, rxc: rxc, pc: pc, free: AVAIL - used, known: true, bound: true };
+      return { F: F, R: NaN, P: P, miss: NaN, rxc: Math.min(rxc, AVAIL - Math.min(pc, AVAIL)), pc: Math.min(pc, AVAIL), free: NaN, known: false, bound: true };
     }
     function render() {
       var m = model();
@@ -428,11 +447,15 @@
       CJ.$('#cp-cir-o').textContent = CJ.fmt(+cir.value) + ' B/s';
       cir.disabled = !on.checked;
       S.clear(svg);
-      S.text(svg, 10, 18, 'data lcore, 2.7 GHz: where the cycles go (model)', 'svg-label small bold');
-      var x = 10, W = 700, segs = [['tap polling', m.poll, 'c6'], ['receive + handle flood', m.rxc, 'c3'], ['punt to tap + inject reply', m.pc, 'c4'], ['free', m.left, 'c7']];
+      S.text(svg, 10, 18, 'data lcore, 2.7 GHz: where the cycles go (model' + (m.bound ? '; CoPP-on costs are upper bounds' : '') + ')', 'svg-label small bold');
+      var x = 10, W = 700;
+      var segs = [['tap polling', HZ * POLL, 'c6', ''],
+        [on.checked ? 'receive + meter (at most)' : 'receive + punt + inject', m.rxc, 'c3', m.known ? '' : ' dashed'],
+        ['punt to tap + inject reply', m.pc, 'c4', ''],
+        [m.known ? (m.bound ? 'free (at least)' : 'free') : 'not measured', m.known ? Math.max(0, m.free) : Math.max(0, AVAIL - m.rxc - m.pc), 'c7', m.known ? '' : ' dashed']];
       segs.forEach(function (s) {
         var w = W * s[1] / HZ; if (w < 0.5) return;
-        S.rect(svg, x, 30, w, 44, 'svg-box ' + s[2], { rx: 0 });
+        S.rect(svg, x, 30, w, 44, 'svg-box ' + s[2] + s[3], { rx: 0 });
         if (w > 70) S.text(svg, x + w / 2, 52, Math.round(100 * s[1] / HZ) + '%', 'svg-label small center bold');
         x += w;
       });
@@ -442,21 +465,31 @@
         S.text(svg, lx + 18, 96, s[0], 'svg-label small');
       });
       S.text(svg, 10, 128, 'flood offered vs taken (frames/s)', 'svg-label small bold');
-      var mx = Math.max(m.F, 1);
-      S.rect(svg, 10, 138, 700 * m.R / mx, 22, 'svg-box c3', { rx: 0 });
-      if (m.miss > 0) S.rect(svg, 10 + 700 * m.R / mx, 138, 700 * m.miss / mx, 22, 'svg-box c4 dashed', { rx: 0 });
-      S.text(svg, 14, 178, 'received by the lcore: ' + CJ.fmt(Math.round(m.R / 1000)) + 'k/s', 'svg-label small');
-      S.text(svg, 706, 178, m.miss > 0 ? 'dropped in the af_packet ring (imissed): ' + CJ.fmt(Math.round(m.miss / 1000)) + 'k/s' : 'no ring drops', 'svg-label small ' + (m.miss > 0 ? 'c4t' : 'c2t'), { 'text-anchor': 'end' });
+      if (m.known) {
+        var mx = Math.max(m.F, 1);
+        S.rect(svg, 10, 138, 700 * m.R / mx, 22, 'svg-box c3', { rx: 0 });
+        if (m.miss > 0) S.rect(svg, 10 + 700 * m.R / mx, 138, 700 * m.miss / mx, 22, 'svg-box c4 dashed', { rx: 0 });
+        S.text(svg, 14, 178, 'received by the lcore: ' + CJ.fmt(Math.round(m.R / 1000)) + 'k/s', 'svg-label small');
+        S.text(svg, 706, 178, m.miss > 0 ? 'dropped in the af_packet ring (imissed): ' + CJ.fmt(Math.round(m.miss / 1000)) + 'k/s' : 'no ring drops', 'svg-label small ' + (m.miss > 0 ? 'c4t' : 'c2t'), { 'text-anchor': 'end' });
+      } else {
+        var wk = 700 * Math.min(1, RMAX / m.F);
+        S.rect(svg, 10, 138, wk, 22, 'svg-box c3', { rx: 0 });
+        S.rect(svg, 10 + wk, 138, 700 - wk, 22, 'svg-box c7 dashed', { rx: 0 });
+        S.text(svg, 14, 178, 'kept up in the test: up to ' + CJ.fmt(Math.round(RMAX / 1000)) + 'k/s', 'svg-label small');
+        S.text(svg, 706, 178, 'beyond that: not measured', 'svg-label small muted', { 'text-anchor': 'end' });
+      }
       S.text(svg, 10, 202, 'punted to the kernel: ' + CJ.fmt(Math.round(m.P)) + '/s', 'svg-label small muted');
-      CJ.$('#cp-rx').textContent = CJ.fmt(Math.round(m.R));
-      var mi = CJ.$('#cp-miss'); mi.textContent = CJ.fmt(Math.round(m.miss)); mi.classList.toggle('bad', m.miss > 0);
+      CJ.$('#cp-rx').textContent = m.known ? CJ.fmt(Math.round(m.R)) : '?';
+      var mi = CJ.$('#cp-miss'); mi.textContent = m.known ? CJ.fmt(Math.round(m.miss)) : '?'; mi.classList.toggle('bad', m.known && m.miss > 0);
       CJ.$('#cp-punt').textContent = CJ.fmt(Math.round(m.P));
-      CJ.$('#cp-left').textContent = CJ.fmt(Math.round(m.left / A / 1000));
+      CJ.$('#cp-left').textContent = m.known ? (m.bound ? '≥ ' : '') + Math.round(100 * Math.max(0, m.free) / HZ) : '?';
       var note;
-      if (m.miss > 0) note = 'The lcore cannot keep up: the kernel drops ' + CJ.fmt(Math.round(m.miss / 1000)) + 'k frames/s at the socket ring, and any innocent traffic sharing that ring is dropped with them.';
-      else note = 'The lcore keeps up. Spare capacity for forwarding: about ' + CJ.fmt(Math.round(m.left / A / 1000)) + 'k af_packet frames/s.';
-      if (on.checked && Math.abs(+rate.value - 1230) <= 20 && +cir.value === 6000) note += ' Measured at this point (CoPP on, medians): 1,231,900 received, 0 imissed, 199 punted per 1 s round, stream 1000/1000.';
-      if (!on.checked && Math.abs(+rate.value - 1590) <= 20) note += ' Measured at this point (CoPP off, medians): 614,273 received, 995,202 imissed, stream 545/1000.';
+      if (!m.known) note = 'Past the measured range. With CoPP on, the test never offered more than ' + CJ.fmt(Math.round(RMAX / 1000)) + 'k frames/s and the lcore received all of it, so its real capacity is unknown: the model cannot say whether the ring would overflow here. Finding out needs a faster flood (several flooder processes).';
+      else if (m.miss > 0) note = 'The lcore cannot keep up: every frame is punted and answered (about ' + CJ.fmt(Math.round(COFF)) + ' cycles each, measured at saturation), so the kernel drops ' + CJ.fmt(Math.round(m.miss / 1000)) + 'k frames/s at the socket ring, and any innocent traffic sharing that ring is dropped with them.';
+      else if (m.bound) note = 'Within the measured range: the lcore received everything up to ' + CJ.fmt(Math.round(RMAX / 1000)) + 'k frames/s with CoPP on. The flooder, not the lcore, was the limit, so ' + CJ.fmt(Math.round(AUB)) + ' cycles per frame is an upper bound and the free time shown is a lower bound.';
+      else note = 'The lcore keeps up: about ' + Math.round(100 * m.free / HZ) + '% of its time is still free.';
+      if (on.checked && Math.abs(+rate.value - ON_K) <= 20 && +cir.value === 6000) note += ' Measured at this point (CoPP on, medians): ' + CJ.fmt(Math.round(num(D.on_rx_med, 0))) + ' received, ' + CJ.fmt(Math.round(num(D.on_imissed_med, 0))) + ' imissed, ' + CJ.fmt(Math.round(num(D.on_punt_med, 0))) + ' punted per 1 s round, stream ' + CJ.fmt(Math.round(num(D.on_stream_med, 0))) + '/1000.';
+      if (!on.checked && Math.abs(+rate.value - OFF_K) <= 20) note += ' Measured at this point (CoPP off, medians): ' + CJ.fmt(Math.round(num(D.off_rx_med, 0))) + ' received, ' + CJ.fmt(Math.round(num(D.off_imissed_med, 0))) + ' imissed, stream ' + CJ.fmt(Math.round(num(D.off_stream_med, 0))) + '/1000.';
       CJ.$('#cp-note').textContent = note;
     }
     [rate, cir, on].forEach(function (e) { e.addEventListener('input', render); e.addEventListener('change', render); });
@@ -492,7 +525,7 @@
         alt = 'af_packet (this chapter) works too, but only copies: you must keep the kernel off the interface yourself (tc drop) and every frame costs a copy.';
       } else if (vol === 'high' && vh === 'yes') {
         main = '<strong>virtio_user with vhost-net</strong> as the exception path. The kernel side is serviced by vhost-net threads, much cheaper per packet than tap read()/write() syscalls in your lcore.';
-        alt = 'A tap is simpler but each punted packet is a syscall on the data lcore (11% of it just for polling, as measured in section 9).';
+        alt = 'A tap is simpler but each punted packet is a syscall on the data lcore (' + Math.round(num(D.tap_on, 11)) + '% of it just for polling, as measured in section 9).';
       } else {
         main = '<strong>Tap exception path</strong> (this chapter): portable, needs no special kernel module. Police the punt path (CoPP) and poll the tap less often than the wires.';
         alt = vh === 'yes' ? 'With more punted traffic, switch to virtio_user + vhost-net.' : 'Add <code>persist</code> if kernel-side configuration must survive application restarts; <code>remote=</code> to mirror a kernel interface\'s MAC and traffic.';

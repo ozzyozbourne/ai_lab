@@ -11,7 +11,7 @@ Open `index.html` in a browser (works from `file://`, no network needed).
 | `code/bypass_bench.c` | peek ahead: UDP `sendto()+recv()` on loopback vs `rte_eth_rx_burst()+rte_eth_tx_burst()` on `net_null` (median of 5 runs); burst sizes after `--` |
 | `code/intr_vs_poll.c` | peek ahead: busy polling vs Rx interrupts (`rte_epoll_wait`) on `net_tap`; CPU, wake-ups, latency |
 | `code/inject.py` | writes timestamped raw frames into the tap interface |
-| `code/run.sh` | builds and runs everything (about 50 s); output matches `code/expected_output.txt` in shape |
+| `code/run.sh` | builds and runs everything (about 45 s); output matches `code/expected_output.txt` in shape |
 | `code/ivp_sweep.sh` | repeats intr_vs_poll 5x per (mode, rate); result in `code/ivp_sweep_output.txt` (feeds the chapter's widget) |
 | `code/solutions/` | exercise answers (`ex1_budget.c` + output, `ex2_notes.md`, `ex3_answers.md`) |
 

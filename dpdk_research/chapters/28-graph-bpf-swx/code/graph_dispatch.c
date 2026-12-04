@@ -143,12 +143,14 @@ main(int argc, char **argv)
 
 	/* 3. one clone per worker lcore, bound to it */
 	unsigned int lc[2] = { l1, l2 };
+	rte_graph_t clone_id[2];
 	for (int i = 0; i < 2; i++) {
 		char sfx[16];
 		snprintf(sfx, sizeof(sfx), "lc%u", lc[i]);
 		rte_graph_t id = rte_graph_clone(parent, sfx, &prm);
 		if (id == RTE_GRAPH_ID_INVALID)
 			rte_exit(EXIT_FAILURE, "rte_graph_clone failed\n");
+		clone_id[i] = id;
 		int ret = rte_graph_model_mcore_dispatch_core_bind(id, lc[i]);
 		lcore_graph[lc[i]] = rte_graph_lookup(rte_graph_id_to_name(id));
 		printf("clone %-10s id=%u bound to lcore %u (ret=%d) model=%s\n",
@@ -185,6 +187,11 @@ main(int argc, char **argv)
 		rte_graph_cluster_stats_get(st, 0);
 		rte_graph_cluster_stats_destroy(st);
 	}
+	/* teardown: clones first (frees their dispatch work-queue rings and
+	 * mempools), then the parent graph, then EAL */
+	for (int i = 0; i < 2; i++)
+		rte_graph_destroy(clone_id[i]);
+	rte_graph_destroy(parent);
 	rte_eal_cleanup();
 	return 0;
 }

@@ -17,7 +17,13 @@ Ethernet ports available: 2
 TSC: 2.70 GHz, so 1 ns = 2.7 cycles
 Two back-to-back rte_rdtsc() calls: 30 cycles apart (best of 1000)
 
-== 2. prebuilt dpdk-helloworld on 4 lcores (run twice: order changes) ==
+== 2. prebuilt dpdk-helloworld on 4 lcores (run 3 times: worker order is not guaranteed) ==
+
+$ $E/dpdk-helloworld -l 0-3 --no-huge -m 64 --no-pci --file-prefix=ch01-hw
+hello from core 1
+hello from core 2
+hello from core 3
+hello from core 0
 
 $ $E/dpdk-helloworld -l 0-3 --no-huge -m 64 --no-pci --file-prefix=ch01-hw
 hello from core 1
@@ -40,57 +46,60 @@ EAL: Detected static linkage of DPDK
 EAL: Multi-process socket /var/run/dpdk/ch01-bb/mp_socket
 EAL: Selected IOVA mode 'VA'
 TSC 2.70 GHz, 5 runs per measurement, 64-byte packets
-kernel sendto()+recv() 127.0.0.1      828.9 ns/pkt  (min 826.1, max 832.6)     2238 cycles/pkt     1.21 Mpps
-dpdk rx+tx burst=32 (net_null)          9.5 ns/pkt  (min 9.4, max 9.6)       26 cycles/pkt   105.82 Mpps
-# exercise 2: the same with bursts of 1, 8 and 32
+kernel sendto()+recv() 127.0.0.1      838.7 ns/pkt  (min 837.3, max 842.6)     2265 cycles/pkt     1.19 Mpps
+dpdk rx+tx burst=32 (net_null)          9.3 ns/pkt  (min 9.3, max 9.4)       25 cycles/pkt   107.42 Mpps
+# exercise 2: the same with bursts of 1, 4, 8, 16, 32 and 64
 
-$ ./bypass_bench -l 1 --no-pci --no-huge -m 128 --file-prefix=ch01-bb --vdev=net_null0 -- 1 8 32
+$ ./bypass_bench -l 1 --no-pci --no-huge -m 128 --file-prefix=ch01-bb --vdev=net_null0 -- 1 4 8 16 32 64
 TSC 2.70 GHz, 5 runs per measurement, 64-byte packets
-kernel sendto()+recv() 127.0.0.1      823.6 ns/pkt  (min 822.3, max 832.4)     2224 cycles/pkt     1.21 Mpps
-dpdk rx+tx burst=1 (net_null)          17.3 ns/pkt  (min 17.3, max 18.0)       47 cycles/pkt    57.80 Mpps
-dpdk rx+tx burst=8 (net_null)           6.8 ns/pkt  (min 6.7, max 7.1)       18 cycles/pkt   147.92 Mpps
-dpdk rx+tx burst=32 (net_null)          9.3 ns/pkt  (min 9.3, max 9.3)       25 cycles/pkt   107.24 Mpps
+kernel sendto()+recv() 127.0.0.1      836.4 ns/pkt  (min 835.8, max 839.4)     2258 cycles/pkt     1.20 Mpps
+dpdk rx+tx burst=1 (net_null)          17.3 ns/pkt  (min 17.3, max 17.4)       47 cycles/pkt    57.68 Mpps
+dpdk rx+tx burst=4 (net_null)           7.9 ns/pkt  (min 7.8, max 7.9)       21 cycles/pkt   127.23 Mpps
+dpdk rx+tx burst=8 (net_null)           6.8 ns/pkt  (min 6.8, max 6.8)       18 cycles/pkt   147.19 Mpps
+dpdk rx+tx burst=16 (net_null)          8.7 ns/pkt  (min 8.7, max 8.7)       23 cycles/pkt   115.00 Mpps
+dpdk rx+tx burst=32 (net_null)          9.2 ns/pkt  (min 9.2, max 9.2)       25 cycles/pkt   108.89 Mpps
+dpdk rx+tx burst=64 (net_null)         10.4 ns/pkt  (min 10.4, max 11.8)       28 cycles/pkt    96.43 Mpps
 
 == 4. PEEK AHEAD: intr_vs_poll on net_tap, offered rate 0..10000 pkt/s ==
 # each run: 4 s; inject.py writes frames into ch01tap0 from t=1.0 s to t=3.5 s
 
 $ ./intr_vs_poll -l 1 --no-pci --no-huge -m 128 --file-prefix=ch01-ivp --vdev=net_tap0,iface=ch01tap0 -- poll 4   # offered 0 pkt/s
-mode=poll wall=4.00s pkts=0 polls=21876553 empty_polls=21876553 wakeups=0 user=1.63s sys=2.39s cpu=100.4% ivcsw=9
+mode=poll wall=4.00s pkts=0 polls=21575295 empty_polls=21575295 wakeups=0 user=1.54s sys=2.48s cpu=100.5% ivcsw=11
 
 $ ./intr_vs_poll -l 1 --no-pci --no-huge -m 128 --file-prefix=ch01-ivp --vdev=net_tap0,iface=ch01tap0 -- intr 4   # offered 0 pkt/s
-mode=intr wall=4.01s pkts=0 polls=40 empty_polls=40 wakeups=40 user=0.01s sys=0.01s cpu=0.5% ivcsw=0
+mode=intr wall=4.01s pkts=0 polls=40 empty_polls=40 wakeups=40 user=0.01s sys=0.01s cpu=0.6% ivcsw=0
 
 $ ./intr_vs_poll -l 1 --no-pci --no-huge -m 128 --file-prefix=ch01-ivp --vdev=net_tap0,iface=ch01tap0 -- poll 4   # offered 100 pkt/s
-mode=poll wall=4.00s pkts=250 polls=201234620 empty_polls=201234370 wakeups=0 user=3.44s sys=0.58s cpu=100.5% ivcsw=9
-          latency send->rx_burst over 250 pkts: median 21.6 us (min 12.3, p99 53.5, max 74.1)
+mode=poll wall=4.00s pkts=250 polls=194520326 empty_polls=194520076 wakeups=0 user=3.43s sys=0.59s cpu=100.5% ivcsw=8
+          latency send->rx_burst over 250 pkts: median 16.6 us (min 14.9, p99 45.3, max 125.0)
 
 $ ./intr_vs_poll -l 1 --no-pci --no-huge -m 128 --file-prefix=ch01-ivp --vdev=net_tap0,iface=ch01tap0 -- intr 4   # offered 100 pkt/s
-mode=intr wall=4.09s pkts=250 polls=515 empty_polls=265 wakeups=265 user=0.02s sys=0.01s cpu=0.7% ivcsw=1
-          latency send->rx_burst over 250 pkts: median 42.8 us (min 24.4, p99 134.0, max 434.9)
+mode=intr wall=4.09s pkts=250 polls=515 empty_polls=265 wakeups=265 user=0.00s sys=0.03s cpu=0.7% ivcsw=0
+          latency send->rx_burst over 250 pkts: median 53.0 us (min 28.0, p99 84.6, max 157.4)
 
 $ ./intr_vs_poll -l 1 --no-pci --no-huge -m 128 --file-prefix=ch01-ivp --vdev=net_tap0,iface=ch01tap0 -- poll 4   # offered 1000 pkt/s
-mode=poll wall=4.00s pkts=2500 polls=198762700 empty_polls=198760201 wakeups=0 user=3.44s sys=0.57s cpu=100.3% ivcsw=8
-          latency send->rx_burst over 2500 pkts: median 14.1 us (min 12.0, p99 24.7, max 343.4)
+mode=poll wall=4.00s pkts=2500 polls=194437754 empty_polls=194435278 wakeups=0 user=3.43s sys=0.59s cpu=100.5% ivcsw=16
+          latency send->rx_burst over 2500 pkts: median 17.4 us (min 12.9, p99 48.0, max 219.0)
 
 $ ./intr_vs_poll -l 1 --no-pci --no-huge -m 128 --file-prefix=ch01-ivp --vdev=net_tap0,iface=ch01tap0 -- intr 4   # offered 1000 pkt/s
-mode=intr wall=4.09s pkts=2500 polls=5015 empty_polls=2515 wakeups=2515 user=0.00s sys=0.05s cpu=1.3% ivcsw=0
-          latency send->rx_burst over 2500 pkts: median 25.7 us (min 19.1, p99 82.6, max 178.9)
+mode=intr wall=4.09s pkts=2500 polls=5015 empty_polls=2515 wakeups=2515 user=0.01s sys=0.04s cpu=1.2% ivcsw=5
+          latency send->rx_burst over 2500 pkts: median 27.5 us (min 13.5, p99 87.8, max 1594.5)
 
 $ ./intr_vs_poll -l 1 --no-pci --no-huge -m 128 --file-prefix=ch01-ivp --vdev=net_tap0,iface=ch01tap0 -- poll 4   # offered 10000 pkt/s
-mode=poll wall=4.00s pkts=25000 polls=189135433 empty_polls=189110547 wakeups=0 user=3.46s sys=0.56s cpu=100.5% ivcsw=8
-          latency send->rx_burst over 25000 pkts: median 12.6 us (min 3.5, p99 17.8, max 286.8)
+mode=poll wall=4.00s pkts=25000 polls=187096062 empty_polls=187071107 wakeups=0 user=3.09s sys=0.93s cpu=100.5% ivcsw=7
+          latency send->rx_burst over 25000 pkts: median 13.2 us (min 11.5, p99 29.0, max 187.3)
 
 $ ./intr_vs_poll -l 1 --no-pci --no-huge -m 128 --file-prefix=ch01-ivp --vdev=net_tap0,iface=ch01tap0 -- intr 4   # offered 10000 pkt/s
-mode=intr wall=4.10s pkts=25000 polls=49593 empty_polls=24803 wakeups=24803 user=0.04s sys=0.10s cpu=3.5% ivcsw=0
-          latency send->rx_burst over 25000 pkts: median 14.6 us (min 3.6, p99 39.4, max 2459.1)
+mode=intr wall=4.09s pkts=25000 polls=48550 empty_polls=24278 wakeups=24278 user=0.05s sys=0.09s cpu=3.3% ivcsw=3
+          latency send->rx_burst over 25000 pkts: median 14.8 us (min 1.9, p99 348.0, max 3653.1)
 
 == 5. the skeleton x-ray: dpdk-skeleton (examples/skeleton/basicfwd.c) on two net_null ports ==
 
 $ $E/dpdk-skeleton -l 1 --no-huge -m 128 --no-pci --file-prefix=ch01-sk --vdev=net_null0 --vdev=net_null1
 # ps while it runs (an idle-or-busy DPDK loop always shows ~100% CPU):
   %CPU 96.0  dpdk-skeleton
-Port 0 MAC: a2 a7 89 b3 74 45
-Port 1 MAC: ee 63 e6 84 37 af
+Port 0 MAC: 6a 8f e9 62 0a 57
+Port 1 MAC: ea d1 4a 9d a4 3b
 
 Core 1 forwarding packets. [Ctrl+C to quit]
 
@@ -102,7 +111,7 @@ $ ls -d $DPDK_SRC/lib/*/ | wc -l   # library directories
 $ pkg-config --libs --static libdpdk | tr ' ' '\n' | grep -c 'l:librte_'   # static archives linked
 83
 
-$ ls -d $DPDK_SRC/drivers/net/*/ | wc -l   # driver directories (intel/ alone holds 9 PMDs)
+$ ls -d $DPDK_SRC/drivers/net/*/ | wc -l   # driver directories (intel/ alone has 9 driver dirs)
 57
 
 $ grep -c "^ *'" $DPDK_SRC/drivers/net/meson.build   # Ethernet drivers the build knows

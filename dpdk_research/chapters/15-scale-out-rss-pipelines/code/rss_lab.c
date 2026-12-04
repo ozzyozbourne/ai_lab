@@ -305,7 +305,7 @@ part_e(uint16_t port)
 	uint8_t key[64];
 	uint32_t algo;
 	unsigned int i, q;
-	int ret;
+	int ret, started = 0;
 
 	printf("\n== Part E: RSS on a real ethdev port (net_null0) ==\n");
 	if (rte_eth_dev_info_get(port, &info) != 0)
@@ -358,27 +358,33 @@ part_e(uint16_t port)
 	printf("  configure(4 rxq, RSS, 40-byte 0x6d5a key, rss_hf 0x%" PRIx64 ") -> %d\n",
 	       conf.rx_adv_conf.rss_conf.rss_hf, ret);
 	if (ret != 0)
-		return;
+		goto out;
 	for (q = 0; q < NB_Q; q++) {
 		ret = rte_eth_rx_queue_setup(port, q, 256, rte_socket_id(), NULL, mp);
 		if (ret == 0)
 			ret = rte_eth_tx_queue_setup(port, q, 256, rte_socket_id(), NULL);
 		if (ret != 0) {
 			printf("  queue %u setup failed: %s\n", q, rte_strerror(-ret));
-			return;
+			goto out;
 		}
 	}
-	if (rte_eth_dev_start(port) != 0) {
-		printf("  start failed\n");
-		return;
+	ret = rte_eth_dev_start(port);
+	if (ret != 0) {
+		printf("  start failed: %s\n", rte_strerror(-ret));
+		goto out;
 	}
+	started = 1;
 
 	memset(&rc, 0, sizeof(rc));
 	rc.rss_key = key;
 	rc.rss_key_len = sizeof(key);
 	memset(key, 0, sizeof(key));
-	rte_eth_dev_rss_hash_conf_get(port, &rc);
-	printf("  rss_hash_conf_get: rss_hf 0x%" PRIx64 ", key %02x%02x%02x%02x..., algorithm %s\n",
+	/* Always check the read-back: on failure the key buffer is untouched */
+	ret = rte_eth_dev_rss_hash_conf_get(port, &rc);
+	if (ret != 0)
+		printf("  rss_hash_conf_get -> %d (%s)\n", ret, rte_strerror(-ret));
+	else
+		printf("  rss_hash_conf_get: rss_hf 0x%" PRIx64 ", key %02x%02x%02x%02x..., algorithm %s\n",
 	       rc.rss_hf, key[0], key[1], key[2], key[3],
 	       rte_eth_dev_rss_algo_name(rc.algorithm));
 
@@ -392,9 +398,11 @@ part_e(uint16_t port)
 	rc.rss_hf = conf.rx_adv_conf.rss_conf.rss_hf;
 	ret = rte_eth_dev_rss_hash_update(port, &rc);
 	memset(key, 0, sizeof(key));
-	rte_eth_dev_rss_hash_conf_get(port, &rc);
-	printf("  rss_hash_update(0x6d5a key) -> %d; conf_get now: key %02x%02x%02x%02x...\n",
-	       ret, key[0], key[1], key[2], key[3]);
+	if (rte_eth_dev_rss_hash_conf_get(port, &rc) != 0)
+		printf("  rss_hash_update(0x6d5a key) -> %d; conf_get failed\n", ret);
+	else
+		printf("  rss_hash_update(0x6d5a key) -> %d; conf_get now: key %02x%02x%02x%02x...\n",
+		       ret, key[0], key[1], key[2], key[3]);
 
 	/* Encapsulation level lives in rss_hf bits 50-51. net_null does not
 	 * advertise those bits in flow_type_rss_offloads, so ethdev refuses. */
@@ -445,8 +453,12 @@ part_e(uint16_t port)
 	print_queue_xstats(port);
 	printf("  -> equal counts although q3 has no RETA entries: net_null is poll-driven\n");
 
-	rte_eth_dev_stop(port);
+out:
+	/* one cleanup path for every exit after the pool exists */
+	if (started)
+		rte_eth_dev_stop(port);
 	rte_eth_dev_close(port);
+	rte_mempool_free(mp);
 }
 
 int

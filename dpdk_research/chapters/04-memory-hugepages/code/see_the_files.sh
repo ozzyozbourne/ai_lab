@@ -14,7 +14,7 @@ cd "$(dirname "$0")"
 T="timeout -s INT -k 5 12"
 
 cleanup() {
-	pkill -INT -f 'file-prefix=ch04-files-' 2>/dev/null
+	pkill -INT -P $$ 2>/dev/null   # only our own children (timeout forwards SIGINT)
 	sleep 0.3
 	rm -f /dev/hugepages/ch04-files-*map_*
 	rm -rf /run/dpdk/ch04-files-*

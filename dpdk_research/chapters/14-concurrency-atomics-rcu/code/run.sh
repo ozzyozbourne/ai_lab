@@ -18,6 +18,8 @@ ENV_SH=${ENV_SH:-/tmp/claude-0/-home-user-ai-lab/fae9d2b5-bcbe-5be9-a4f0-08ae6c8
 
 PREFIXES="ch14-litmus ch14-locks ch14-seq ch14-rcu ch14-cnt ch14-cas ch14-port ch14-rcudq"
 cleanup() {
+	# remove the static binaries and objects (several MB each) we built
+	make -s clean >/dev/null 2>&1
 	for p in $PREFIXES; do
 		rm -rf "/var/run/dpdk/$p" "/run/dpdk/$p"
 		rm -f /dev/hugepages/"$p"map_* 2>/dev/null

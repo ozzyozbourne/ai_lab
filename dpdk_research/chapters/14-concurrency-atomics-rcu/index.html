@@ -29,6 +29,12 @@
   .verdict-bad { color: var(--pitfall); font-weight: 600; }
   /* small screens: keep figure text readable, scroll sideways instead of shrinking */
   .scroll-x.fig > svg { min-width: 680px; }
+  /* the ordering playground and the MESI ping-pong switch to a stacked
+     (narrow) viewBox from chapter14.js: let those SVGs fit the width */
+  @media (max-width: 600px) {
+    #w-order .scroll-x > svg, #w-mesi .scroll-x > svg { min-width: 0; width: 100%; height: auto; }
+  }
+  #w-rcu svg { touch-action: none; }
   /* section 2 atomics table: let long macro names wrap so the x86 column fits */
   table.atomics-tbl td:nth-child(2) code { white-space: normal; overflow-wrap: anywhere; word-break: break-word; }
   table.atomics-tbl td:nth-child(3) { white-space: normal; }
@@ -558,14 +564,16 @@ rte_pflock (read)      3      790.4      766.9      809.5   36.1% 27.4% 36.5%   
                                 sn = rte_seqlock_read_begin(&amp;lock.sl);
                                 memcpy(&amp;copy, &amp;config, sizeof(copy));
                                 if (!rte_seqlock_read_retry(&amp;lock.sl, sn))
-                                        break;</code></pre>
+                                        break;
+                                st-&gt;retries++;
+                        } while (1);</code></pre>
 <pre data-lines data-start="172"><code class="language-c">                        case SEQLOCK:
                                 rte_seqlock_write_lock(&amp;lock.sl);       /* sn becomes odd */
                                 write_fields(++v);
                                 rte_seqlock_write_unlock(&amp;lock.sl);     /* sn even again */
                                 break;</code></pre>
     </div>
-    <p>The first excerpt is the reader, the second the writer (between them, <code>write_fields()</code> stores <code>version</code> into all eight fields with small pauses, so a write takes a few hundred nanoseconds: about 760 to 2,000 TSC cycles in the output below). The protected data may be read with plain loads, as <code>rte_seqlock.h</code>'s own example does; the copy may be garbage, but it is never used unless the sequence number proves it is not.</p>
+    <p>The first excerpt is the reader, the second the writer (between them, <code>write_fields()</code> stores <code>version</code> and then the seven fields (all in one cache line) with small pauses, so a write takes a few hundred nanoseconds: about 760 to 2,000 TSC cycles in the output below). The protected data may be read with plain loads, as <code>rte_seqlock.h</code>'s own example does; the copy may be garbage, but it is never used unless the sequence number proves it is not.</p>
     <div class="terminal" data-copy>
       <div class="term-bar"><span class="title">code/expected_output.txt</span></div>
 <pre><span class="prompt">$ </span><span class="cmd">./seqlock_cfg -l 0-2 --no-pci --no-huge -m 64 --file-prefix=ch14-seq</span>
@@ -578,7 +586,7 @@ rte_seqcount          501    387765929      16656          0            980
 
 final version 1506, seqlock sn=1002 (even = no writer inside)</pre>
     </div>
-    <p class="output-caption">Without protection, about 12,800 of 419 million copies were torn: the reader saw some fields from one version and some from the next. With <code>rte_seqlock</code> and with <code>rte_seqcount</code>: <strong>0 torn</strong>, at the price of tens of thousands of retries (about one in 10,000 reads overlapped a write). The writer is slower with the seqlock (1990 vs 980 cycles per update) because it also takes the spinlock and because the readers keep pulling the sequence-number line. The seqcount version is correct here only because there is exactly one writer.</p>
+    <p class="output-caption">Without protection, about 12,800 of 419 million copies were torn: the reader saw some fields from one version and some from the next. With <code>rte_seqlock</code> and with <code>rte_seqcount</code>: <strong>0 torn</strong>, at the price of tens of thousands of retries (about one in 10,000 reads overlapped a write). The writer is slower with the seqlock (1990 vs 980 cycles per update in the run shown; about 1640 vs 800 in a rerun). Readers pull the sequence-number line in both phases, so that alone does not explain the gap. The likely cause (we did not measure it separately) is the spinlock: in <code>rte_seqlock_t</code> it sits next to <code>sn</code> in the same cache line, so the writer's locked read-modify-write on it must win that line from readers that are hammering it, and a locked RMW also drains the store buffer. <code>rte_seqcount_write_begin()</code> is only a relaxed store plus a release fence (a compiler barrier on x86). An uncontended spinlock alone costs only about 30 cycles (see locks_bench above). The seqcount version is correct here only because there is exactly one writer.</p>
     <div class="callout pitfall"><div class="callout-title">Pointers inside seqlocked data</div><p>A seqlock copy is safe only if the data is self-contained. If the config held a pointer and the writer freed what it pointed to, a reader could dereference it between <code>read_begin</code> and <code>read_retry</code>: a use-after-free that the retry detects too late. For pointers to dynamically allocated objects, use RCU.</p></div>
 
     <!-- ============================================================ 7 -->
@@ -814,7 +822,7 @@ struct rte_rcu_qsbr_dq *dq = rte_rcu_qsbr_dq_create(&amp;p);
 ...
 old = rte_atomic_exchange_explicit(&amp;cur, n, rte_memory_order_acq_rel);
 rte_rcu_qsbr_dq_enqueue(dq, &amp;old);     /* returns at once */</code></pre>
-    <p>Two sizing rules from <code>lib/rcu/rte_rcu_qsbr.h</code>: <code>trigger_reclaim_limit</code> must be no larger than <code>size</code>, otherwise auto-reclamation is never triggered; and the pool the objects come from must be larger than the number of objects that can wait in the queue, or the writer runs out of objects to fill. That is why this snippet uses 256 slots: pasted into <code>rcu_swap.c</code> with its pool of 4 configs, it would stall the writer or make enqueues fail.</p>
+    <p>Two sizing rules from <code>lib/rcu/rte_rcu_qsbr.h</code>: <code>trigger_reclaim_limit</code> must be no larger than <code>size</code>, otherwise auto-reclamation is never triggered; and the pool the objects come from must hold at least the defer queue's <code>size</code> plus the objects in use (here one live config), or the writer runs out of objects to fill. With <code>NSLOTS</code> = 256 for both, as in <code>rcu_dq.c</code>, this holds because one slot is always the live config, so at most 255 can ever be waiting. That is why this snippet uses 256 slots: pasted into <code>rcu_swap.c</code> with its pool of 4 configs, it would stall the writer or make enqueues fail.</p>
     <p>Exercise 2's solution (<code>code/solutions/rcu_dq.c</code>) runs both styles against the same readers. The flag name to remember is <code>RTE_RCU_QSBR_DQ_MT_UNSAFE</code> (the default is multi-thread safe).</p>
     <p>You will not usually write this by hand for tables: <code>rte_hash_rcu_qsbr_add()</code> (ch17), <code>rte_lpm_rcu_qsbr_add()</code> and <code>rte_fib_rcu_qsbr_add()</code> (ch18) attach a QSBR variable to the table, which then frees deleted entries through a defer queue or with synchronize, as you choose.</p>
 
@@ -1070,7 +1078,7 @@ txd-&gt;addr = iova;  txd-&gt;len = len;  rte_smp_wmb();  *db = tail; /* to the 
     <div class="exercise">
       <div class="box-title">Exercise 2 <span class="tag medium">medium</span> Defer queue vs synchronize</div>
       <p>Make <code>rcu_swap</code> use the RCU defer queue instead of <code>rte_rcu_qsbr_synchronize()</code>, and compare the writer's per-update latency (median, p99, max). How big must the pool be, and why?</p>
-      <details><summary>Hint</summary><p>Freed configs now wait in the queue, so the pool needs room for them: size it and the dq at the same number. The free callback gets a pointer to the bytes you enqueued (here a <code>struct cfg *</code>). If the pool runs dry, call <code>rte_rcu_qsbr_dq_reclaim()</code>.</p></details>
+      <details><summary>Hint</summary><p>Freed configs now wait in the queue, so the pool needs room for them: pool &ge; dq size + objects in use. With one live config, a pool and a dq of the same size work (at most pool&minus;1 objects can wait), which is what the solution does. The free callback gets a pointer to the bytes you enqueued (here a <code>struct cfg *</code>). If the pool runs dry, call <code>rte_rcu_qsbr_dq_reclaim()</code>.</p></details>
       <details><summary>Solution</summary><p><code>code/solutions/rcu_dq.c</code>. Measured here: synchronize median 0.69 &micro;s, p99 1.23 &micro;s; defer queue median 0.43 &micro;s, p99 8.74 &micro;s. The median drops because the writer no longer waits; the p99 rises because every 32nd enqueue does a batch of reclamation. With slow readers the difference is much larger (try adding the 50 &micro;s reader from rcu_swap's slow mode).</p></details>
     </div>
     <div class="exercise">

@@ -157,7 +157,9 @@
             t.ran = true;
             stats.evt++;
             cbBox.rect.classList.remove('svg-hidden');
-            cbBox.label.textContent = 'on_event(' + t.kind + ')';
+            /* the alarm is NOT an ethdev event callback: it is a separate
+             * EAL alarm callback (deferred_link_check in events.c) */
+            cbBox.label.textContent = t.kind === 'ALARM' ? 'deferred_link_check() (alarm)' : 'on_event(' + t.kind + ')';
             var thr = t.lane === 3 ? 'main (the thread that called probe/close)' : (t.kind === 'LSC*' ? 'dpdk-vhost-evt' : 'dpdk-intr');
             if (t.kind === 'UNSAFE') {
               warn.textContent = 'rte_eth_dev_close() on the port that raised the event, from its own callback: not allowed';
@@ -262,7 +264,8 @@
         if (st.port === 0) return ['-EINVAL', 'Not configured.'];
         if (started) return ['OK', 'Already started: ethdev logs and returns 0.'];
         return ['OK', p.deferredHonoured ? 'Started. This PMD honours rx_deferred_start: q1 stays STOPPED (probed: failsafe rxq_state [1,0]).' :
-          (p.stateWrite ? 'Started. This PMD marks EVERY queue started and ignores rx_deferred_start (probed: tap and pcap rxq_state [1,1]).' : 'Started. net_ring never writes rxq_state on start (probed: [0,0]); queue state is meaningless here.'),
+          (p.stateWrite && !p.deferredSetup && !q1.setup ? 'Started. q1 was never set up (the deferred setup was refused with -ENOTSUP). net_null still reports rxq_state [1,1] (probed), but q1 is unusable: rx_queue_is_valid(q1) returns -EINVAL.' :
+          p.stateWrite ? 'Started. This PMD marks EVERY queue started and ignores rx_deferred_start (probed: tap and pcap rxq_state [1,1]).' : 'Started. net_ring never writes rxq_state on start (probed: [0,0]); queue state is meaningless here.'),
           function () { st.port = 2; st.q.forEach(function (x) { x.s = x.setup ? ((x.def && p.deferredHonoured) ? 0 : 1) : 1; }); }];
       case 'qstart':
       case 'qstop':

@@ -21,6 +21,8 @@
   .dec-out dt { font-weight: 700; color: var(--text-muted); font-size: .78rem; text-transform: uppercase; letter-spacing: .04em; padding-top: .12rem; }
   .dec-out dd { margin: 0; overflow-wrap: anywhere; }
   .dec-out pre { margin: 0; font-size: .74rem; white-space: pre-wrap; }
+  .scroll-hint { display: none; font-size: .85rem; opacity: .75; text-align: right; margin: .2rem 0 .4rem; }
+  @media (max-width: 620px) { .scroll-hint { display: block; } }
   @media (max-width: 560px) { .dec-out { grid-template-columns: 1fr; } .dec-out dd { margin-bottom: .4rem; } }
   .steps-list { list-style: none; margin: .4rem 0 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: .25rem .5rem; font-size: .78rem; }
   .steps-list li { padding: .2rem .45rem; border-radius: 5px; border: 1px solid var(--border); color: var(--text-muted); transition: background .2s, color .2s; }
@@ -140,7 +142,7 @@
     <p>That one picture explains the three things DPDK demands from its memory, and the rest of the chapter takes them one at a time:</p>
     <ul>
       <li><strong>Fast to translate</strong> for the CPU: few, large pages, so the TLB covers all packet buffers (Section 2).</li>
-      <li><strong>Pinned</strong>: the kernel must never move a page or swap it out while a device may write to it. Hugepages are never swapped (Sections 3 and 4).</li>
+      <li><strong>Pinned</strong>: the kernel must never move a page or swap it out while a device may write to it. Hugepages are never swapped, and in practice not moved while mapped (Sections 3 and 4).</li>
       <li><strong>Known to the device</strong>: DPDK records the IOVA of every page so a driver can put it into a descriptor (Section 8, and the external-memory deep dive).</li>
     </ul>
 
@@ -176,7 +178,10 @@
     <p><code>tlb_bench.c</code> builds a single random cycle through a 64 MB buffer that touches one cache line in each 4 KB page, and follows it with dependent loads (<code>pos = mem[pos]</code>). The 16384 lines it touches are only 1 MB, so the data stays in the CPU caches; what changes between the two runs is the translation: 16384 pages with 4 KB pages, 32 with 2 MB pages. Each run does 5 rounds of 4 million loads and prints the median, minimum and maximum.</p>
     <div class="code-block">
   <div class="code-head"><span class="file">code/tlb_bench.c</span><span class="lang">C</span></div>
-<pre data-lines data-start="59" data-hl="81"><code class="language-c">	/* Sattolo&#x27;s algorithm: a random permutation that is ONE cycle. */
+<pre data-lines data-start="59" data-hl="81"><code class="language-c">		return 1;
+	}
+
+	/* Sattolo&#x27;s algorithm: a random permutation that is ONE cycle. */
 	for (uint64_t i = 0; i &lt; n; i++)
 		perm[i] = i;
 	for (uint64_t i = n - 1; i &gt; 0; i--) {
@@ -196,22 +201,19 @@
 	for (uint64_t i = 0; i &lt; STEPS; i++)            /* warm up */
 		pos = mem[pos];
 	for (int r = 0; r &lt; RUNS; r++) {
-		uint64_t t0 = rte_rdtsc_precise();
-		for (uint64_t i = 0; i &lt; STEPS; i++)
-			pos = mem[pos];                 /* the dependent load */
-		cyc[r] = (double)(rte_rdtsc_precise() - t0) / STEPS;</code></pre>
+		uint64_t t0 = rte_rdtsc_precise();</code></pre>
 </div>
     <div class="terminal" data-copy>
   <div class="term-bar"><span class="title">code/expected_output.txt</span></div>
 <pre><span class="prompt">$ </span><span class="cmd">./tlb_bench -l 0 --no-pci --no-huge -m 128 --file-prefix=ch04-tlb4k</span>
 <span class="dim">EAL: Multi-process socket /var/run/dpdk/ch04-tlb4k/mp_socket</span>
 <span class="dim">EAL: Selected IOVA mode &#x27;VA&#x27;</span>
-  run 1: 50.6 cycles per load
-  run 2: 48.1 cycles per load
-  run 3: 50.1 cycles per load
-  run 4: 52.5 cycles per load
-  run 5: 48.5 cycles per load
-<span class="hl">4 KB pages: median 50.1 cycles/load (min 48.1, max 52.5) over 5 runs [pos=0]</span>
+  run 1: 43.6 cycles per load
+  run 2: 43.8 cycles per load
+  run 3: 43.6 cycles per load
+  run 4: 43.7 cycles per load
+  run 5: 43.7 cycles per load
+<span class="hl">4 KB pages: median 43.7 cycles/load (min 43.6, max 43.8) over 5 runs [pos=0]</span>
 <span class="prompt">$ </span><span class="cmd">./tlb_bench -l 0 --no-pci --huge-unlink --file-prefix=ch04-tlb2m</span>
 <span class="dim">EAL: Multi-process socket /var/run/dpdk/ch04-tlb2m/mp_socket</span>
 <span class="dim">EAL: Selected IOVA mode &#x27;PA&#x27;</span>
@@ -222,11 +224,11 @@
   run 5: 11.3 cycles per load
 <span class="hl">2 MB pages: median 11.3 cycles/load (min 11.3, max 11.4) over 5 runs [pos=0]</span></pre>
 </div>
-    <p class="output-caption">Same code, same data, same CPU: about 4.4&times; more cycles per load with 4 KB pages in the run shown (50.1 against 11.3 cycles per load, medians of 5 rounds), because nearly every load needs a page walk. The exact numbers move from run to run on this shared VM (we have seen roughly 3.5&ndash;4.5&times;, and the individual rounds can scatter when other jobs run), but the gap is always large. These are numbers from a VM, where a walk is especially expensive; on bare metal the gap is smaller, but it does not go away. A pitfall worth remembering from the comment in the source: if every page uses the same line offset, the 2 MB version gets <em>slower</em>, because cache-set conflicts then dominate. Benchmarks lie easily.</p>
+    <p class="output-caption">Same code, same data, same CPU: about 3.9&times; more cycles per load with 4 KB pages in the run shown (43.7 against 11.3 cycles per load, medians of 5 rounds), because nearly every load needs a page walk. The exact numbers move from run to run on this shared VM (we have seen roughly 3.5&ndash;4.5&times;, and the individual rounds can scatter when other jobs run), but the gap is always large. These are numbers from a VM, where a walk is especially expensive; on bare metal the gap is smaller, but it does not go away. A pitfall worth remembering from the comment in the source: if every page uses the same line offset, the 2 MB version gets <em>slower</em>, because cache-set conflicts then dominate. Benchmarks lie easily.</p>
 
     <!-- ============================================================ 3 -->
     <h2 id="linux-hugepages"><span class="sec-num">3</span>Hugepages on Linux</h2>
-    <p>Linux keeps hugepages in a separate pool that you reserve in advance. Pages in the pool are never swapped and never moved, which also gives us the "pinned" property from Section 1. The kernel exposes the pool in three places:</p>
+    <p>Linux keeps hugepages in a separate pool that you reserve in advance. Pages in the pool are never swapped, and in practice they are not moved while mapped: the kernel can migrate hugepages only in special cases such as memory hot-unplug or compaction for contiguous allocations. That is the "pinned" property from Section 1 as DPDK relies on it in PA mode; with VFIO the pages are also pinned explicitly for the device when they are DMA-mapped. The kernel exposes the pool in three places:</p>
     <ul>
       <li><code>/proc/meminfo</code>: <code>HugePages_Total</code>, <code>HugePages_Free</code> and <code>Hugepagesize</code> (the default size).</li>
       <li><code>/sys/kernel/mm/hugepages/hugepages-2048kB/nr_hugepages</code> (and <code>-1048576kB</code> for 1 GB): write a number here to reserve pages. Per NUMA node it is <code>/sys/devices/system/node/nodeN/hugepages/...</code>.</li>
@@ -327,7 +329,7 @@ nodev on /dev/hugepages type hugetlbfs (rw,relatime,pagesize=2M)</code></pre>
 mode: default
 <span class="prompt">$ </span><span class="cmd">./sleeper -l 0 --no-pci -m 32 --file-prefix=ch04-files-default -- 8 &amp;</span>
 <span class="dim">  EAL: Selected IOVA mode &#x27;PA&#x27;</span>
-  READY pid=7352 buf=0x1019fdf80 mapped=32MB
+  READY pid=19986 buf=0x1019fdf80 mapped=32MB
 <span class="prompt">$ </span><span class="cmd">ls /dev/hugepages | grep ch04-files-default</span>
   ch04-files-defaultmap_0_0
   ch04-files-defaultmap_0_1
@@ -336,36 +338,36 @@ mode: default
   (16 file(s), 32M on disk)
 <span class="prompt">$ </span><span class="cmd">ls /run/dpdk/ch04-files-default</span>
   config dpdk_telemetry.v2 fbarray_memseg-2048k-0-0 fbarray_memzone hugepage_info mp_socket 
-<span class="prompt">$ </span><span class="cmd">grep -E &#x27;map_|memfd|nohuge|fbarray|config&#x27; /proc/7352/maps   (first 5)</span>
+<span class="prompt">$ </span><span class="cmd">grep -E &#x27;map_|memfd|nohuge|fbarray|config&#x27; /proc/19986/maps   (first 5)</span>
   100000000-100007000         rw-s /run/dpdk/ch04-files-default/config 
   100007000-100035000         rw-s /run/dpdk/ch04-files-default/fbarray_memzone 
   100035000-1001b7000         rw-s /run/dpdk/ch04-files-default/fbarray_memseg-2048k-0-0 
   100200000-100400000         rw-s /dev/hugepages/ch04-files-defaultmap_0_0 
   100400000-100600000         rw-s /dev/hugepages/ch04-files-defaultmap_0_1 
-<span class="prompt">$ </span><span class="cmd">grep HugetlbPages /proc/7352/status</span>
+<span class="prompt">$ </span><span class="cmd">grep HugetlbPages /proc/19986/status</span>
 <span class="hl">  HugetlbPages:	   32768 kB</span>
-  sleeper 7352: clean exit
+  sleeper 19986: clean exit
 <span class="hl">  files left in /dev/hugepages after exit: 0</span>
 
 ------------------------------------------------------------------
 mode: single
 <span class="prompt">$ </span><span class="cmd">./sleeper -l 0 --no-pci -m 32 --single-file-segments --file-prefix=ch04-files-single -- 8 &amp;</span>
 <span class="dim">  EAL: Selected IOVA mode &#x27;PA&#x27;</span>
-  READY pid=7397 buf=0x1019fdf80 mapped=32MB
+  READY pid=20031 buf=0x1019fdf80 mapped=32MB
 <span class="prompt">$ </span><span class="cmd">ls /dev/hugepages | grep ch04-files-single</span>
   ch04-files-singlemap_0
   (1 file(s), 32M on disk)
 <span class="prompt">$ </span><span class="cmd">ls /run/dpdk/ch04-files-single</span>
   config dpdk_telemetry.v2 fbarray_memseg-2048k-0-0 fbarray_memzone hugepage_info mp_socket 
-<span class="prompt">$ </span><span class="cmd">grep -E &#x27;map_|memfd|nohuge|fbarray|config&#x27; /proc/7397/maps   (first 5)</span>
+<span class="prompt">$ </span><span class="cmd">grep -E &#x27;map_|memfd|nohuge|fbarray|config&#x27; /proc/20031/maps   (first 5)</span>
   100000000-100007000         rw-s /run/dpdk/ch04-files-single/config 
   100007000-100035000         rw-s /run/dpdk/ch04-files-single/fbarray_memzone 
   100035000-1001b7000         rw-s /run/dpdk/ch04-files-single/fbarray_memseg-2048k-0-0 
   100200000-100400000         rw-s /dev/hugepages/ch04-files-singlemap_0 
   100400000-100600000         rw-s /dev/hugepages/ch04-files-singlemap_0 
-<span class="prompt">$ </span><span class="cmd">grep HugetlbPages /proc/7397/status</span>
+<span class="prompt">$ </span><span class="cmd">grep HugetlbPages /proc/20031/status</span>
 <span class="hl">  HugetlbPages:	   32768 kB</span>
-  sleeper 7397: clean exit
+  sleeper 20031: clean exit
 <span class="hl">  files left in /dev/hugepages after exit: 0</span>
 
 ------------------------------------------------------------------
@@ -373,44 +375,44 @@ mode: inmemory
 <span class="prompt">$ </span><span class="cmd">./sleeper -l 0 --no-pci -m 32 --in-memory --file-prefix=ch04-files-inmemory -- 8 &amp;</span>
 <span class="dim">  EAL: Selected IOVA mode &#x27;PA&#x27;</span>
 <span class="err">  EAL: No free 1048576 kB hugepages reported on node 0</span>
-  READY pid=7442 buf=0x11417fdf80 mapped=32MB
+  READY pid=20076 buf=0x11417fdf80 mapped=32MB
 <span class="prompt">$ </span><span class="cmd">ls /dev/hugepages | grep ch04-files-inmemory</span>
   (no files)
 <span class="prompt">$ </span><span class="cmd">ls /run/dpdk/ch04-files-inmemory</span>
   dpdk_telemetry.v2 
-<span class="prompt">$ </span><span class="cmd">grep -E &#x27;map_|memfd|nohuge|fbarray|config&#x27; /proc/7442/maps   (first 5)</span>
+<span class="prompt">$ </span><span class="cmd">grep -E &#x27;map_|memfd|nohuge|fbarray|config&#x27; /proc/20076/maps   (first 5)</span>
   1140000000-1140200000       rw-s /memfd:seg_1-0 (deleted)
   1140200000-1140400000       rw-s /memfd:seg_1-1 (deleted)
   1140400000-1140600000       rw-s /memfd:seg_1-2 (deleted)
   1140600000-1140800000       rw-s /memfd:seg_1-3 (deleted)
   1140800000-1140a00000       rw-s /memfd:seg_1-4 (deleted)
-<span class="prompt">$ </span><span class="cmd">grep HugetlbPages /proc/7442/status</span>
+<span class="prompt">$ </span><span class="cmd">grep HugetlbPages /proc/20076/status</span>
 <span class="hl">  HugetlbPages:	   32768 kB</span>
-  sleeper 7442: clean exit
+  sleeper 20076: clean exit
 <span class="hl">  files left in /dev/hugepages after exit: 0</span>
 
 ------------------------------------------------------------------
 mode: nohuge
 <span class="prompt">$ </span><span class="cmd">./sleeper -l 0 --no-pci -m 32 --no-huge --file-prefix=ch04-files-nohuge -- 8 &amp;</span>
 <span class="dim">  EAL: Selected IOVA mode &#x27;VA&#x27;</span>
-  READY pid=7473 buf=0x101893f80 mapped=32MB
+  READY pid=20107 buf=0x101893f80 mapped=32MB
 <span class="prompt">$ </span><span class="cmd">ls /dev/hugepages | grep ch04-files-nohuge</span>
   (no files)
 <span class="prompt">$ </span><span class="cmd">ls /run/dpdk/ch04-files-nohuge</span>
   config dpdk_telemetry.v2 fbarray_memzone fbarray_nohugemem mp_socket 
-<span class="prompt">$ </span><span class="cmd">grep -E &#x27;map_|memfd|nohuge|fbarray|config&#x27; /proc/7473/maps   (first 5)</span>
+<span class="prompt">$ </span><span class="cmd">grep -E &#x27;map_|memfd|nohuge|fbarray|config&#x27; /proc/20107/maps   (first 5)</span>
   100000000-100007000         rw-s /run/dpdk/ch04-files-nohuge/config 
   100007000-100035000         rw-s /run/dpdk/ch04-files-nohuge/fbarray_memzone 
   100035000-100096000         rw-s /run/dpdk/ch04-files-nohuge/fbarray_nohugemem 
   100096000-102096000         rw-s /memfd:nohuge (deleted)
-<span class="prompt">$ </span><span class="cmd">grep HugetlbPages /proc/7473/status</span>
+<span class="prompt">$ </span><span class="cmd">grep HugetlbPages /proc/20107/status</span>
 <span class="hl">  HugetlbPages:	       0 kB</span>
-  sleeper 7473: clean exit
+  sleeper 20107: clean exit
 <span class="hl">  files left in /dev/hugepages after exit: 0</span>
 
 ------------------------------------------------------------------
 mode: crash (kill -9 a default-mode sleeper)
-<span class="prompt">$ </span><span class="cmd">kill -9 7506</span>
+<span class="prompt">$ </span><span class="cmd">kill -9 20148</span>
 <span class="hl">  files left in /dev/hugepages: 16</span>
   HugePages_Free: 1024 before the run, 1008 now (the files still hold the pages)
 <span class="prompt">$ </span><span class="cmd">rm -f /dev/hugepages/ch04-files-crashmap_* &amp;&amp; rm -rf /run/dpdk/ch04-files-crash</span>
@@ -475,7 +477,8 @@ mode: crash (kill -9 a default-mode sleeper)
     <h3 id="hello-memory">hello_memory.c</h3>
     <div class="code-block">
   <div class="code-head"><span class="file">code/hello_memory.c</span><span class="lang">C</span></div>
-<pre data-lines data-start="70" data-hl="89-93,116,129,138-144"><code class="language-c">int main(int argc, char **argv)
+<pre data-lines data-start="70" data-hl="89-93,116,129,138-144"><code class="language-c">
+int main(int argc, char **argv)
 {
 	int ret = rte_eal_init(argc, argv);
 	if (ret &lt; 0) {
@@ -564,8 +567,7 @@ mode: crash (kill -9 a default-mode sleeper)
 	heap_line(&quot;after rte_free&quot;);
 
 	rte_eal_cleanup();
-	return 0;
-}</code></pre>
+	return 0;</code></pre>
 </div>
     <div class="tabs">
       <div class="tab-list"><button class="tab-btn" data-tab="nh">--no-huge (VA mode)</button><button class="tab-btn" data-tab="hp">hugepages (PA mode)</button></div>
@@ -614,12 +616,12 @@ heap of node 0:
   after 4 allocations    total= 67108864  alloc=    11648  free= 67097216  allocs=  5  free-elems=2
 
 buffers:
-<span class="hl">  rte_malloc(100, 0)           va=0x1041fdf00  iova=0x019f7fdf00  64B-aligned  usable=128</span>
-<span class="hl">  rte_malloc(100, 4096)        va=0x1041fd000  iova=0x019f7fd000  4K-aligned   usable=128</span>
-<span class="hl">  rte_zmalloc(1500, 0)         va=0x1041fd880  iova=0x019f7fd880  64B-aligned  usable=1536</span>
-<span class="hl">  rte_calloc(256, 4, 0)        va=0x1041fd400  iova=0x019f7fd400  64B-aligned  usable=1024</span>
+<span class="hl">  rte_malloc(100, 0)           va=0x1041fdf00  iova=0x01a21fdf00  64B-aligned  usable=128</span>
+<span class="hl">  rte_malloc(100, 4096)        va=0x1041fd000  iova=0x01a21fd000  4K-aligned   usable=128</span>
+<span class="hl">  rte_zmalloc(1500, 0)         va=0x1041fd880  iova=0x01a21fd880  64B-aligned  usable=1536</span>
+<span class="hl">  rte_calloc(256, 4, 0)        va=0x1041fd400  iova=0x01a21fd400  64B-aligned  usable=1024</span>
   zmalloc&#x27;d bytes that are not zero: 0
-<span class="hl">  rte_realloc(a, 64K, 0)       va=0x1041ecf80  iova=0x019f7ecf80  64B-aligned  usable=65536</span>
+<span class="hl">  rte_realloc(a, 64K, 0)       va=0x1041ecf80  iova=0x01a21ecf80  64B-aligned  usable=65536</span>
   content after realloc: &quot;kept across realloc&quot; (moved)
 
 NUMA:
@@ -808,6 +810,7 @@ Total Memory Zones size = 0M</pre>
       <div class="widget-head"><span class="widget-title">VA pages and the frames behind them</span><span class="badge">interactive &middot; predict</span></div>
       <div class="widget-body">
         <div class="scroll-x"><svg viewBox="0 0 640 330" role="img" aria-label="The 16 virtual pages of the -m 32 run on the left, mapped to physical frames on the right" style="min-width:540px"></svg></div>
+        <div class="scroll-hint" aria-hidden="true">Scroll sideways for the physical frames &rarr;</div>
         <div class="predict" id="iova-predict">
           <div class="predict-q">Predict: will <code>rte_memzone_reserve_aligned("dma_ring", 3 MB, ..., RTE_MEMZONE_IOVA_CONTIG, ...)</code> succeed in this mode?</div>
           <div class="predict-opts"><button class="btn small" type="button" data-p="1">It succeeds</button><button class="btn small" type="button" data-p="0">It fails</button></div>
@@ -825,7 +828,13 @@ Total Memory Zones size = 0M</pre>
 
     <div class="code-block">
   <div class="code-head"><span class="file">code/memseg_walk.c</span><span class="lang">C</span></div>
-<pre data-lines data-start="100" data-hl="101-102"><code class="language-c">	/* The IOVA-contiguity experiment. */
+<pre data-lines data-start="100" data-hl="101-102"><code class="language-c">		const struct rte_memseg *ms = rte_mem_virt2memseg(probe-&gt;addr, NULL);
+		printf(&quot;\nrte_mem_virt2memseg(%p) -&gt; page va=%p iova=0x%&quot; PRIx64 &quot;\n&quot;,
+		       probe-&gt;addr, ms ? ms-&gt;addr : NULL, ms ? ms-&gt;iova : 0);
+		rte_memzone_free(probe);
+	}
+
+	/* The IOVA-contiguity experiment. */
 	printf(&quot;\nrte_memzone_reserve_aligned(\&quot;dma_ring\&quot;, 3 MB, RTE_MEMZONE_IOVA_CONTIG):\n&quot;);
 	const struct rte_memzone *mz = rte_memzone_reserve_aligned(&quot;dma_ring&quot;, 3 &lt;&lt; 20,
 			SOCKET_ID_ANY, RTE_MEMZONE_IOVA_CONTIG, 4096);
@@ -833,13 +842,7 @@ Total Memory Zones size = 0M</pre>
 		printf(&quot;  FAILED: rte_errno=%d (%s)\n&quot;, rte_errno, rte_strerror(rte_errno));
 	} else {
 		printf(&quot;  OK: va=%p iova=0x%&quot; PRIx64 &quot; len=%zu page=%&quot; PRIu64 &quot;K\n&quot;,
-		       mz-&gt;addr, mz-&gt;iova, mz-&gt;len, mz-&gt;hugepage_sz &gt;&gt; 10);
-		rte_memzone_free(mz);
-	}
-	/* Without the flag the same size always works: VA-contiguous is enough
-	 * for the CPU, only a device needs IOVA contiguity. */
-	mz = rte_memzone_reserve_aligned(&quot;cpu_only&quot;, 3 &lt;&lt; 20, SOCKET_ID_ANY, 0, 4096);
-	printf(&quot;  same size without IOVA_CONTIG: %s\n&quot;, mz ? &quot;OK&quot; : rte_strerror(rte_errno));</code></pre>
+		       mz-&gt;addr, mz-&gt;iova, mz-&gt;len, mz-&gt;hugepage_sz &gt;&gt; 10);</code></pre>
 </div>
     <div class="tabs">
       <div class="tab-list"><button class="tab-btn" data-tab="pa">PA, -m 32</button><button class="tab-btn" data-tab="tries">PA, no -m, 5 tries</button><button class="tab-btn" data-tab="va">--iova-mode=va</button></div>
@@ -854,31 +857,31 @@ memseg lists (VA reserved, not memory):
   list: base_va=0x100200000 page=  2048K socket=0 VA window= 65536 MB slots=32768 used=16
 
 memsegs (pages actually mapped):
-<span class="hl">  seg 0: va=0x100200000 iova=0x19da00000 len=2048K flags=0x1 (DO_NOT_FREE: pinned by -m)</span>
-<span class="hl">  seg 1: va=0x100400000 iova=0x19dc00000 len=2048K flags=0x1 (DO_NOT_FREE: pinned by -m)</span>
-<span class="hl">  seg 2: va=0x100600000 iova=0x19de00000 len=2048K flags=0x1 (DO_NOT_FREE: pinned by -m)</span>
-<span class="hl">  seg 3: va=0x100800000 iova=0x19e400000 len=2048K flags=0x1 (DO_NOT_FREE: pinned by -m)</span>
-<span class="hl">  seg 4: va=0x100a00000 iova=0x19e600000 len=2048K flags=0x1 (DO_NOT_FREE: pinned by -m)</span>
-<span class="hl">  seg 5: va=0x100c00000 iova=0x19e000000 len=2048K flags=0x1 (DO_NOT_FREE: pinned by -m)</span>
-<span class="hl">  seg 6: va=0x100e00000 iova=0x19e800000 len=2048K flags=0x1 (DO_NOT_FREE: pinned by -m)</span>
-<span class="hl">  seg 7: va=0x101000000 iova=0x19ea00000 len=2048K flags=0x1 (DO_NOT_FREE: pinned by -m)</span>
-<span class="hl">  seg 8: va=0x101200000 iova=0x19f600000 len=2048K flags=0x1 (DO_NOT_FREE: pinned by -m)</span>
-<span class="hl">  seg 9: va=0x101400000 iova=0x19fa00000 len=2048K flags=0x1 (DO_NOT_FREE: pinned by -m)</span>
-<span class="hl">  seg 10: va=0x101600000 iova=0x19f800000 len=2048K flags=0x1 (DO_NOT_FREE: pinned by -m)</span>
-<span class="hl">  seg 11: va=0x101800000 iova=0x122a00000 len=2048K flags=0x1 (DO_NOT_FREE: pinned by -m)</span>
-<span class="hl">  seg 12: va=0x101a00000 iova=0x123600000 len=2048K flags=0x1 (DO_NOT_FREE: pinned by -m)</span>
-<span class="hl">  seg 13: va=0x101c00000 iova=0x19d800000 len=2048K flags=0x1 (DO_NOT_FREE: pinned by -m)</span>
-<span class="hl">  seg 14: va=0x101e00000 iova=0x19ec00000 len=2048K flags=0x1 (DO_NOT_FREE: pinned by -m)</span>
-<span class="hl">  seg 15: va=0x102000000 iova=0x19ee00000 len=2048K flags=0x1 (DO_NOT_FREE: pinned by -m)</span>
-<span class="hl">  ... 16 segments, 10 of 15 neighbours are NOT adjacent in IOVA</span>
+<span class="hl">  seg 0: va=0x100200000 iova=0x19c800000 len=2048K flags=0x1 (DO_NOT_FREE: pinned by -m)</span>
+<span class="hl">  seg 1: va=0x100400000 iova=0x19c600000 len=2048K flags=0x1 (DO_NOT_FREE: pinned by -m)</span>
+<span class="hl">  seg 2: va=0x100600000 iova=0x19ce00000 len=2048K flags=0x1 (DO_NOT_FREE: pinned by -m)</span>
+<span class="hl">  seg 3: va=0x100800000 iova=0x19ee00000 len=2048K flags=0x1 (DO_NOT_FREE: pinned by -m)</span>
+<span class="hl">  seg 4: va=0x100a00000 iova=0x19e400000 len=2048K flags=0x1 (DO_NOT_FREE: pinned by -m)</span>
+<span class="hl">  seg 5: va=0x100c00000 iova=0x1a1200000 len=2048K flags=0x1 (DO_NOT_FREE: pinned by -m)</span>
+<span class="hl">  seg 6: va=0x100e00000 iova=0x1a1400000 len=2048K flags=0x1 (DO_NOT_FREE: pinned by -m)</span>
+<span class="hl">  seg 7: va=0x101000000 iova=0x19f400000 len=2048K flags=0x1 (DO_NOT_FREE: pinned by -m)</span>
+<span class="hl">  seg 8: va=0x101200000 iova=0x1a2000000 len=2048K flags=0x1 (DO_NOT_FREE: pinned by -m)</span>
+<span class="hl">  seg 9: va=0x101400000 iova=0x19f600000 len=2048K flags=0x1 (DO_NOT_FREE: pinned by -m)</span>
+<span class="hl">  seg 10: va=0x101600000 iova=0x122c00000 len=2048K flags=0x1 (DO_NOT_FREE: pinned by -m)</span>
+<span class="hl">  seg 11: va=0x101800000 iova=0x19ea00000 len=2048K flags=0x1 (DO_NOT_FREE: pinned by -m)</span>
+<span class="hl">  seg 12: va=0x101a00000 iova=0x1a2800000 len=2048K flags=0x1 (DO_NOT_FREE: pinned by -m)</span>
+<span class="hl">  seg 13: va=0x101c00000 iova=0x19e200000 len=2048K flags=0x1 (DO_NOT_FREE: pinned by -m)</span>
+<span class="hl">  seg 14: va=0x101e00000 iova=0x19c200000 len=2048K flags=0x1 (DO_NOT_FREE: pinned by -m)</span>
+<span class="hl">  seg 15: va=0x102000000 iova=0x1a0200000 len=2048K flags=0x1 (DO_NOT_FREE: pinned by -m)</span>
+<span class="hl">  ... 16 segments, 14 of 15 neighbours are NOT adjacent in IOVA</span>
 
 contiguous in VA (says nothing about IOVA):
-<span class="hl">  VA-contiguous run: va=0x100200000 len=32 MB (first iova=0x19da00000)</span>
+<span class="hl">  VA-contiguous run: va=0x100200000 len=32 MB (first iova=0x19c800000)</span>
 
-<span class="hl">rte_mem_virt2memseg(0x1021fdb80) -&gt; page va=0x102000000 iova=0x19ee00000</span>
+<span class="hl">rte_mem_virt2memseg(0x1021fdb80) -&gt; page va=0x102000000 iova=0x1a0200000</span>
 
 rte_memzone_reserve_aligned(&quot;dma_ring&quot;, 3 MB, RTE_MEMZONE_IOVA_CONTIG):
-<span class="hl">  OK: va=0x101efd000 iova=0x19ecfd000 len=3145728 page=2048K</span>
+<span class="hl">  OK: va=0x100cff000 iova=0x1a12ff000 len=3145728 page=2048K</span>
 <span class="hl">  same size without IOVA_CONTIG: OK</span></pre>
 </div></div>
       <div class="tab-panel" data-tab="tries"><div class="terminal" data-copy>
@@ -914,7 +917,7 @@ rte_memzone_reserve_aligned(&quot;dma_ring&quot;, 3 MB, RTE_MEMZONE_IOVA_CONTIG)
 <span class="hl">  same size without IOVA_CONTIG: OK</span></pre>
 </div></div>
     </div>
-    <p class="output-caption">In PA mode a VA neighbour need not have the next physical address: it can be <em>lower</em> than the page before it (the kernel often hands out free hugepages from the top down), and there are gaps where other programs hold pages. Adjacent, but in the wrong order, does not help. In this capture of the <code>-m 32</code> run, 5 of the 15 VA neighbours happen to be ascending physical neighbours too; the 3 MB zone landed on pages 14 and 15 (<code>iova=0x19ecfd000</code> spans them), the highest such pair, because the heap carves blocks from the top. How many pairs exist is pure luck: it changes on every run (the widget above always shows the capture embedded on this page), and another run on this machine found no such pair at all and failed. When the heap grows page by page (no <code>-m</code>), the reservation failed with <code>ENOMEM</code> 5 out of 5 times, with plenty of memory free. With <code>--iova-mode=va</code> every IOVA equals its VA and it always works, and without the flag the same 3 MB always works, because only the CPU needs to see it. Never rely on luck; ask for what you need, and prefer VA mode.</p>
+    <p class="output-caption">In PA mode a VA neighbour need not have the next physical address: it can be <em>lower</em> than the page before it (the kernel often hands out free hugepages from the top down), and there are gaps where other programs hold pages. Adjacent, but in the wrong order, does not help. In this capture of the <code>-m 32</code> run, 1 of the 15 VA neighbours happen to be ascending physical neighbours too; the 3 MB zone landed on pages 5 and 6 (<code>iova=0x1a12ff000</code> spans them), the highest such pair, because the heap carves blocks from the top. How many pairs exist is pure luck: it changes on every run (the widget above always shows the capture embedded on this page), and another run on this machine found no such pair at all and failed. When the heap grows page by page (no <code>-m</code>), the reservation failed with <code>ENOMEM</code> 5 out of 5 times, with plenty of memory free. With <code>--iova-mode=va</code> every IOVA equals its VA and it always works, and without the flag the same 3 MB always works, because only the CPU needs to see it. Never rely on luck; ask for what you need, and prefer VA mode.</p>
 
     <div class="callout pitfall"><div class="callout-title">Pitfall: <code>rte_malloc</code> memory is not IOVA-contiguous</div><p>A block from <code>rte_malloc</code> is only VA-contiguous. If a device will DMA across it as one range, reserve a memzone with <code>RTE_MEMZONE_IOVA_CONTIG</code> (that is what PMDs do for descriptor rings, ch23), or keep each DMA buffer inside one page, which is what mempools arrange for mbufs (ch6).</p></div>
 
@@ -1062,7 +1065,13 @@ umount &quot;$MNT&quot;
     <p class="w-note">The numbers follow the real run 5a below: the heap starts with one 2 MB page, <code>rte_zmalloc(5 MB)</code> maps three more (6144 KB, one ALLOC event), and <code>rte_free</code> unmaps them again.</p>
     <div class="code-block">
   <div class="code-head"><span class="file">code/memseg_walk.c</span><span class="lang">C</span></div>
-<pre data-lines data-start="25"><code class="language-c">/* rte_memseg_list_walk() callback: one line per memseg list. */
+<pre data-lines data-start="25"><code class="language-c">
+#include &lt;rte_eal.h&gt;
+#include &lt;rte_errno.h&gt;
+#include &lt;rte_memory.h&gt;
+#include &lt;rte_memzone.h&gt;
+
+/* rte_memseg_list_walk() callback: one line per memseg list. */
 static int msl_cb(const struct rte_memseg_list *msl, void *arg)
 {
 	(void)arg;
@@ -1098,13 +1107,7 @@ static int ms_cb(const struct rte_memseg_list *msl, const struct rte_memseg *ms,
 }
 
 /* rte_memseg_contig_walk(): runs of pages that are contiguous in VA. */
-static int contig_cb(const struct rte_memseg_list *msl, const struct rte_memseg *ms,
-		     size_t len, void *arg)
-{
-	(void)msl; (void)arg;
-	printf(&quot;  VA-contiguous run: va=%p len=%zu MB (first iova=0x%&quot; PRIx64 &quot;)\n&quot;,
-	       ms-&gt;addr, len &gt;&gt; 20, ms-&gt;iova);
-	return 0;</code></pre>
+static int contig_cb(const struct rte_memseg_list *msl, const struct rte_memseg *ms,</code></pre>
 </div>
     <div class="terminal" data-copy>
   <div class="term-bar"><span class="title">code/expected_output.txt</span></div>
@@ -1144,7 +1147,7 @@ rte_memzone_reserve_aligned(&quot;dma_ring&quot;, 3 MB, RTE_MEMZONE_IOVA_CONTIG)
 <span class="hl">  OK: va=0x101d93000 iova=0x101d93000 len=3145728 page=4K</span>
 <span class="hl">  same size without IOVA_CONTIG: OK</span></pre>
 </div>
-    <p class="output-caption">With <code>--no-huge</code> the list has 4 KB slots and all 8192 are used from the start: the whole <code>-m 32</code> is mapped at once and every 4 KB page is its own memseg. <code>rte_memseg_contig_walk()</code> reports runs that are contiguous in <em>VA</em>; compare the PA run above, where the single 32 MB VA run had 10 IOVA breaks.</p>
+    <p class="output-caption">With <code>--no-huge</code> the list has 4 KB slots and all 8192 are used from the start: the whole <code>-m 32</code> is mapped at once and every 4 KB page is its own memseg. <code>rte_memseg_contig_walk()</code> reports runs that are contiguous in <em>VA</em>; compare the PA run above, where the single 32 MB VA run had 14 IOVA breaks.</p>
 
     <h3 id="heap-internals">12.2 The malloc heap: split, merge, grow, shrink</h3>
     <p>Each heap (<code>struct malloc_heap</code>, <code>lib/eal/common/malloc_heap.h</code>) is a list of <span class="key-term">elements</span> in address order. Every element starts with a <code>struct malloc_elem</code> header (<code>malloc_elem.h</code>): neighbour pointers, its memseg list, a state (FREE, BUSY or PAD) and its size. Free elements also sit on one of 13 free lists by size class (powers of 4 from 256 bytes: <code>malloc_elem_free_list_index()</code>). Allocation (<code>malloc_elem_alloc()</code> in <code>malloc_elem.c</code>) takes the new block from the <strong>end</strong> of a free element, so the free element only shrinks and keeps its place; if alignment leaves a gap in front too small to be a free element, the gap becomes a PAD header that points to the real one. Freeing merges with free neighbours, so two free elements are never adjacent, and whole pages that are free and not pinned by <code>-m</code> are unmapped. Step through it, predicting first.</p>
@@ -1209,13 +1212,13 @@ A. memory event callbacks
 C. external heap on 4 MB of mmap()ed memory
   rte_malloc_heap_create = 0
   rte_malloc_heap_memory_add(4 MB, page 4K, no IOVAs):
-<span class="hl">    [mem event] ALLOC addr=0x7f1570a00000 len=4096 KB</span>
+<span class="hl">    [mem event] ALLOC addr=0x7fa8f1400000 len=4096 KB</span>
     = 0
 <span class="hl">  heap socket id = 256, external = 1</span>
-  rte_malloc_socket(1000, socket 256) = 0x7f1570dffc00, inside our mmap: yes
+  rte_malloc_socket(1000, socket 256) = 0x7fa8f17ffc00, inside our mmap: yes
 <span class="hl">  rte_malloc_virt2iova = 0xffffffffffffffff (RTE_BAD_IOVA: no IOVA given)</span>
   remove memory + destroy heap:
-<span class="hl">    [mem event] FREE  addr=0x7f1570a00000 len=4096 KB</span>
+<span class="hl">    [mem event] FREE  addr=0x7fa8f1400000 len=4096 KB</span>
     = 0</pre>
 </div></div>
       <div class="tab-panel" data-tab="b"><div class="terminal" data-copy>
@@ -1240,13 +1243,13 @@ A. memory event callbacks
 C. external heap on 4 MB of mmap()ed memory
   rte_malloc_heap_create = 0
   rte_malloc_heap_memory_add(4 MB, page 4K, no IOVAs):
-<span class="hl">    [mem event] ALLOC addr=0x7f4114800000 len=4096 KB</span>
+<span class="hl">    [mem event] ALLOC addr=0x7fda29400000 len=4096 KB</span>
     = 0
 <span class="hl">  heap socket id = 256, external = 1</span>
-  rte_malloc_socket(1000, socket 256) = 0x7f4114bffc00, inside our mmap: yes
+  rte_malloc_socket(1000, socket 256) = 0x7fda297ffc00, inside our mmap: yes
 <span class="hl">  rte_malloc_virt2iova = 0xffffffffffffffff (RTE_BAD_IOVA: no IOVA given)</span>
   remove memory + destroy heap:
-<span class="hl">    [mem event] FREE  addr=0x7f4114800000 len=4096 KB</span>
+<span class="hl">    [mem event] FREE  addr=0x7fda29400000 len=4096 KB</span>
     = 0</pre>
 </div></div>
       <div class="tab-panel" data-tab="c"><div class="terminal" data-copy>
@@ -1273,7 +1276,7 @@ C. external heap on 4 MB of mmap()ed memory
   rte_malloc_heap_memory_add(4 MB, page 4K, no IOVAs):
     = 0
 <span class="hl">  heap socket id = 256, external = 1</span>
-  rte_malloc_socket(1000, socket 256) = 0x7f6e751ffc00, inside our mmap: yes
+  rte_malloc_socket(1000, socket 256) = 0x7f51eadffc00, inside our mmap: yes
 <span class="hl">  rte_malloc_virt2iova = 0xffffffffffffffff (RTE_BAD_IOVA: no IOVA given)</span>
   remove memory + destroy heap:
     = 0</pre>
@@ -1302,7 +1305,7 @@ C. external heap on 4 MB of mmap()ed memory
   rte_malloc_heap_memory_add(4 MB, page 4K, no IOVAs):
     = 0
 <span class="hl">  heap socket id = 256, external = 1</span>
-  rte_malloc_socket(1000, socket 256) = 0x7f2c92bffc00, inside our mmap: yes
+  rte_malloc_socket(1000, socket 256) = 0x7f915e9ffc00, inside our mmap: yes
 <span class="hl">  rte_malloc_virt2iova = 0xffffffffffffffff (RTE_BAD_IOVA: no IOVA given)</span>
   remove memory + destroy heap:
     = 0
@@ -1321,7 +1324,18 @@ C. external heap on 4 MB of mmap()ed memory
     <p>Neither step tells a <em>device</em> anything. With an IOMMU, the device can only reach pages that were mapped for it, and EAL maps only its own pages. For external memory that is a second, explicit step: <code>rte_dev_dma_map(dev, va, iova, len)</code> (<code>lib/eal/include/rte_dev.h</code>). It checks that the device is probed, that the bus has a <code>dma_map</code> hook and that the memory was registered, then calls the bus. On PCI with VFIO that creates the IOMMU mapping. Since 26.11 the <code>rte_vfio_*</code> functions are internal, so this is the only public way (ch23). Our VM has no VFIO device, so <code>extmem_dma.c</code> runs it on three virtual devices and shows what the API checks.</p>
     <div class="code-block">
   <div class="code-head"><span class="file">code/extmem_dma.c</span><span class="lang">C</span></div>
-<pre data-lines data-start="96" data-hl="96,109,113,121-122,124-126,130"><code class="language-c">	struct rte_device *devs[RTE_MAX_ETHPORTS] = { NULL }; /* NULL = info_get failed */
+<pre data-lines data-start="96" data-hl="96,109,113,121-122,124-126,130"><code class="language-c">	if (va == MAP_FAILED) {
+		perror(&quot;mmap&quot;);
+		close_all();
+		return 1;
+	}
+	/* In VA mode the device address IS the virtual address. In PA mode we
+	 * would have to fill an IOVA table from /proc/self/pagemap. */
+	uint64_t iova = (uint64_t)(uintptr_t)va;
+	printf(&quot;external region va=%p len=%u KB, iova used=0x%&quot; PRIx64 &quot;\n\n&quot;, va, REGION &gt;&gt; 10, iova);
+
+	uint16_t port;
+	struct rte_device *devs[RTE_MAX_ETHPORTS] = { NULL }; /* NULL = info_get failed */
 
 	printf(&quot;step 0: rte_dev_dma_map BEFORE registering the memory\n&quot;);
 	RTE_ETH_FOREACH_DEV(port) {
@@ -1352,18 +1366,7 @@ C. external heap on 4 MB of mmap()ed memory
 		try_map(&quot;registered:&quot;, devs[port], va, iova, REGION);
 		try_map(&quot;len = 0:&quot;, devs[port], va, iova, 0);
 		r = rte_dev_dma_unmap(devs[port], va, iova, REGION);
-		printf(&quot;    %-30s rte_dev_dma_unmap = %d\n&quot;, &quot;undo:&quot;, r);
-	}
-
-	r = rte_extmem_unregister(va, REGION);
-	printf(&quot;\nstep 3: rte_extmem_unregister = %d\n&quot;, r);
-	RTE_ETH_FOREACH_DEV(port) {
-		if (devs[port] == NULL)
-			continue;
-		try_map(&quot;after unregister:&quot;, devs[port], va, iova, REGION);
-		break;
-	}
-	munmap(va, REGION);</code></pre>
+		printf(&quot;    %-30s rte_dev_dma_unmap = %d\n&quot;, &quot;undo:&quot;, r);</code></pre>
 </div>
     <div class="terminal" data-copy>
   <div class="term-bar"><span class="title">code/expected_output.txt</span></div>
@@ -1374,7 +1377,7 @@ configure port 0 (creates the socket) = 0
 VIRTIO_DRIVER: virtio_user_dev_init_mac(): ($PWD/x.sock) No valid MAC in devargs or device, use random
 rte_dev_probe(&quot;net_virtio_user0...&quot;) = 0
 IOVA mode VA, 3 ports
-external region va=0x7efe91000000 len=2048 KB, iova used=0x7efe91000000
+external region va=0x7efe87c00000 len=2048 KB, iova used=0x7efe87c00000
 
 <span class="hl">step 0: rte_dev_dma_map BEFORE registering the memory</span>
   port 0 net_vhost0        driver=net_vhost        bus=vdev
@@ -1418,7 +1421,7 @@ step 3: rte_extmem_unregister = 0
       <li><strong>Mixing <code>free()</code> and <code>rte_free()</code></strong>: heap corruption or a crash, sometimes much later.</li>
       <li><strong><code>rte_malloc</code> on the fast path</strong>: a lock and a list search per packet. Use mempools (ch6).</li>
       <li><strong>Allocating inside a memory event callback</strong>: deadlock on the hotplug lock.</li>
-      <li><strong>Benchmarking with <code>--no-huge</code></strong>: Section 2 measured about 4.4&times; more cycles per load on a page-hopping workload. Use hugepages for any number you publish.</li>
+      <li><strong>Benchmarking with <code>--no-huge</code></strong>: Section 2 measured about 3.9&times; more cycles per load on a page-hopping workload. Use hugepages for any number you publish.</li>
       <li><strong>PA mode as non-root</strong>: forcing <code>--iova-mode=pa</code> when physical addresses cannot be read (non-root, or <code>--no-huge</code>) fails init (E8). Without the flag EAL silently picks VA instead (<code>lib/eal/linux/eal.c</code>), and init succeeds; the danger comes later, because a real NIC can only use VA-mode IOVAs through an IOMMU with VFIO. Without one it would DMA to the wrong addresses.</li>
     </ul>
 
@@ -1471,7 +1474,7 @@ step 3: rte_extmem_unregister = 0
       <div class="review-card"><div class="rq">A program prints "Detected 0 ports" although you passed <code>--vdev=net_null0</code>. Which chapter's lesson applies, and what is the likely cause?</div><details><summary>Reveal</summary><p>ch2: the static link dropped the driver constructors because the <code>-Wl,--whole-archive</code> bracket from <code>pkg-config --libs --static</code> was lost.</p></details></div>
       <div class="review-card"><div class="rq"><code>./app -l 0-1 --no-pci --count 3</code>: what happens?</div><details><summary>Reveal</summary><p>The EAL parser sees <code>--count</code>, does not know it, and the process exits. Application options go after <code>--</code> (ch2, and E2 in Section 11).</p></details></div>
       <div class="review-card"><div class="rq">Two DPDK programs, both without <code>--file-prefix</code>, both with hugepages. What happens to the second?</div><details><summary>Reveal</summary><p>It fails with "Cannot create lock on '/var/run/dpdk/rte/config'" (E3). Use unique prefixes or <code>--in-memory</code>.</p></details></div>
-      <div class="review-card"><div class="rq">Your benchmark runs with <code>--no-huge</code>. Will the numbers transfer to production?</div><details><summary>Reveal</summary><p>No: with 4 KB pages every page hop can cost a TLB miss; Section 2 measured 50.1 against 11.3 cycles per load. Measure with hugepages (and the methodology of ch3, deepened in ch22).</p></details></div>
+      <div class="review-card"><div class="rq">Your benchmark runs with <code>--no-huge</code>. Will the numbers transfer to production?</div><details><summary>Reveal</summary><p>No: with 4 KB pages every page hop can cost a TLB miss; Section 2 measured 43.7 against 11.3 cycles per load. Measure with hugepages (and the methodology of ch3, deepened in ch22).</p></details></div>
     </div>
 
     <!-- ============================================================ exercises -->
@@ -1486,10 +1489,11 @@ step 3: rte_extmem_unregister = 0
 <span class="dim">EAL: Multi-process socket /var/run/dpdk/ch04-ex1/mp_socket</span>
 <span class="dim">EAL: Selected IOVA mode &#x27;VA&#x27;</span>
 <span class="hl">100 x rte_malloc(1024): heap_allocsz grew by 115200 bytes</span>
-<span class="hl">  per object: 1152 bytes = 1024 usable + 128 overhead (12.5%)</span>
+<span class="hl">  per object: 1152 bytes = 1024 usable + 128 overhead (12.5% of usable)</span>
+  requested 1024, usable 1024: 0 bytes lost to cache-line rounding
   alloc_count 1 -&gt; 101, free elements 1 -&gt; 1
   neighbours are 1152 bytes apart</pre>
-</div><p>Each 1 KB block costs 1152 bytes: 1024 usable plus a 128-byte header (the cache-aligned <code>malloc_elem</code> is two 64-byte lines in 26.11), 12.5% overhead. All 100 blocks came out of one free element, which only shrank (free elements: 1 before, 1 after).</p></details>
+</div><p>Each 1 KB block costs 1152 bytes: 1024 usable plus a 128-byte header (the cache-aligned <code>malloc_elem</code> is two 64-byte lines in 26.11), 12.5% of the usable size. All 100 blocks came out of one free element, which only shrank (free elements: 1 before, 1 after). Other sizes add a second cost, rounding up to a cache line, which the program prints on its own line: <code>-- 100 1</code> gives 192 bytes per object (1 requested, 64 usable, so 63 bytes of rounding, plus the 128-byte header), and <code>-- 100 4000</code> gives 4160 (4032 usable, 32 of rounding, plus 128).</p></details>
     </div>
     <div class="exercise">
       <div class="box-title">Exercise 2 <span class="tag medium">medium</span> -m is a floor</div>
@@ -1520,7 +1524,7 @@ after rte_free:  32 MB (pages above the -m floor are returned)</pre>
     <div class="exercise">
       <div class="box-title">Exercise 4 <span class="tag stretch">stretch</span> Why descriptor rings need IOVA_CONTIG</div>
       <p>A NIC queue's descriptor ring is programmed with one base address and a length. Explain, with the PA-mode output of <code>memseg_walk</code>, what the NIC would overwrite if the driver reserved a 4 MB ring with plain <code>rte_malloc</code> in PA mode. Then explain why the same code is safe in VA mode. ch23 shows the real ring set-up in a PMD.</p>
-      <details><summary>Hint</summary><p>The NIC computes <code>base + i * 16</code> for descriptor <i>i</i>. Past the first 2 MB, that address is the physical frame <em>after</em> the first page, which may belong to somebody else: in the capture, VA page 1 sits 2 MB <em>below</em> VA page 0.</p></details>
+      <details><summary>Hint</summary><p>The NIC computes <code>base + i * 16</code> for descriptor <i>i</i>. Past the first 2 MB, that address is the physical frame <em>after</em> the first page, which in PA mode is often not the next VA page. In the capture of run 3a, VA page 0 is at IOVA 0x19c800000 and VA page 1 at 0x19c600000, 2 MB below it. A ring that starts in page 0 and runs past its end makes the NIC write at 0x19ca00000, which is not one of our pages at all, so the NIC would write into memory owned by another process or the kernel.</p></details>
     </div>
     <div class="exercise">
       <div class="box-title">Exercise 5 <span class="tag medium">medium</span> Catalogue a new startup error</div>
@@ -1532,7 +1536,7 @@ after rte_free:  32 MB (pages above the -m floor are returned)</pre>
     <section class="summary-box">
       <div class="box-title">Summary</div>
       <ul>
-        <li>A NIC writes packets to an IOVA; your code reads them through a VA. DPDK memory is pinned, translated cheaply (hugepages, measured 50.1 vs 11.3 cycles per load here) and recorded with its IOVA so drivers can hand it to devices.</li>
+        <li>A NIC writes packets to an IOVA; your code reads them through a VA. DPDK memory is pinned, translated cheaply (hugepages, measured 43.7 vs 11.3 cycles per load here) and recorded with its IOVA so drivers can hand it to devices.</li>
         <li>Hugepages are reserved in a kernel pool and used through hugetlbfs files or memfd. <code>-m</code> pins a minimum, <code>--numa-limit</code> caps, <code>--in-memory</code> leaves nothing behind, <code>--no-huge</code> is for tests. A unique <code>--file-prefix</code> keeps processes apart.</li>
         <li><code>rte_malloc</code> and friends are libc-like, cache-line aligned, NUMA-aware, and for set-up time only; each block has a 128-byte header. Memzones are named heap blocks that anyone can look up.</li>
         <li>IOVA mode is PA (physical addresses, root, contiguity is luck) or VA (IOMMU, recommended). Ask for <code>RTE_MEMZONE_IOVA_CONTIG</code> when a device needs one range.</li>
@@ -1719,7 +1723,7 @@ window.CH04_ERRORS = [
   "re": "rte_malloc_socket.*NULL"
  }
 ];
-window.CH04_SEGS = [{"va": "0x100200000", "iova": "0x19da00000"}, {"va": "0x100400000", "iova": "0x19dc00000"}, {"va": "0x100600000", "iova": "0x19de00000"}, {"va": "0x100800000", "iova": "0x19e400000"}, {"va": "0x100a00000", "iova": "0x19e600000"}, {"va": "0x100c00000", "iova": "0x19e000000"}, {"va": "0x100e00000", "iova": "0x19e800000"}, {"va": "0x101000000", "iova": "0x19ea00000"}, {"va": "0x101200000", "iova": "0x19f600000"}, {"va": "0x101400000", "iova": "0x19fa00000"}, {"va": "0x101600000", "iova": "0x19f800000"}, {"va": "0x101800000", "iova": "0x122a00000"}, {"va": "0x101a00000", "iova": "0x123600000"}, {"va": "0x101c00000", "iova": "0x19d800000"}, {"va": "0x101e00000", "iova": "0x19ec00000"}, {"va": "0x102000000", "iova": "0x19ee00000"}];
+window.CH04_SEGS = [{"va": "0x100200000", "iova": "0x19c800000"}, {"va": "0x100400000", "iova": "0x19c600000"}, {"va": "0x100600000", "iova": "0x19ce00000"}, {"va": "0x100800000", "iova": "0x19ee00000"}, {"va": "0x100a00000", "iova": "0x19e400000"}, {"va": "0x100c00000", "iova": "0x1a1200000"}, {"va": "0x100e00000", "iova": "0x1a1400000"}, {"va": "0x101000000", "iova": "0x19f400000"}, {"va": "0x101200000", "iova": "0x1a2000000"}, {"va": "0x101400000", "iova": "0x19f600000"}, {"va": "0x101600000", "iova": "0x122c00000"}, {"va": "0x101800000", "iova": "0x19ea00000"}, {"va": "0x101a00000", "iova": "0x1a2800000"}, {"va": "0x101c00000", "iova": "0x19e200000"}, {"va": "0x101e00000", "iova": "0x19c200000"}, {"va": "0x102000000", "iova": "0x1a0200000"}];
 </script>
 <script src="chapter.js"></script>
 </body>

@@ -59,11 +59,31 @@
 
 #define LCORE 1
 
+/* Status column: some power calls return a negative errno (-ENODEV,
+ * -ENOTSUP...), but rte_power_init() and rte_power_uncore_init() return a
+ * plain -1 for "failed", which is NOT -EPERM. So strerror() only for rc < -1.
+ */
+static const char *
+status(int rc)
+{
+	if (rc >= 0)
+		return "OK";
+	if (rc == -1)
+		return "failed (plain -1)";
+	return strerror(-rc);
+}
+
 static void
 show(const char *call, int rc, const char *why)
 {
-	printf("  %-52s -> %4d %-22s %s\n", call, rc,
-	       rc < 0 ? strerror(-rc) : "OK", why);
+	printf("  %-52s -> %4d %-22s %s\n", call, rc, status(rc), why);
+}
+
+/* like show(), but the explanation depends on whether the call failed */
+static void
+show2(const char *call, int rc, const char *why_ok, const char *why_fail)
+{
+	show(call, rc, rc < 0 ? why_fail : why_ok);
 }
 
 int
@@ -115,8 +135,8 @@ main(int argc, char **argv)
 		show(call, rc, rc == 1 ? "supported" : "no driver (and no sysfs)");
 	}
 	rc = rte_power_init(LCORE);
-	show("rte_power_init(1)  (auto-detect env)", rc,
-	     "no env could be initialised");
+	show2("rte_power_init(1)  (auto-detect env)", rc,
+	      "a cpufreq env was initialised", "no env could be initialised");
 	if (rc == 0) {
 		rc = rte_power_freq_up(LCORE);
 		show("rte_power_freq_up(1)", rc, "");
@@ -152,10 +172,11 @@ main(int argc, char **argv)
 	}
 	rte_log_set_level_pattern("lib.power*", RTE_LOG_INFO);
 	rc = rte_power_set_uncore_env(RTE_UNCORE_PM_ENV_AUTO_DETECT);
-	show("rte_power_set_uncore_env(AUTO_DETECT)", rc, "no uncore driver to probe");
+	show2("rte_power_set_uncore_env(AUTO_DETECT)", rc,
+	      "an uncore driver was found", "no uncore driver to probe");
 	rc = rte_power_uncore_init(0, 0);
-	show("rte_power_uncore_init(pkg 0, die 0)", rc,
-	     "no uncore env was set");
+	show2("rte_power_uncore_init(pkg 0, die 0)", rc,
+	      "uncore frequency control ready", "no uncore env was set");
 
 	printf("3. PM QoS resume latency (lib/power/rte_power_qos.h)\n");
 	lat_before = rte_power_qos_get_cpu_resume_latency(LCORE);
@@ -185,9 +206,11 @@ main(int argc, char **argv)
 		uint64_t until = rte_get_tsc_cycles() + rte_get_tsc_hz() / 1000;
 
 		rc = rte_power_monitor(&pmc, until);
-		show("rte_power_monitor(&word, now+1ms)", rc, "UMONITOR/UMWAIT missing");
+		show2("rte_power_monitor(&word, now+1ms)", rc,
+		      "woke up (UMONITOR/UMWAIT)", "UMONITOR/UMWAIT missing");
 		rc = rte_power_pause(until);
-		show("rte_power_pause(now+1ms)", rc, "TPAUSE missing");
+		show2("rte_power_pause(now+1ms)", rc, "woke up (TPAUSE)",
+		      "TPAUSE missing");
 	}
 
 	printf("5. PMD power management (lib/power/rte_power_pmd_mgmt.h), port 0 = net_ring0\n");
@@ -204,10 +227,16 @@ main(int argc, char **argv)
 		snprintf(call, sizeof(call),
 			 "rte_power_ethdev_pmgmt_queue_enable(1,0,0,%s)", mode_name[e]);
 		rc = rte_power_ethdev_pmgmt_queue_enable(LCORE, 0, 0, e);
-		show(call, rc, e == RTE_POWER_MGMT_TYPE_MONITOR ?
-		     "no WAITPKG (or no get_monitor_addr)" :
-		     e == RTE_POWER_MGMT_TYPE_PAUSE ? "falls back to rte_pause loop" :
-		     "needs a cpufreq driver (rte_power_init)");
+		show2(call, rc,
+		      e == RTE_POWER_MGMT_TYPE_MONITOR ? "UMONITOR/UMWAIT on the Rx ring" :
+		      e == RTE_POWER_MGMT_TYPE_PAUSE ?
+		      (intr.power_pause ? "TPAUSE between empty polls" :
+		       "falls back to rte_pause loop") :
+		      "frequency follows the load",
+		      e == RTE_POWER_MGMT_TYPE_MONITOR ?
+		      "no WAITPKG (or no get_monitor_addr)" :
+		      e == RTE_POWER_MGMT_TYPE_PAUSE ? "pause mode refused" :
+		      "needs a cpufreq driver (rte_power_init)");
 		if (rc == 0)
 			rte_power_ethdev_pmgmt_queue_disable(LCORE, 0, 0);
 	}
@@ -217,7 +246,8 @@ main(int argc, char **argv)
 
 	printf("6. Hardware counters (lib/pmu/rte_pmu.h)\n");
 	rc = rte_pmu_init();
-	show("rte_pmu_init()", rc, "guest has no usable PMU / perf_event access");
+	show2("rte_pmu_init()", rc, "PMU events available",
+	      "guest has no usable PMU / perf_event access");
 	if (rc == 0) {
 		rc = rte_pmu_add_event("cpu-cycles");
 		show("rte_pmu_add_event(\"cpu-cycles\")", rc, "");

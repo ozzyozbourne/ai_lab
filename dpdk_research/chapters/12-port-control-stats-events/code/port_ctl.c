@@ -63,7 +63,8 @@ matrix(void)
 		uint32_t ptypes[64];
 		int rc[RTE_DIM(cols)];
 
-		struct rte_ether_addr orig;
+		struct rte_ether_addr orig, now;
+		int rm_rc;
 
 		if (rte_eth_dev_info_get(port, &di) != 0)
 			continue;
@@ -87,7 +88,8 @@ matrix(void)
 
 		/* restore what we changed so Part 2 starts clean */
 		rte_eth_dev_default_mac_addr_set(port, &orig);
-		rte_eth_dev_mac_addr_remove(port, &extra);
+		rm_rc = rte_eth_dev_mac_addr_remove(port, &extra);
+		rte_eth_macaddr_get(port, &now);
 		rte_eth_promiscuous_enable(port);
 		rte_eth_allmulticast_disable(port);
 		rte_eth_dev_set_mtu(port, RTE_ETHER_MTU);
@@ -101,6 +103,23 @@ matrix(void)
 				printf(" %-11s", rcname(rc[i]));
 		}
 		printf("\n");
+		/*
+		 * Lesson from net_ring: its default MAC is all zeros and it has a
+		 * single MAC slot (max_mac_addrs = 1). mac_addr_add() looks for a
+		 * free slot by searching for the zero address, finds slot 0 and
+		 * silently REPLACES the default MAC. The remove then fails with
+		 * -EADDRINUSE ("Cannot remove default MAC address") and, because
+		 * mac_set is -ENOTSUP, the original cannot be restored.
+		 */
+		if (!rte_is_same_ether_addr(&orig, &now)) {
+			char o[RTE_ETHER_ADDR_FMT_SIZE], n[RTE_ETHER_ADDR_FMT_SIZE];
+
+			rte_ether_format_addr(o, sizeof(o), &orig);
+			rte_ether_format_addr(n, sizeof(n), &now);
+			printf("  ^ port %u: default MAC was %s, now %s: mac_add "
+			       "overwrote slot 0 (max_mac_addrs=%u); mac_addr_remove -> %s\n",
+			       port, o, n, di.max_mac_addrs, rcname(rm_rc));
+		}
 	}
 	printf("(numbers = counts: supported ptypes, xstats, freed mbufs, aggregated ports)\n");
 }

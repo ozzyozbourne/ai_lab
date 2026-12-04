@@ -107,13 +107,14 @@ else
 fi
 
 echo; echo "########## 10. dpdk-dma sample: forward packets, copying each one with dmadev"
-echo "# two net_null ports, one dma_skeleton per port; stopped by SIGINT after 5 s; last report shown"
+echo "# two net_null ports, one dma_skeleton per port; stopped by SIGINT after 5 s; last full report shown (from \"Statistics for port 0\")"
 echo
 E=$DPDK_SRC/build/examples
 echo "\$ \$DPDK_SRC/build/examples/dpdk-dma -l 0-3 $EAL -m 512 --file-prefix=ch27-dmafwd --vdev=net_null0 --vdev=net_null1 --vdev=dma_skeleton0,lcore=2 --vdev=dma_skeleton1,lcore=3 -- -p 0x3 -q 1 -c hw"
 timeout -s INT -k 5 5 stdbuf -oL "$E/dpdk-dma" -l 0-3 $EAL -m 512 --file-prefix=ch27-dmafwd \
 	--vdev=net_null0 --vdev=net_null1 --vdev=dma_skeleton0,lcore=2 --vdev=dma_skeleton1,lcore=3 \
-	-- -p 0x3 -q 1 -c hw 2>&1 | sed 's/\x1b\[[0-9;]*[a-zA-Z]//g' | tr '\r' '\n' | grep -v '^$' | tail -n 32
+	-- -p 0x3 -q 1 -c hw 2>&1 | sed 's/\x1b\[[0-9;]*[a-zA-Z]//g' | tr '\r' '\n' | grep -v '^$' \
+	| tac | sed '/^Statistics for port 0 /q' | tac   # last full report: from its port 0 header to the end
 echo "[exit status ${PIPESTATUS[0]}: 124 = stopped by SIGINT from timeout, as intended]"
 
 echo

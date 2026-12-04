@@ -171,6 +171,11 @@ int main(int argc, char **argv)
 	struct rte_mbuf *c2 = rte_pktmbuf_clone(em, clone_pool);
 	if (c1 == NULL || c2 == NULL)
 		rte_exit(EXIT_FAILURE, "clone of em failed\n");
+	/* attach() copies em's ol_flags (EXTERNAL) and bumps shinfo; it does
+	 * NOT set RTE_MBUF_F_INDIRECT, so RTE_MBUF_CLONED(c1) is false. */
+	printf("c1: HAS_EXTBUF=%d CLONED(INDIRECT)=%d buf_addr==ext %d\n",
+	       RTE_MBUF_HAS_EXTBUF(c1) ? 1 : 0, RTE_MBUF_CLONED(c1) ? 1 : 0,
+	       c1->buf_addr == ext);
 	printf("2 clones: shinfo refcnt=%u, em mbuf refcnt=%u (clones of an extbuf "
 	       "count in shinfo, not in em)\n",
 	       rte_mbuf_ext_refcnt_read(shinfo), rte_mbuf_refcnt_read(em));

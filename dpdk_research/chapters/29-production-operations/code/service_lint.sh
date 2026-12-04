@@ -19,6 +19,7 @@ systemd-analyze verify ./dpdk-app.service 2>&1; echo "[exit status $?]"
 echo
 echo "\$ systemd-analyze verify <copy with ExecStart paths pointing at this folder>"
 sed -e "s#/usr/local/libexec/dpdk-app/prestart.sh#$PWD/prestart.sh#" \
+    -e "s#/usr/local/libexec/dpdk-app/telemetry_share.sh#$PWD/telemetry_share.sh#" \
     -e "s#/usr/local/bin/hello_dpdk#$PWD/hello_dpdk#" dpdk-app.service > "$T/dpdk-app.service"
 systemd-analyze verify "$T/dpdk-app.service" 2>&1; echo "[exit status $?]"
 

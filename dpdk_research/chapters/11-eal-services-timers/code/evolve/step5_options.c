@@ -183,10 +183,17 @@ cmd_show_parsed(void *parsed, struct cmdline *cl, void *data)
 			       rte_atomic_load_explicit(&burst, rte_memory_order_relaxed));
 	} else {
 		int s = rte_atomic_load_explicit(&ka_state, rte_memory_order_relaxed);
+		/*
+		 * The raw state races with the worker: a ping clears the flag
+		 * (MISSING) and a healthy worker re-marks it (ALIVE) at any
+		 * moment, so either one means "healthy" (see step 3's ka_healthy()).
+		 */
+		bool healthy = s == RTE_KA_STATE_ALIVE || s == RTE_KA_STATE_MISSING;
 
-		cmdline_printf(cl, "lcore %u keepalive state after last ping: %s%s, "
+		cmdline_printf(cl, "lcore %u keepalive: %s (raw state after last ping: %s)%s, "
 			       "failure callbacks so far: %u\n",
-			       fwd_lcore, ka_name(s), stall_req ? " (stalled)" : "",
+			       fwd_lcore, healthy ? "healthy" : "NOT healthy", ka_name(s),
+			       stall_req ? " (stalled)" : "",
 			       rte_atomic_load_explicit(&ka_deaths, rte_memory_order_relaxed));
 	}
 }
@@ -522,12 +529,13 @@ main(int argc, char **argv)
 	rte_timer_init(&ka_tim);
 	rte_timer_init(&snap_tim);
 	rte_timer_init(&stall_tim);
-	rte_timer_reset(&ka_tim, hz / 1000 * cfg.ka_ms, PERIODICAL, svc_lcore, ka_ping, ka);
-	rte_timer_reset(&snap_tim, hz / 1000 * cfg.interval_ms, PERIODICAL, svc_lcore,
-			snapshot_cb, NULL);
+	app_check(rte_timer_reset(&ka_tim, hz / 1000 * cfg.ka_ms, PERIODICAL, svc_lcore,
+				  ka_ping, ka), "rte_timer_reset(ka)");
+	app_check(rte_timer_reset(&snap_tim, hz / 1000 * cfg.interval_ms, PERIODICAL,
+				  svc_lcore, snapshot_cb, NULL), "rte_timer_reset(snapshot)");
 	if (cfg.stall_after)
-		rte_timer_reset(&stall_tim, hz * cfg.stall_after, SINGLE, svc_lcore,
-				stall_cb, NULL);
+		app_check(rte_timer_reset(&stall_tim, hz * cfg.stall_after, SINGLE, svc_lcore,
+					  stall_cb, NULL), "rte_timer_reset(stall)");
 
 	memset(&spec, 0, sizeof(spec));
 	snprintf(spec.name, sizeof(spec.name), "ch11_housekeeping");

@@ -11,7 +11,10 @@
  * and reports the writer's per-update latency for both.
  *
  * The defer queue needs more slots, because freed configs wait in it for
- * their grace period: we size the pool at NSLOTS and the dq at NSLOTS too.
+ * their grace period. Rule: pool >= dq size + objects in use. We size the
+ * pool at NSLOTS and the dq at NSLOTS too; that is safe because one slot is
+ * always the live config (cur), so at most NSLOTS - 1 old configs can ever
+ * be waiting in the dq, and an enqueue never finds it full.
  *
  * Run: ./rcu_dq -l 0-3 --no-pci --no-huge -m 64 --file-prefix=ch14-rcudq
  */

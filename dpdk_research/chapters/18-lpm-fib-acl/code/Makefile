@@ -36,11 +36,11 @@ $(TOOLS):
 	@echo "DPDK_SRC is not set: cannot build $@"; false
 else
 dpdk-test-fib: $(DPDK_SRC)/app/test-fib/main.c
-	$(CC) -O2 -DALLOW_EXPERIMENTAL_API -I$(DPDK_SRC)/lib/eal/linux/include \
+	$(CC) -O2 -Wall -DALLOW_EXPERIMENTAL_API -I$(DPDK_SRC)/lib/eal/linux/include \
 		$(shell $(PKGCONF) --cflags libdpdk) $< -o $@ $(LDLIBS)
 
 dpdk-test-acl: $(DPDK_SRC)/app/test-acl/main.c
-	$(CC) -O2 -DALLOW_EXPERIMENTAL_API \
+	$(CC) -O2 -Wall -DALLOW_EXPERIMENTAL_API \
 		$(shell $(PKGCONF) --cflags libdpdk) $< -o $@ $(LDLIBS)
 endif
 

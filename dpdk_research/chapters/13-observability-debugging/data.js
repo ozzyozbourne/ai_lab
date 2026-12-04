@@ -2,59 +2,60 @@
 window.CH13_DATA = {
  "lab_promisc": {
   "cmd": "$ promisc_off/lab -l 0 --no-pci --no-huge -m 128 --file-prefix=ch13-dbg-promisc --vdev=net_tap0,iface=ch13tap1",
-  "symptom": "port MAC DE:14:38:50:A0:95, promiscuous=0, service MAC 02:13:00:00:00:fe\nt=1.25s: app received 5 frames so far (sent 105)\napp received 10 of 210 frames (200 service + 10 broadcast sent)",
-  "fixed": "$ promisc_off/lab_fixed -l 0 --no-pci --no-huge -m 128 --file-prefix=ch13-dbg-promisc --vdev=net_tap0,iface=ch13tap1\nmac_addr_add(service MAC) -> 0\nport MAC EA:13:35:C8:CC:AC, promiscuous=0, service MAC 02:13:00:00:00:fe\nt=1.25s: app received 105 frames so far (sent 105)\napp received 210 of 210 frames (200 service + 10 broadcast sent)",
+  "symptom": "port MAC 12:C2:01:07:59:51, promiscuous=0, service MAC 02:13:00:00:00:fe\nt=1.25s: app received 5 frames so far (sent 105)\napp received 10 of 210 frames (200 service + 10 broadcast sent)",
+  "fixed": "$ promisc_off/lab_fixed -l 0 --no-pci --no-huge -m 128 --file-prefix=ch13-dbg-promisc --vdev=net_tap0,iface=ch13tap1\nmac_addr_add(service MAC) -> 0\nport MAC 3E:A3:5C:7A:84:63, promiscuous=0, service MAC 02:13:00:00:00:fe\nt=1.25s: app received 105 frames so far (sent 105)\napp received 210 of 210 frames (200 service + 10 broadcast sent)",
   "diags": [
    [
     "python3 -I ../tq.py ch13-dbg-promisc /ethdev/stats,0 ipackets ierrors imissed",
-    "{\"/ethdev/stats,0\": {\"ipackets\": 6, \"ierrors\": 0, \"imissed\": 0}}"
+    "{\"/ethdev/stats\": {\"ipackets\": 6, \"ierrors\": 0, \"imissed\": 0}}"
    ],
    [
     "python3 -I ../tq.py ch13-dbg-promisc /ethdev/info,0 mac_addr promiscuous all_multicast",
-    "{\"/ethdev/info,0\": {\"mac_addr\": \"DE:14:38:50:A0:95\", \"promiscuous\": 0, \"all_multicast\": 0}}"
+    "{\"/ethdev/info\": {\"mac_addr\": \"12:C2:01:07:59:51\", \"promiscuous\": 0, \"all_multicast\": 0}}"
    ],
    [
     "python3 -I ../tq.py ch13-dbg-promisc /ethdev/macs,0",
-    "{\"/ethdev/macs,0\": [\"DE:14:38:50:A0:95\"]}"
+    "{\"/ethdev/macs\": [\"12:C2:01:07:59:51\"]}"
    ],
    [
     "ip -d link show ch13tap1 (kernel side)",
-    "    link/ether de:14:38:50:a0:95 brd ff:ff:ff:ff:ff:ff promiscuity 0  allmulti 0 "
+    "    link/ether 12:c2:01:07:59:51 brd ff:ff:ff:ff:ff:ff promiscuity 0  allmulti 0 "
    ]
   ]
  },
  "lab_mtu": {
   "cmd": "$ mtu_noscatter/lab -l 0 --no-pci --no-huge -m 128 --file-prefix=ch13-dbg-mtu --vdev=net_tap0,iface=ch13tap2",
   "symptom": "dev_info: max_rx_pktlen=16128 max_mtu=65535, SCATTER supported, mbuf data room 2048\nport init: mtu=1500 offloads=0x0 -> 0\nkernel sent 10 frames of 9014 bytes; app received 0 frames, 0 bytes (0 per frame), 0.0 mbufs per frame; ierrors=10\nFAIL: frames lost or truncated",
-  "fixed": "$ mtu_noscatter/lab_fixed -l 0 --no-pci --no-huge -m 128 --file-prefix=ch13-dbg-mtu --vdev=net_tap0,iface=ch13tap2\n--- diag: python3 -I ../tq.py ch13-dbg-mtu /ethdev/info,0 mtu scattered_rx rx_offloads\n{\"/ethdev/info,0\": {\"mtu\": 9000, \"scattered_rx\": 0, \"rx_offloads\": [\"SCATTER\"]}}\ndev_info: max_rx_pktlen=16128 max_mtu=65535, SCATTER supported, mbuf data room 2048\nport init: mtu=9000 offloads=0x2000 -> 0\nkernel sent 10 frames of 9014 bytes; app received 10 frames, 90140 bytes (9014 per frame), 5.0 mbufs per frame; ierrors=0\nPASS: frames complete",
-  "extra": "what net_tap logs with rxmode.mtu=9000 but no SCATTER flag (warning only):\ntestpmd: Warning: max-pkt-len (9018) is greater than mbuf size (2176) without scattered Rx enabled\nTAP: tap_rx_queue_setup(): net_tap0: MTU 9000 requires 5 scatter segments, but offload not set",
+  "fixed": "$ mtu_noscatter/lab_fixed -l 0 --no-pci --no-huge -m 128 --file-prefix=ch13-dbg-mtu --vdev=net_tap0,iface=ch13tap2\n--- diag: python3 -I ../tq.py ch13-dbg-mtu /ethdev/info,0 mtu scattered_rx rx_offloads\n{\"/ethdev/info\": {\"mtu\": 9000, \"scattered_rx\": 0, \"rx_offloads\": [\"SCATTER\"]}}\ndev_info: max_rx_pktlen=16128 max_mtu=65535, SCATTER supported, mbuf data room 2048\nport init: mtu=9000 offloads=0x2000 -> 0\nkernel sent 10 frames of 9014 bytes; app received 10 frames, 90140 bytes (9014 per frame), 5.0 mbufs per frame; ierrors=0\nPASS: frames complete",
+  "extra": "what testpmd and net_tap log with max-pkt-len 9018 but no SCATTER flag (warning only):\n$ dpdk-testpmd -l 0-1 --no-pci --no-huge -m 128 --file-prefix=ch13-dbg-mtu --vdev=net_tap0,iface=ch13tap2 -- --total-num-mbufs=4096 --max-pkt-len=9018 --stats-period 1 | grep -m2 -E 'scatter|TAP'\ntestpmd: Warning: max-pkt-len (9018) is greater than mbuf size (2176) without scattered Rx enabled\nTAP: tap_rx_queue_setup(): net_tap0: MTU 9000 requires 5 scatter segments, but offload not set",
   "diags": [
    [
     "python3 -I ../tq.py ch13-dbg-mtu /ethdev/stats,0 ipackets ierrors imissed",
-    "{\"/ethdev/stats,0\": {\"ipackets\": 0, \"ierrors\": 10, \"imissed\": 0}}"
+    "{\"/ethdev/stats\": {\"ipackets\": 0, \"ierrors\": 10, \"imissed\": 0}}"
    ],
    [
     "python3 -I ../tq.py ch13-dbg-mtu /ethdev/info,0 mtu rx_mbuf_size_min scattered_rx rx_offloads",
-    "{\"/ethdev/info,0\": {\"mtu\": 1500, \"rx_mbuf_size_min\": 2176, \"scattered_rx\": 0, \"rx_offloads\": []}}"
+    "{\"/ethdev/info\": {\"mtu\": 1500, \"rx_mbuf_size_min\": 2176, \"scattered_rx\": 0, \"rx_offloads\": []}}"
    ]
   ]
  },
  "lab_leak": {
   "cmd": "$ leak/lab -l 0 --no-pci --no-huge -m 128 --file-prefix=ch13-dbg-leak --vdev=net_null0 --vdev=net_null1",
   "symptom": "t=0.5s in_use=8160/8191 avail=31  rx=8160 rx_nombuf=0 dropped=8160\nt=1.0s in_use=8160/8191 avail=31  rx=8160 rx_nombuf=0 dropped=8160\nt=1.5s in_use=8160/8191 avail=31  rx=8160 rx_nombuf=0 dropped=8160\nt=2.0s in_use=8160/8191 avail=31  rx=8160 rx_nombuf=0 dropped=8160\nt=2.5s in_use=8160/8191 avail=31  rx=8160 rx_nombuf=0 dropped=8160",
-  "fixed": "$ leak/lab_fixed -l 0 --no-pci --no-huge -m 128 --file-prefix=ch13-dbg-leak --vdev=net_null0 --vdev=net_null1\nt=0.5s in_use=0/8191 avail=8191  rx=49215712 rx_nombuf=0 dropped=49215712\nt=1.0s in_use=0/8191 avail=8191  rx=103016480 rx_nombuf=0 dropped=103016480\nt=1.5s in_use=0/8191 avail=8191  rx=159147520 rx_nombuf=0 dropped=159147520\nt=2.0s in_use=0/8191 avail=8191  rx=214495040 rx_nombuf=0 dropped=214495040\nt=2.5s in_use=0/8191 avail=8191  rx=270477408 rx_nombuf=0 dropped=270477408",
+  "fixed": "$ leak/lab_fixed -l 0 --no-pci --no-huge -m 128 --file-prefix=ch13-dbg-leak --vdev=net_null0 --vdev=net_null1\nt=0.5s in_use=0/8191 avail=8191  rx=55941952 rx_nombuf=0 dropped=55941952\nt=1.0s in_use=0/8191 avail=8191  rx=111341952 rx_nombuf=0 dropped=111341952\nt=1.5s in_use=0/8191 avail=8191  rx=167096992 rx_nombuf=0 dropped=167096992\nt=2.0s in_use=0/8191 avail=8191  rx=223063904 rx_nombuf=0 dropped=223063904\nt=2.5s in_use=0/8191 avail=8191  rx=279041920 rx_nombuf=0 dropped=279041920",
   "diags": [
    [
     "python3 -I ../tq.py ch13-dbg-leak /mempool/info,lab_pool size populated_size common_pool_count total_cache_count",
-    "{\"/mempool/info,lab_pool\": {\"size\": 8191, \"populated_size\": 8191, \"common_pool_count\": 31, \"total_cache_count\": 0}}"
+    "{\"/mempool/info\": {\"size\": 8191, \"populated_size\": 8191, \"common_pool_count\": 31, \"total_cache_count\": 0}}"
    ],
    [
     "python3 -I ../tq.py ch13-dbg-leak /ethdev/stats,0 ipackets rx_nombuf",
-    "{\"/ethdev/stats,0\": {\"ipackets\": 8160, \"rx_nombuf\": 0}}"
+    "{\"/ethdev/stats\": {\"ipackets\": 8160, \"rx_nombuf\": 0}}"
    ],
    [
     "python3 -I ../tq.py ch13-dbg-leak /ethdev/stats,0 ipackets rx_nombuf",
-    "{\"/ethdev/stats,0\": {\"ipackets\": 8160, \"rx_nombuf\": 0}}"
+    "{\"/ethdev/stats\": {\"ipackets\": 8160, \"rx_nombuf\": 0}}",
+    "(again, 0.5 s later)"
    ]
   ]
  },
@@ -65,41 +66,41 @@ window.CH13_DATA = {
   "diags": [
    [
     "python3 -I ../tq.py ch13-dbg-dfree /mempool/info,lab_pool size common_pool_count total_cache_count",
-    "{\"/mempool/info,lab_pool\": {\"size\": 511, \"common_pool_count\": 321, \"total_cache_count\": 0}}"
+    "{\"/mempool/info\": {\"size\": 511, \"common_pool_count\": 321, \"total_cache_count\": 0}}"
    ]
   ]
  },
  "lab_twolc": {
   "cmd": "$ two_lcores_one_queue/lab -l 0-2 --no-pci --no-huge -m 128 --file-prefix=ch13-dbg-2lc --vdev=net_ring0 --vdev=net_ring1",
-  "symptom": "injected 256 frames on port 0\n2 lcores forwarding, both on port 0 queue 0\napp counted 1925920 RX, the PMD counted 1013376 (DIFFERENT)\nin_use before drain: 256\ndrained 0 mbufs (expected 256), 0 duplicates\nin_use after drain: 256 -> FAIL",
-  "fixed": "$ two_lcores_one_queue/lab_fixed -l 0-2 --no-pci --no-huge -m 128 --file-prefix=ch13-dbg-2lc --vdev=net_ring0 --vdev=net_ring1\ninjected 256 frames on port 0 and 256 on port 1\n2 lcores forwarding, one port each\napp counted 974169888 RX, the PMD counted 974169888 (equal)\nin_use before drain: 512\ndrained 512 mbufs (expected 512), 0 duplicates\nin_use after drain: 0 -> PASS",
+  "symptom": "injected 256 frames on port 0\n2 lcores forwarding, both on port 0 queue 0\napp counted 137120 RX, the PMD counted 79744 (DIFFERENT)\nin_use before drain: 256\ndrained 0 mbufs (expected 256), 0 duplicates\nin_use after drain: 256 -> FAIL",
+  "fixed": "$ two_lcores_one_queue/lab_fixed -l 0-2 --no-pci --no-huge -m 128 --file-prefix=ch13-dbg-2lc --vdev=net_ring0 --vdev=net_ring1\ninjected 256 frames on port 0 and 256 on port 1\n2 lcores forwarding, one port each\napp counted 962979136 RX, the PMD counted 962979136 (equal)\nin_use before drain: 512\ndrained 512 mbufs (expected 512), 0 duplicates\nin_use after drain: 0 -> PASS",
   "diags": [
    [
     "python3 -I ../tq.py ch13-dbg-2lc /ethdev/stats,0 ipackets opackets",
-    "{\"/ethdev/stats,0\": {\"ipackets\": 1013376, \"opackets\": 1013984}}"
+    "{\"/ethdev/stats\": {\"ipackets\": 79744, \"opackets\": 80864}}"
    ],
    [
     "python3 -I ../tq.py ch13-dbg-2lc /mempool/info,lab_pool size common_pool_count",
-    "{\"/mempool/info,lab_pool\": {\"size\": 2047, \"common_pool_count\": 1791}}"
+    "{\"/mempool/info\": {\"size\": 2047, \"common_pool_count\": 1791}}"
    ],
    [
     "python3 -I ../tq.py ch13-dbg-2lc /eal/lcore/info,1 lcore_id role cpuset",
-    "{\"/eal/lcore/info,1\": {\"lcore_id\": 1, \"role\": \"RTE\", \"cpuset\": [1]}}"
+    "{\"/eal/lcore/info\": {\"lcore_id\": 1, \"role\": \"RTE\", \"cpuset\": [1]}}"
    ]
   ]
  },
- "maps_huge": "== 1. mappings of a live panic_demo (-m 32 hugepages), from /proc/<pid>/smaps\n   EAL VA reservation (dd)               3 mappings    65504.0 MB\n   anon private                         31 mappings      118.8 MB\n   file private (binary, libs)         155 mappings       55.4 MB\n   file shared (/run/dpdk fbarray)       3 mappings        1.7 MB\n   hugetlb shared (DPDK memory)         16 mappings       32.0 MB",
- "maps_nohuge": "== 1. mappings of a live panic_demo (--no-huge -m 64), from /proc/<pid>/smaps\n   EAL VA reservation (dd)               2 mappings        0.0 MB\n   anon private                         32 mappings      118.7 MB\n   anon shared (memfd)                   1 mappings       64.0 MB\n   file private (binary, libs)         155 mappings       55.4 MB\n   file shared (/run/dpdk fbarray)       3 mappings        1.0 MB",
+ "maps_huge": "== 1. mappings of a live panic_demo (-m 32 hugepages), from /proc/<pid>/smaps\n   EAL VA reservation (dd)               3 mappings    65504.0 MB\n   anon PROT_NONE (arenas, guards)       5 mappings       63.9 MB\n   anon private                         26 mappings       54.9 MB\n   file private (binary, libs)         155 mappings       55.4 MB\n   file shared (/run/dpdk fbarray)       3 mappings        1.7 MB\n   hugetlb shared (DPDK memory)         16 mappings       32.0 MB",
+ "maps_nohuge": "== 1. mappings of a live panic_demo (--no-huge -m 64), from /proc/<pid>/smaps\n   EAL VA reservation (dd)               2 mappings        0.0 MB\n   anon PROT_NONE (arenas, guards)       5 mappings       63.9 MB\n   anon private                         26 mappings       54.8 MB\n   anon shared (memfd)                   1 mappings       64.0 MB\n   file private (binary, libs)         155 mappings       55.4 MB\n   file shared (/run/dpdk fbarray)       3 mappings        1.0 MB",
  "cores": "   A filter=0x33  core apparent   56.1 MB, on disk    3.0 MB\n   B filter=0x73  core apparent   88.1 MB, on disk   35.0 MB\n   C filter=0x7f  core apparent  144.1 MB, on disk   91.0 MB\n   D filter=0x33  core apparent  119.9 MB, on disk   66.9 MB",
- "gdb_A": "-- core A\n   [Current thread is 1 (Thread 0x... (LWP 20024))]\n   #6  0x...df93 in check_and_maybe_panic (m=0x1020fb840, do_panic=true) at panic_demo.c:62\n   62\t\t\trte_panic(\"corrupted mbuf %p from pool %s: %s\\n\",\n   $1 = (struct rte_mbuf *) 0x1020fb840\n   $2 = 0\n   Cannot access memory at address 0x0\n   0x0:\t<error: Cannot access memory at address 0x0>",
- "gdb_B": "-- core B\n   [Current thread is 1 (Thread 0x... (LWP 20043))]\n   #6  0x...8f93 in check_and_maybe_panic (m=0x102120840, do_panic=true) at panic_demo.c:62\n   62\t\t\trte_panic(\"corrupted mbuf %p from pool %s: %s\\n\",\n   $1 = (struct rte_mbuf *) 0x102120840\n   $2 = 4000\n   $3 = \"ch13_panic_pool\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\"\n   0x102120940:\t\"CH13-MARKER-PAYLOAD\"",
- "gdb_C": "-- core C\n   [Current thread is 1 (Thread 0x... (LWP 20062))]\n   #6  0x...af93 in check_and_maybe_panic (m=0x102158040, do_panic=true) at panic_demo.c:62\n   62\t\t\trte_panic(\"corrupted mbuf %p from pool %s: %s\\n\",\n   $1 = (struct rte_mbuf *) 0x102158040\n   $2 = 4000\n   $3 = \"ch13_panic_pool\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\"\n   0x102158140:\t\"CH13-MARKER-PAYLOAD\"",
- "gdb_D": "-- core D\n   [Current thread is 1 (Thread 0x... (LWP 20081))]\n   #6  0x...7f93 in check_and_maybe_panic (m=0x103eee040, do_panic=true) at panic_demo.c:62\n   62\t\t\trte_panic(\"corrupted mbuf %p from pool %s: %s\\n\",\n   $1 = (struct rte_mbuf *) 0x103eee040\n   $2 = 4000\n   $3 = \"ch13_panic_pool\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\"\n   0x103eee140:\t\"CH13-MARKER-PAYLOAD\"",
- "watcher": "Time         /ch13/stats.busy_polls /ethdev/stats,0.ipackets\n01:19:20                      20012                   640480\n01:19:21                      20015                   640512\n01:19:22                      20015                   640448",
- "tel_stats": "{\"/ch13/stats\": {\"worker_lcore\": 1, \"uptime_ms\": 1115, \"busy_polls\": 22312, \"idle_polls\": 41427281, \"port0\": {\"rx\": 713984, \"tx\": 713984, \"drop\": 0}, \"port1\": {\"rx\": 713984, \"tx\": 713984, \"drop\": 0}}}",
- "tel_usage": "{\"/eal/lcore/usage\": {\"lcore_ids\": [1], \"total_cycles\": [3012991066], \"busy_cycles\": [40017086], \"usage_ratio\": [\"1.33%\"]}}",
+ "gdb_A": "-- core A\n   [Current thread is 1 (Thread 0x... (LWP 473))]\n   #6  0x...bf93 in check_and_maybe_panic (m=0x1020c4040, do_panic=true) at panic_demo.c:62\n   62\t\t\trte_panic(\"corrupted mbuf %p from pool %s: %s\\n\",\n   $1 = (struct rte_mbuf *) 0x1020c4040\n   $2 = 0\n   Cannot access memory at address 0x0\n   0x0:\t<error: Cannot access memory at address 0x0>",
+ "gdb_B": "-- core B\n   [Current thread is 1 (Thread 0x... (LWP 492))]\n   #6  0x...1f93 in check_and_maybe_panic (m=0x1020fb840, do_panic=true) at panic_demo.c:62\n   62\t\t\trte_panic(\"corrupted mbuf %p from pool %s: %s\\n\",\n   $1 = (struct rte_mbuf *) 0x1020fb840\n   $2 = 4000\n   $3 = \"ch13_panic_pool\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\"\n   0x1020fb940:\t\"CH13-MARKER-PAYLOAD\"",
+ "gdb_C": "-- core C\n   [Current thread is 1 (Thread 0x... (LWP 511))]\n   #6  0x...ef93 in check_and_maybe_panic (m=0x1020d6840, do_panic=true) at panic_demo.c:62\n   62\t\t\trte_panic(\"corrupted mbuf %p from pool %s: %s\\n\",\n   $1 = (struct rte_mbuf *) 0x1020d6840\n   $2 = 4000\n   $3 = \"ch13_panic_pool\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\"\n   0x1020d6940:\t\"CH13-MARKER-PAYLOAD\"",
+ "gdb_D": "-- core D\n   [Current thread is 1 (Thread 0x... (LWP 530))]\n   #6  0x...5f93 in check_and_maybe_panic (m=0x10408d040, do_panic=true) at panic_demo.c:62\n   62\t\t\trte_panic(\"corrupted mbuf %p from pool %s: %s\\n\",\n   $1 = (struct rte_mbuf *) 0x10408d040\n   $2 = 4000\n   $3 = \"ch13_panic_pool\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\"\n   0x10408d140:\t\"CH13-MARKER-PAYLOAD\"",
+ "watcher": "Time         /ch13/stats.busy_polls /ethdev/stats,0.ipackets\n05:10:46                      20013                   640512\n05:10:47                      20014                   640448\n05:10:48                      20015                   640448",
+ "tel_stats": "{\"/ch13/stats\": {\"worker_lcore\": 1, \"uptime_ms\": 1113, \"busy_polls\": 22264, \"idle_polls\": 42818206, \"port0\": {\"rx\": 712480, \"tx\": 712480, \"drop\": 0}, \"port1\": {\"rx\": 712480, \"tx\": 712480, \"drop\": 0}}}",
+ "tel_usage": "{\"/eal/lcore/usage\": {\"lcore_ids\": [1], \"total_cycles\": [3006552962], \"busy_cycles\": [42581484], \"usage_ratio\": [\"1.42%\"]}}",
  "tel_null": "{\"/ch13/nothing\": null}",
- "hello": "hello: {'version': 'DPDK 26.11.0', 'pid': 19520, 'max_output_len': 16384}",
+ "hello": "hello: {'version': 'DPDK 26.11.0', 'pid': 32357, 'max_output_len': 16384}",
  "errors": [
   {
    "msg": "EAL: lcore 7 unavailable",
@@ -284,5 +285,5 @@ window.CH13_DATA = {
    "phase": "core"
   }
  ],
- "logdp": "cycles per iteration, 10000000 iterations x 5 runs (median [min..max]):\n  empty loop                    5.21 [5.19..5.22]\n  + RTE_LOG_DP(DEBUG) (gone)    5.19 [5.19..5.21]\n  + RTE_LOG(DEBUG) (run-time)  14.51 [14.36..14.57]"
+ "logdp": "cycles per iteration, 10000000 iterations x 5 runs (median [min..max]):\n  empty loop                    5.20 [5.19..5.21]\n  + RTE_LOG_DP(DEBUG) (gone)    5.20 [5.19..5.20]\n  + RTE_LOG(DEBUG) (run-time)  14.56 [14.52..14.62]"
 };

@@ -8,6 +8,7 @@
 <link rel="stylesheet" href="../../assets/course.css">
 <style>
   /* ---- chapter 17 specific ---- */
+  .ch17-formula { text-transform: none; font-style: italic; letter-spacing: 0; }
   .svg-box.ck-full { fill: var(--c4-soft); stroke: var(--c4); stroke-width: 2; }
   .svg-box.ck-free { fill: var(--c2-soft); stroke: var(--c2); stroke-width: 2.5; }
   .lf-bucket { fill: var(--surface); stroke: var(--border); stroke-width: 1; }
@@ -167,11 +168,11 @@
     <figure class="diagram">
       <div class="scroll-x"><svg style="min-width:600px" viewBox="0 0 720 150" role="img" aria-labelledby="f-key-t">
         <title id="f-key-t">Byte layout of the 16-byte flow key: source IP, destination IP, ports, protocol and three zero padding bytes</title>
-        <text class="svg-label small muted" x="20" y="20">byte</text>
+        <text class="svg-label small muted" x="692" y="20" text-anchor="end">byte offset</text>
         <g class="bit-cell">
-        <text class="svg-label small center mono" x="62" y="20">0</text><text class="svg-label small center mono" x="230" y="20">4</text>
-        <text class="svg-label small center mono" x="398" y="20">8</text><text class="svg-label small center mono" x="482" y="20">10</text>
-        <text class="svg-label small center mono" x="566" y="20">12</text><text class="svg-label small center mono" x="608" y="20">13</text>
+        <text class="svg-label small center mono" x="41" y="20">0</text><text class="svg-label small center mono" x="209" y="20">4</text>
+        <text class="svg-label small center mono" x="377" y="20">8</text><text class="svg-label small center mono" x="461" y="20">10</text>
+        <text class="svg-label small center mono" x="545" y="20">12</text><text class="svg-label small center mono" x="587" y="20">13</text>
         </g>
         <rect class="svg-box c3" x="20" y="30" width="168" height="44" rx="2"/>
         <text class="svg-label center" x="104" y="46">src_ip (4)</text>
@@ -223,7 +224,7 @@ static int parse(struct rte_mbuf *m, struct flow_key *k)
     <p>A table is created once, from a parameter struct (<code class="src-path">lib/hash/rte_hash.h</code>):</p>
     <div class="code-block">
       <div class="code-head"><span class="file">code/flow_table.c (create)</span><span class="lang">C</span></div>
-<pre data-lines data-start="148"><code class="language-c">	struct rte_hash_parameters hp = {
+<pre data-lines data-start="153" data-hl="165,166,167"><code class="language-c">	struct rte_hash_parameters hp = {
 		.name = "flow_table",
 		.entries = MAX_FLOWS,
 		.key_len = sizeof(struct flow_key),
@@ -232,7 +233,12 @@ static int parse(struct rte_mbuf *m, struct flow_key *k)
 		.socket_id = (int)rte_socket_id(),
 		.extra_flag = RTE_HASH_EXTRA_FLAGS_EXT_TABLE,	/* never -ENOSPC below entries */
 	};
-	struct rte_hash *h = rte_hash_create(&amp;hp);</code></pre>
+	struct rte_hash *h = rte_hash_create(&amp;hp);
+	if (h == NULL)
+		rte_exit(EXIT_FAILURE, "rte_hash_create: %s\n", rte_strerror(rte_errno));
+	/* Every position is &lt; rte_hash_max_key_id(h): make sure stats[] covers it. */
+	if (rte_hash_max_key_id(h) &lt; 0 ||
+	    (uint32_t)rte_hash_max_key_id(h) &gt; RTE_DIM(stats))</code></pre>
     </div>
     <div class="table-wrap">
       <table class="compact">
@@ -250,7 +256,7 @@ static int parse(struct rte_mbuf *m, struct flow_key *k)
     </div>
 
     <h3 id="positions">Positions: the table gives you an index</h3>
-    <p>Most calls return a <span class="key-term">position</span>: a number in <code>[0, entries)</code> that is unique to the key while the key is in the table. <code>rte_hash_add_key()</code> returns it, <code>rte_hash_lookup()</code> returns the same number for the same key, and <code>rte_hash_del_key()</code> returns it one last time. You can keep your per-flow data in a plain array indexed by position. There are also <code>_data</code> variants that store and return a <code>void *</code> per key, when you would rather allocate per-flow objects.</p>
+    <p>Most calls return a <span class="key-term">position</span>: a non-negative number that is unique to the key while the key is in the table. <code>rte_hash_add_key()</code> returns it, <code>rte_hash_lookup()</code> returns the same number for the same key, and <code>rte_hash_del_key()</code> returns it one last time. You can keep your per-flow data in a plain array indexed by position. How big must that array be? Ask the table: positions are always smaller than <code>rte_hash_max_key_id(h)</code>, so an array of <code>rte_hash_max_key_id(h)</code> elements is always large enough. For a table created without <code>RTE_HASH_EXTRA_FLAGS_MULTI_WRITER_ADD</code> that value is exactly <code>entries</code> and positions are in <code>[0, entries)</code>. With that flag the key store has extra slots for the per-lcore caches (section 7) and <code>rte_hash_add_key()</code> can return positions far above <code>entries</code>; an array of <code>entries</code> elements would then be overrun. (Despite its name, the function returns one more than the largest position: key-store slot 0 is a dummy, and position = slot - 1.) There are also <code>_data</code> variants that store and return a <code>void *</code> per key, when you would rather allocate per-flow objects.</p>
 
     <figure class="diagram">
       <div class="scroll-x"><svg style="min-width:600px" viewBox="0 0 720 270" role="img" aria-labelledby="f-anat-t">
@@ -266,8 +272,8 @@ static int parse(struct rte_mbuf *m, struct flow_key *k)
         <text class="svg-label small mono" x="330" y="38">alt bucket = (prim ^ sig) &amp; bucket_bitmask</text>
         <text class="svg-label small" x="330" y="56">index bits = log2(buckets); above 65,536 buckets</text>
         <text class="svg-label small" x="330" y="70">they reach into the sig bits (dashed)</text>
-        <path class="svg-arrow c1" d="M305,46 L200,82"/>
-        <text class="svg-label small bold" x="20" y="76">bucket array (one 64-byte cache line each)</text>
+        <path class="svg-arrow c1" d="M300,46 L300,66 L232,66 L232,82"/>
+        <text class="svg-label small bold" x="20" y="76">bucket array (64 B lines)</text>
         <rect class="svg-box c7" x="20" y="84" width="96" height="34" rx="2"/>
         <text class="svg-label center small" x="68" y="96">sig_current[8]</text><text class="svg-label center small mono" x="68" y="110">16 B</text>
         <rect class="svg-box c7" x="116" y="84" width="150" height="34" rx="2"/>
@@ -306,7 +312,7 @@ static int parse(struct rte_mbuf *m, struct flow_key *k)
     <p>The program reads packets from <code>net_pcap</code>. For each burst it parses up to 32 keys, looks them all up with one <code>rte_hash_lookup_bulk()</code> call, adds the misses, and bumps counters by position. At the end <code>rte_hash_iterate()</code> walks the table and the top 10 flows are printed.</p>
     <div class="code-block">
       <div class="code-head"><span class="file">code/flow_table.c (the burst loop)</span><span class="lang">C</span></div>
-<pre data-lines data-start="181" data-hl="183,192,199"><code class="language-c">		/* 2. one bulk lookup for the whole burst */
+<pre data-lines data-start="191" data-hl="193,202,209"><code class="language-c">		/* 2. one bulk lookup for the whole burst */
 		if (nk &gt; 0) {
 			rte_hash_lookup_bulk(h, kp, nk, pos);
 			bulk_calls++;
@@ -378,7 +384,7 @@ top 10 flows (of 64)                       pos   packets     bytes
 
     <!-- ===================================================== 4 -->
     <h2 id="cuckoo"><span class="sec-num">4</span>Inside the table: cuckoo hashing</h2>
-    <p>An ordinary hash table puts a key in one bucket and chains or probes when the bucket is full. Long chains make a lookup cost unpredictable, which is poison for a packet budget of a few hundred cycles. <span class="key-term">Cuckoo hashing</span> gives every key exactly <strong>two</strong> candidate buckets, so a lookup reads at most two buckets, always. When both are full on insert, the table makes room by moving an existing entry to <em>its</em> other bucket, like the cuckoo chick pushing an egg out of the nest.</p>
+    <p>An ordinary hash table puts a key in one bucket and chains or probes when the bucket is full. Long chains make a lookup cost unpredictable, which is poison for a packet budget of a few hundred cycles. <span class="key-term">Cuckoo hashing</span> gives every key exactly <strong>two</strong> candidate buckets, so a lookup reads at most two buckets (plus, only with <code>EXT_TABLE</code>, any extendable buckets chained to the secondary bucket). When both are full on insert, the table makes room by moving an existing entry to <em>its</em> other bucket, like the cuckoo chick pushing an egg out of the nest.</p>
     <p>rte_hash uses the "partial-key" variant (from the MemC3 paper). From the 32-bit hash it takes:</p>
     <ul>
       <li>the <strong>primary bucket</strong>: <code>hash &amp; bucket_bitmask</code>,</li>
@@ -393,7 +399,7 @@ top 10 flows (of 64)                       pos   packets     bytes
       <li>the same search starting at the alternative bucket (whose first node is the alternative bucket itself, so a free slot there is used directly);</li>
       <li>with <code>RTE_HASH_EXTRA_FLAGS_EXT_TABLE</code>: a linked extra bucket hung off the alternative bucket. Without it: <code>-ENOSPC</code>.</li>
     </ol>
-    <p>Step through one insert. Before the second and fourth step you are asked to predict what happens.</p>
+    <p>Step through one insert. To keep the picture readable this is a toy table whose buckets have 4 slots (the real rte_hash has 8); every slot is drawn, so a bucket shown with four entries really is full. Before the second and fourth step you are asked to predict what happens.</p>
 
     <div class="widget" id="w-cuckoo">
       <div class="widget-head"><span class="widget-title">Cuckoo displacement: one insert, step by step</span><span class="badge">predict, then step</span></div>
@@ -553,7 +559,7 @@ top 10 flows (of 64)                       pos   packets     bytes
       <table class="compact">
         <thead><tr><th>Flag</th><th>Effect</th><th>Cost / catch</th></tr></thead>
         <tbody>
-          <tr><td><code>RTE_HASH_EXTRA_FLAGS_MULTI_WRITER_ADD</code> (0x02)</td><td>Several lcores may add and delete concurrently: writers take a lock, and each lcore gets a cache of free key slots.</td><td>The key store grows by <code>(RTE_MAX_LCORE - 1) * (LCORE_CACHE_SIZE - 1)</code> slots for those caches.</td></tr>
+          <tr><td><code>RTE_HASH_EXTRA_FLAGS_MULTI_WRITER_ADD</code> (0x02)</td><td>Several lcores may add and delete concurrently: writers take a lock, and each lcore gets a cache of free key slots.</td><td>The key store grows by <code>(RTE_MAX_LCORE - 1) * (LCORE_CACHE_SIZE - 1)</code> slots for those caches, so positions can reach <code>entries</code> and beyond: size per-position arrays with <code>rte_hash_max_key_id(h)</code>, not <code>entries</code>.</td></tr>
           <tr><td><code>RTE_HASH_EXTRA_FLAGS_RW_CONCURRENCY</code> (0x04)</td><td>Readers and writers concurrently, with a reader-writer lock.</td><td>Every lookup takes the read lock: readers slow down and stall behind writers.</td></tr>
           <tr><td><code>RTE_HASH_EXTRA_FLAGS_RW_CONCURRENCY_LF</code> (0x20)</td><td>Lock-free readers. Writers bump a change counter (<code>tbl_chng_cnt</code>) around cuckoo moves; a reader that saw it change retries, so a key being moved is never reported missing.</td><td>Implies <code>NO_FREE_ON_DEL</code>: a delete does not recycle the key slot, because a reader may still be looking at it. Cannot be combined with <code>RW_CONCURRENCY</code>.</td></tr>
           <tr><td><code>RTE_HASH_EXTRA_FLAGS_TRANS_MEM_SUPPORT</code> (0x01)</td><td>Use Intel TSX (hardware transactional memory) for writer critical sections when the CPU has it.</td><td>TSX is disabled on most current x86 parts; harmless when absent.</td></tr>
@@ -597,7 +603,7 @@ top 10 flows (of 64)                       pos   packets     bytes
     <p>rte_hash can drive this for you. Create a QSBR variable, attach it with <code>rte_hash_rcu_qsbr_add()</code>, and pass a <code>free_key_data_func</code>. Readers register and call <code>rte_rcu_qsbr_quiescent()</code> whenever they hold no pointers into the table (typically once per burst).</p>
     <div class="code-block">
       <div class="code-head"><span class="file">code/hash_rcu.c (attach RCU)</span><span class="lang">C</span></div>
-<pre data-lines data-hl="7,8,9"><code class="language-c">	size_t sz = rte_rcu_qsbr_get_memsize(RTE_MAX_LCORE);
+<pre data-lines data-hl="6,9,11"><code class="language-c">	size_t sz = rte_rcu_qsbr_get_memsize(RTE_MAX_LCORE);
 	qsv = rte_zmalloc("ch17_qsbr", sz, RTE_CACHE_LINE_SIZE);
 	rte_rcu_qsbr_init(qsv, RTE_MAX_LCORE);
 
@@ -624,7 +630,7 @@ top 10 flows (of 64)                       pos   packets     bytes
     <p><code>hash_rcu.c</code> runs a writer on lcore 0 that adds, updates (replaces the data pointer) and deletes flows as fast as it can, and readers on lcores 1 and 2 that look flows up and then <em>use</em> them: they read a magic word and the flow id inside the object a little later. Freed objects are poisoned first, so a use-after-free is visible. The <code>unsafe</code> mode frees right away and recycles the slot with <code>rte_hash_free_key_with_position()</code>, which is what you would write if you forgot about readers.</p>
     <div class="code-block">
       <div class="code-head"><span class="file">code/hash_rcu.c (reader)</span><span class="lang">C</span></div>
-<pre data-lines data-hl="4,16"><code class="language-c">	while (!rte_atomic_load_explicit(&amp;stop, rte_memory_order_relaxed)) {
+<pre data-lines data-hl="6,17"><code class="language-c">	while (!rte_atomic_load_explicit(&amp;stop, rte_memory_order_relaxed)) {
 		for (int i = 0; i &lt; 32; i++) {
 			uint32_t id = (uint32_t)rte_rand_max(KEYS);
 			struct flow *f;
@@ -749,7 +755,7 @@ reader lcore 2: 5967328 lookups, 3974335 hits, 3325 saw freed/reused data
         <div class="stat-row">
           <div class="stat"><div class="stat-label">keys added (n)</div><div class="stat-value" id="bf-n">0</div></div>
           <div class="stat"><div class="stat-label">bits set</div><div class="stat-value" id="bf-set">0</div></div>
-          <div class="stat"><div class="stat-label">theory (1-e<sup>-kn/m</sup>)<sup>k</sup></div><div class="stat-value" id="bf-th">0%</div></div>
+          <div class="stat"><div class="stat-label">theory <span class="ch17-formula">(1-e<sup>-kn/m</sup>)<sup>k</sup></span></div><div class="stat-value" id="bf-th">0%</div></div>
           <div class="stat"><div class="stat-label">measured, 2000 non-members</div><div class="stat-value" id="bf-me">0%</div></div>
         </div>
       </div>
@@ -826,6 +832,7 @@ false pos: never-inserted keys that came back as present (EFD always answers).</
       <li><strong><code>-ENOSPC</code> long before <code>entries</code></strong>: no EXT_TABLE and a table run close to full, or keys chosen to collide (section 4). Leave headroom, use EXT_TABLE when failure is not an option, seed the hash with a secret.</li>
       <li><strong>A lock-free table that slowly fills up</strong>: with <code>RW_CONCURRENCY_LF</code> or <code>NO_FREE_ON_DEL</code> and no RCU attached, deleted keys keep their slots until you call <code>rte_hash_free_key_with_position()</code>.</li>
       <li><strong>Random crashes in readers after deletes</strong>: freeing the data right after <code>rte_hash_del_key()</code> (or after replacing it with <code>rte_hash_add_key_data()</code>) while readers run. Attach RCU with a <code>free_key_data_func</code>; readers must call <code>rte_rcu_qsbr_quiescent()</code>.</li>
+      <li><strong>Per-position array sized with <code>entries</code></strong>: correct only without <code>MULTI_WRITER_ADD</code>. With that flag positions can exceed <code>entries</code>; size the array with <code>rte_hash_max_key_id(h)</code>.</li>
       <li><strong>Positions used as stable flow ids</strong>: a position is reused after the key is deleted. Clear your per-position state on delete (the aging solution does).</li>
       <li><strong>Deleting while iterating</strong>: with extendable buckets a delete moves the last chained entry into the freed slot, so <code>rte_hash_iterate()</code> may skip or repeat an entry. Collect keys first, delete after.</li>
       <li><strong>EFD returns a value for garbage keys</strong>: by design. Check membership elsewhere.</li>

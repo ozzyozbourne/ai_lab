@@ -211,7 +211,7 @@ cycles per packet    cycles = t &times; f_cpu                    (f_cpu = clock 
     </div>
 
     <h3 id="race">Watch it: the two-lane race</h3>
-    <p>Now many packets. The top lane is the kernel path; the bottom lane is DPDK. Each lane's speed comes from the two measurements in <a href="#measure">section 3</a>: about 829 ns per packet for the kernel socket path and about 9.5 ns for the DPDK burst path. The animation runs in slow motion (1 second on screen = 2 &micro;s of real time). Raise the offered rate above the kernel's capacity (about 1.2 Mpps) and watch its backlog fill and drop packets, while the DPDK lane takes packets in <em>bursts</em>: each <code>rx_burst()</code> call grabs everything waiting in the receive ring, up to the burst size. Then set the rate to about 80 Mpps and the burst to 1: now even DPDK cannot keep up (it tops out near 58 Mpps), because it pays the per-call cost for every single packet. Set the burst back to 32 and the drops stop. That is technique 5 in action. Above about 106 Mpps even bursts of 32 are not enough for one core on this VM: that is when you add cores and queues (ch15).</p>
+    <p>Now many packets. The top lane is the kernel path; the bottom lane is DPDK. Each lane's speed comes from the two measurements in <a href="#measure">section 3</a>: about 839 ns per packet for the kernel socket path and 6.8 to 17 ns for the DPDK burst path, depending on the burst size. The animation runs in slow motion (1 second on screen = 2 &micro;s of real time). Raise the offered rate above the kernel's capacity (about 1.2 Mpps) and watch its backlog fill and drop packets, while the DPDK lane takes packets in <em>bursts</em>: each <code>rx_burst()</code> call grabs everything waiting in the receive ring, up to the burst size. Then set the rate to about 80 Mpps and the burst to 1: now even DPDK cannot keep up (it tops out near 58 Mpps), because it pays the per-call cost for every single packet. Set the burst back to 32 and the drops stop. That is technique 5 in action. Now push the rate to about 140 Mpps: with burst 16 or 32 the ring fills, every call takes a big burst and packets drop, but burst 8 still keeps up, because on this VM 8 is the measured sweet spot (6.8 ns per packet against 9.2 ns at 32; see exercise 2 for why). Watch the "last burst" counter too: a call takes only what is waiting, so at moderate rates each call takes a few packets whatever the slider says; the burst size only matters once the ring stays busy. Above about 147 Mpps no burst size is enough for one core: that is when you add cores and queues (ch15).</p>
 
     <div class="widget" id="w-race">
       <div class="widget-head"><span class="widget-title">Kernel path vs DPDK path (slow motion)</span><span class="badge">interactive</span></div>
@@ -231,7 +231,7 @@ cycles per packet    cycles = t &times; f_cpu                    (f_cpu = clock 
         <label>offered rate <input type="range" id="r-rate" min="0" max="1" step="0.01" value="0.35"> <output id="r-rate-o"></output></label>
         <label>DPDK burst <input type="range" id="r-burst" min="1" max="32" step="1" value="32"> <output id="r-burst-o"></output></label>
       </div>
-      <p class="ch01-note">Model, built from the measurements: the kernel lane serves one packet at a time (829 ns each) behind an 8-packet backlog. The DPDK lane polls without pause; one <code>rx_burst</code> + <code>tx_burst</code> call on <var>n</var> packets costs <var>a</var> + <var>b</var>&middot;<var>n</var> ns, with <var>a</var> = 8.1 ns and <var>b</var> = 9.2 ns fitted to the burst=1 and burst=32 runs. Real rings are 512 or more entries; 30 are drawn. Rates above about 15 Mpps exceed any 10 GbE link, but 100 GbE carries 148.8 Mpps of 64-byte frames.</p>
+      <p class="ch01-note">Model, built from the measurements: the kernel lane serves one packet at a time (839 ns each) behind an 8-packet backlog. The DPDK lane polls without pause; one <code>rx_burst</code> + <code>tx_burst</code> call that takes <var>n</var> packets costs <var>n</var> times the measured per-packet cost for a burst of <var>n</var> (17.3, 7.9, 6.8, 8.7 and 9.2 ns at 1, 4, 8, 16 and 32, interpolated in between). It is a lookup, not a formula, so it keeps the dip at burst 8. An empty poll is taken to cost 8 ns (not measured: <code>net_null</code> never returns an empty burst). Real rings are 512 or more entries; 30 are drawn. Rates above about 15 Mpps exceed any 10 GbE link, but 100 GbE carries 148.8 Mpps of 64-byte frames.</p>
     </div>
 
     <!-- ===================================================== 3 -->
@@ -268,7 +268,7 @@ cycles per packet    cycles = t &times; f_cpu                    (f_cpu = clock 
     </ul>
 
     <div class="terminal" data-copy>
-      <div class="term-bar"><span class="title">code/expected_output.txt (section 3)</span></div>
+      <div class="term-bar"><span class="title">code/expected_output.txt: bypass_bench</span></div>
 <pre><span class="prompt">$ </span><span class="cmd">./bypass_bench -l 1 --no-pci --no-huge -m 128 --file-prefix=ch01-bb --vdev=net_null0</span>
 <span class="dim">EAL: Detected CPU lcores: 4</span>
 <span class="dim">EAL: Detected NUMA nodes: 1</span>
@@ -276,18 +276,21 @@ cycles per packet    cycles = t &times; f_cpu                    (f_cpu = clock 
 <span class="dim">EAL: Multi-process socket /var/run/dpdk/ch01-bb/mp_socket</span>
 <span class="dim">EAL: Selected IOVA mode 'VA'</span>
 TSC 2.70 GHz, 5 runs per measurement, 64-byte packets
-<span class="hl">kernel sendto()+recv() 127.0.0.1      828.9 ns/pkt  (min 826.1, max 832.6)     2238 cycles/pkt     1.21 Mpps</span>
-<span class="hl">dpdk rx+tx burst=32 (net_null)          9.5 ns/pkt  (min 9.4, max 9.6)       26 cycles/pkt   105.82 Mpps</span>
-<span class="dim"># exercise 2: the same with bursts of 1, 8 and 32</span>
+<span class="hl">kernel sendto()+recv() 127.0.0.1      838.7 ns/pkt  (min 837.3, max 842.6)     2265 cycles/pkt     1.19 Mpps</span>
+<span class="hl">dpdk rx+tx burst=32 (net_null)          9.3 ns/pkt  (min 9.3, max 9.4)       25 cycles/pkt   107.42 Mpps</span>
+<span class="dim"># exercise 2: the same with bursts of 1, 4, 8, 16, 32 and 64</span>
 
-<span class="prompt">$ </span><span class="cmd">./bypass_bench -l 1 --no-pci --no-huge -m 128 --file-prefix=ch01-bb --vdev=net_null0 -- 1 8 32</span>
+<span class="prompt">$ </span><span class="cmd">./bypass_bench -l 1 --no-pci --no-huge -m 128 --file-prefix=ch01-bb --vdev=net_null0 -- 1 4 8 16 32 64</span>
 TSC 2.70 GHz, 5 runs per measurement, 64-byte packets
-<span class="hl">kernel sendto()+recv() 127.0.0.1      823.6 ns/pkt  (min 822.3, max 832.4)     2224 cycles/pkt     1.21 Mpps</span>
-<span class="hl">dpdk rx+tx burst=1 (net_null)          17.3 ns/pkt  (min 17.3, max 18.0)       47 cycles/pkt    57.80 Mpps</span>
-<span class="hl">dpdk rx+tx burst=8 (net_null)           6.8 ns/pkt  (min 6.7, max 7.1)       18 cycles/pkt   147.92 Mpps</span>
-<span class="hl">dpdk rx+tx burst=32 (net_null)          9.3 ns/pkt  (min 9.3, max 9.3)       25 cycles/pkt   107.24 Mpps</span></pre>
+<span class="hl">kernel sendto()+recv() 127.0.0.1      836.4 ns/pkt  (min 835.8, max 839.4)     2258 cycles/pkt     1.20 Mpps</span>
+<span class="hl">dpdk rx+tx burst=1 (net_null)          17.3 ns/pkt  (min 17.3, max 17.4)       47 cycles/pkt    57.68 Mpps</span>
+<span class="hl">dpdk rx+tx burst=4 (net_null)           7.9 ns/pkt  (min 7.8, max 7.9)       21 cycles/pkt   127.23 Mpps</span>
+<span class="hl">dpdk rx+tx burst=8 (net_null)           6.8 ns/pkt  (min 6.8, max 6.8)       18 cycles/pkt   147.19 Mpps</span>
+<span class="hl">dpdk rx+tx burst=16 (net_null)          8.7 ns/pkt  (min 8.7, max 8.7)       23 cycles/pkt   115.00 Mpps</span>
+<span class="hl">dpdk rx+tx burst=32 (net_null)          9.2 ns/pkt  (min 9.2, max 9.2)       25 cycles/pkt   108.89 Mpps</span>
+<span class="hl">dpdk rx+tx burst=64 (net_null)         10.4 ns/pkt  (min 10.4, max 11.8)       28 cycles/pkt    96.43 Mpps</span></pre>
     </div>
-    <p class="output-caption">Median of 5 runs, with min and max, on a 4-core VM at 2.7 GHz. The kernel round trip costs about 829 ns (2238 cycles); the DPDK burst path about 9.5 ns (26 cycles), roughly 87&times; less.</p>
+    <p class="output-caption">Median of 5 runs, with min and max, on a 4-core VM at 2.7 GHz. The kernel round trip costs about 839 ns (2265 cycles); the DPDK burst path at the default burst of 32 about 9.3 ns (25 cycles), roughly 90&times; less. The second run sweeps the burst size: the cost per packet falls steeply from 1 to 8 and then <em>rises</em> again (exercise 2 explains why). We got the same U shape, with its minimum at 8, in every run on this VM.</p>
 
     <div class="callout warning"><div class="callout-title">Read this number honestly</div>
       <p><code>net_null</code> is a software driver that does no real I/O: its receive function just takes mbufs (packet buffers) from a pool and sets their length to 64, and its transmit function frees them (<span class="src-path">drivers/net/null/rte_eth_null.c</span>, <code>eth_null_rx</code> / <code>eth_null_tx</code>). So the DPDK figure is the cost of the <em>framework</em>: the burst call, the driver dispatch and the buffer pool. It is not a NIC benchmark. The kernel figure, on the other hand, skips the NIC, the interrupt and the softirq entirely (loopback), so a real kernel receive path costs <em>more</em>. Real NIC numbers need real hardware and the method of ch22.</p>
@@ -483,7 +486,7 @@ int main(int argc, char **argv)
 
     <div class="code-block">
       <div class="code-head"><span class="file">code/intr_vs_poll.c (excerpt)</span><span class="lang">C</span></div>
-<pre data-lines data-start="107" data-hl="117-118,120-126"><code class="language-c">	while (!quit &amp;&amp; rte_rdtsc() &lt; end) {
+<pre data-lines data-start="107" data-hl="117-118,120-130"><code class="language-c">	while (!quit &amp;&amp; rte_rdtsc() &lt; end) {
 		uint16_t n = rte_eth_rx_burst(port, 0, b, 32);
 		polls++;
 		pkts += n;
@@ -498,48 +501,52 @@ int main(int argc, char **argv)
 		empty++;
 		if (use_intr) {
 			struct rte_epoll_event ev;
-			rte_eth_dev_rx_intr_enable(port, 0);   /* arm   */
-			rte_epoll_wait(RTE_EPOLL_PER_THREAD, &amp;ev, 1, 100); /* sleep */
-			rte_eth_dev_rx_intr_disable(port, 0);  /* disarm */
-			wakeups++;
+			/* arm: if this fails we would sleep 100 ms blind; say so */
+			if (rte_eth_dev_rx_intr_enable(port, 0) != 0)
+				rte_exit(EXIT_FAILURE, "rte_eth_dev_rx_intr_enable failed\n");
+			/* sleep: &gt; 0 = an event, 0 = 100 ms timeout, &lt; 0 = error */
+			int nev = rte_epoll_wait(RTE_EPOLL_PER_THREAD, &amp;ev, 1, 100);
+			rte_eth_dev_rx_intr_disable(port, 0);  /* disarm (re-armed next time) */
+			if (nev &gt;= 0)
+				wakeups++;     /* a real wake-up: event or timeout */
 		}
 	}</code></pre>
     </div>
-    <p>In poll mode the loop just spins. In intr mode, after an empty poll it arms the queue's interrupt, sleeps in <code>rte_epoll_wait()</code> for up to 100 ms, then disarms it and polls again. The full lab (with <code>rte_power</code> and the l3fwd-power heuristics) is in ch22.</p>
+    <p>In poll mode the loop just spins. In intr mode, after an empty poll it arms the queue's interrupt, sleeps in <code>rte_epoll_wait()</code> for up to 100 ms, then disarms it and polls again. Two checks keep the numbers honest: if arming fails the program stops (otherwise it would quietly turn into a 100 ms sleep loop), and only a successful <code>rte_epoll_wait()</code> (an event, or the timeout) counts as a wake-up. The full lab (with <code>rte_power</code> and the l3fwd-power heuristics) is in ch22.</p>
 
     <div class="terminal" data-copy>
-      <div class="term-bar"><span class="title">code/expected_output.txt (section 4)</span></div>
+      <div class="term-bar"><span class="title">code/expected_output.txt: intr_vs_poll</span></div>
 <pre><span class="dim"># each run: 4 s; inject.py writes frames into ch01tap0 from t=1.0 s to t=3.5 s</span>
 
 <span class="prompt">$ </span><span class="cmd">./intr_vs_poll -l 1 --no-pci --no-huge -m 128 --file-prefix=ch01-ivp --vdev=net_tap0,iface=ch01tap0 -- poll 4   # offered 0 pkt/s</span>
-<span class="hl">mode=poll wall=4.00s pkts=0 polls=21876553 empty_polls=21876553 wakeups=0 user=1.63s sys=2.39s cpu=100.4% ivcsw=9</span>
+<span class="hl">mode=poll wall=4.00s pkts=0 polls=21575295 empty_polls=21575295 wakeups=0 user=1.54s sys=2.48s cpu=100.5% ivcsw=11</span>
 
 <span class="prompt">$ </span><span class="cmd">./intr_vs_poll -l 1 --no-pci --no-huge -m 128 --file-prefix=ch01-ivp --vdev=net_tap0,iface=ch01tap0 -- intr 4   # offered 0 pkt/s</span>
-<span class="hl">mode=intr wall=4.01s pkts=0 polls=40 empty_polls=40 wakeups=40 user=0.01s sys=0.01s cpu=0.5% ivcsw=0</span>
+<span class="hl">mode=intr wall=4.01s pkts=0 polls=40 empty_polls=40 wakeups=40 user=0.01s sys=0.01s cpu=0.6% ivcsw=0</span>
 
 <span class="prompt">$ </span><span class="cmd">./intr_vs_poll -l 1 --no-pci --no-huge -m 128 --file-prefix=ch01-ivp --vdev=net_tap0,iface=ch01tap0 -- poll 4   # offered 100 pkt/s</span>
-<span class="hl">mode=poll wall=4.00s pkts=250 polls=201234620 empty_polls=201234370 wakeups=0 user=3.44s sys=0.58s cpu=100.5% ivcsw=9</span>
-<span class="hl">          latency send-&gt;rx_burst over 250 pkts: median 21.6 us (min 12.3, p99 53.5, max 74.1)</span>
+<span class="hl">mode=poll wall=4.00s pkts=250 polls=194520326 empty_polls=194520076 wakeups=0 user=3.43s sys=0.59s cpu=100.5% ivcsw=8</span>
+<span class="hl">          latency send-&gt;rx_burst over 250 pkts: median 16.6 us (min 14.9, p99 45.3, max 125.0)</span>
 
 <span class="prompt">$ </span><span class="cmd">./intr_vs_poll -l 1 --no-pci --no-huge -m 128 --file-prefix=ch01-ivp --vdev=net_tap0,iface=ch01tap0 -- intr 4   # offered 100 pkt/s</span>
-<span class="hl">mode=intr wall=4.09s pkts=250 polls=515 empty_polls=265 wakeups=265 user=0.02s sys=0.01s cpu=0.7% ivcsw=1</span>
-<span class="hl">          latency send-&gt;rx_burst over 250 pkts: median 42.8 us (min 24.4, p99 134.0, max 434.9)</span>
+<span class="hl">mode=intr wall=4.09s pkts=250 polls=515 empty_polls=265 wakeups=265 user=0.00s sys=0.03s cpu=0.7% ivcsw=0</span>
+<span class="hl">          latency send-&gt;rx_burst over 250 pkts: median 53.0 us (min 28.0, p99 84.6, max 157.4)</span>
 
 <span class="prompt">$ </span><span class="cmd">./intr_vs_poll -l 1 --no-pci --no-huge -m 128 --file-prefix=ch01-ivp --vdev=net_tap0,iface=ch01tap0 -- poll 4   # offered 1000 pkt/s</span>
-<span class="hl">mode=poll wall=4.00s pkts=2500 polls=198762700 empty_polls=198760201 wakeups=0 user=3.44s sys=0.57s cpu=100.3% ivcsw=8</span>
-<span class="hl">          latency send-&gt;rx_burst over 2500 pkts: median 14.1 us (min 12.0, p99 24.7, max 343.4)</span>
+<span class="hl">mode=poll wall=4.00s pkts=2500 polls=194437754 empty_polls=194435278 wakeups=0 user=3.43s sys=0.59s cpu=100.5% ivcsw=16</span>
+<span class="hl">          latency send-&gt;rx_burst over 2500 pkts: median 17.4 us (min 12.9, p99 48.0, max 219.0)</span>
 
 <span class="prompt">$ </span><span class="cmd">./intr_vs_poll -l 1 --no-pci --no-huge -m 128 --file-prefix=ch01-ivp --vdev=net_tap0,iface=ch01tap0 -- intr 4   # offered 1000 pkt/s</span>
-<span class="hl">mode=intr wall=4.09s pkts=2500 polls=5015 empty_polls=2515 wakeups=2515 user=0.00s sys=0.05s cpu=1.3% ivcsw=0</span>
-<span class="hl">          latency send-&gt;rx_burst over 2500 pkts: median 25.7 us (min 19.1, p99 82.6, max 178.9)</span>
+<span class="hl">mode=intr wall=4.09s pkts=2500 polls=5015 empty_polls=2515 wakeups=2515 user=0.01s sys=0.04s cpu=1.2% ivcsw=5</span>
+<span class="hl">          latency send-&gt;rx_burst over 2500 pkts: median 27.5 us (min 13.5, p99 87.8, max 1594.5)</span>
 
 <span class="prompt">$ </span><span class="cmd">./intr_vs_poll -l 1 --no-pci --no-huge -m 128 --file-prefix=ch01-ivp --vdev=net_tap0,iface=ch01tap0 -- poll 4   # offered 10000 pkt/s</span>
-<span class="hl">mode=poll wall=4.00s pkts=25000 polls=189135433 empty_polls=189110547 wakeups=0 user=3.46s sys=0.56s cpu=100.5% ivcsw=8</span>
-<span class="hl">          latency send-&gt;rx_burst over 25000 pkts: median 12.6 us (min 3.5, p99 17.8, max 286.8)</span>
+<span class="hl">mode=poll wall=4.00s pkts=25000 polls=187096062 empty_polls=187071107 wakeups=0 user=3.09s sys=0.93s cpu=100.5% ivcsw=7</span>
+<span class="hl">          latency send-&gt;rx_burst over 25000 pkts: median 13.2 us (min 11.5, p99 29.0, max 187.3)</span>
 
 <span class="prompt">$ </span><span class="cmd">./intr_vs_poll -l 1 --no-pci --no-huge -m 128 --file-prefix=ch01-ivp --vdev=net_tap0,iface=ch01tap0 -- intr 4   # offered 10000 pkt/s</span>
-<span class="hl">mode=intr wall=4.10s pkts=25000 polls=49593 empty_polls=24803 wakeups=24803 user=0.04s sys=0.10s cpu=3.5% ivcsw=0</span>
-<span class="hl">          latency send-&gt;rx_burst over 25000 pkts: median 14.6 us (min 3.6, p99 39.4, max 2459.1)</span></pre>
+<span class="hl">mode=intr wall=4.09s pkts=25000 polls=48550 empty_polls=24278 wakeups=24278 user=0.05s sys=0.09s cpu=3.3% ivcsw=3</span>
+<span class="hl">          latency send-&gt;rx_burst over 25000 pkts: median 14.8 us (min 1.9, p99 348.0, max 3653.1)</span></pre>
     </div>
     <p class="output-caption">One 4-second run per setting. Poll mode costs a full core (about 100% CPU) at every rate, idle included, and makes tens to hundreds of millions of empty polls. Intr mode uses a few percent at most, even at 10 000 pkt/s, and its idle wake-ups are just the 100 ms timeout (40 in 4 s). It pays in latency: compare the medians, especially at low rates where every packet finds the core asleep. <code>ivcsw</code> counts involuntary context switches: how often the scheduler took the core away. A few per run are normal on a shared VM; hundreds would mean another busy thread shares the core and every number is suspect (core isolation: ch3, ch29).</p>
 
@@ -730,7 +737,7 @@ make
     <p>The EAL options: <code>-l 0</code> uses only CPU 0; <code>--no-pci</code> skips scanning for real PCI NICs; <code>--no-huge -m 64</code> uses 64 MB of ordinary memory instead of hugepages (fine for learning, ch4 covers hugepages); <code>--file-prefix</code> gives this process its own runtime directory so it does not clash with other DPDK processes on the machine.</p>
 
     <div class="terminal" data-copy>
-      <div class="term-bar"><span class="title">code/expected_output.txt (section 1)</span></div>
+      <div class="term-bar"><span class="title">code/expected_output.txt: hello_dpdk</span></div>
 <pre><span class="prompt">$ </span><span class="cmd">./hello_dpdk -l 0 --no-pci --no-huge -m 64 --file-prefix=ch01-hello --vdev=net_null0 --vdev=net_ring0</span>
 <span class="dim">EAL: Detected CPU lcores: 4</span>
 <span class="dim">EAL: Detected NUMA nodes: 1</span>
@@ -750,8 +757,14 @@ Two back-to-back rte_rdtsc() calls: 30 cycles apart (best of 1000)</pre>
     <h3 id="helloworld">Four cores say hello</h3>
     <p>The shipped <span class="src-path">examples/helloworld/main.c</span> launches a function on every lcore. With <code>-l 0-3</code> the EAL creates three worker threads (lcores 1-3) next to the main thread (lcore 0); each prints its id.</p>
     <div class="terminal" data-copy>
-      <div class="term-bar"><span class="title">code/expected_output.txt (section 2)</span></div>
+      <div class="term-bar"><span class="title">code/expected_output.txt: dpdk-helloworld</span></div>
 <pre><span class="prompt">$ </span><span class="cmd">$E/dpdk-helloworld -l 0-3 --no-huge -m 64 --no-pci --file-prefix=ch01-hw</span>
+<span class="hl">hello from core 1</span>
+<span class="hl">hello from core 2</span>
+<span class="hl">hello from core 3</span>
+<span class="hl">hello from core 0</span>
+
+<span class="prompt">$ </span><span class="cmd">$E/dpdk-helloworld -l 0-3 --no-huge -m 64 --no-pci --file-prefix=ch01-hw</span>
 <span class="hl">hello from core 1</span>
 <span class="hl">hello from core 2</span>
 <span class="hl">hello from core 3</span>
@@ -814,23 +827,23 @@ Two back-to-back rte_rdtsc() calls: 30 cycles apart (best of 1000)</pre>
         <path class="svg-arrow c3" d="M410,94 L426,94"/>
         <path class="svg-arrow c4" d="M530,94 L606,100"/>
         <path class="svg-arrow c2 dashed" d="M480,114 L480,120"/>
-        <path class="svg-arrow dashed" d="M200,160 C200,190 520,190 520,160"/>
+        <path class="svg-arrow dashed" d="M520,160 C520,190 200,190 200,160"/>
         <text class="svg-label center small muted" x="360" y="194">for (;;) &mdash; and the same for port 1 &rarr; port 0</text>
       </svg>
       </div>
       <figcaption><span class="fig-num"></span>The skeleton loop and the chapter that explains each part.</figcaption>
     </figure>
     <div class="terminal" data-copy>
-      <div class="term-bar"><span class="title">code/expected_output.txt (section 5)</span></div>
+      <div class="term-bar"><span class="title">code/expected_output.txt: dpdk-skeleton</span></div>
 <pre><span class="prompt">$ </span><span class="cmd">$E/dpdk-skeleton -l 1 --no-huge -m 128 --no-pci --file-prefix=ch01-sk --vdev=net_null0 --vdev=net_null1</span>
 <span class="dim"># ps while it runs (an idle-or-busy DPDK loop always shows ~100% CPU):</span>
 <span class="hl">  %CPU 96.0  dpdk-skeleton</span>
-Port 0 MAC: a2 a7 89 b3 74 45
-Port 1 MAC: ee 63 e6 84 37 af
+Port 0 MAC: 6a 8f e9 62 0a 57
+Port 1 MAC: ea d1 4a 9d a4 3b
 
 Core 1 forwarding packets. [Ctrl+C to quit]</pre>
     </div>
-    <p class="output-caption"><code>ps</code> shows the polling core at about 100% CPU, which is expected (section 5). The skeleton prints nothing per packet; it just forwards, at tens of millions of packets per second between the two null ports, until <code>timeout</code> stops it with SIGINT.</p>
+    <p class="output-caption"><code>ps</code> shows the polling core at about 100% CPU, which is expected (see <a href="#intr-poll">section 5</a>). The skeleton prints nothing per packet; it just forwards, at tens of millions of packets per second between the two null ports, until <code>timeout</code> stops it with SIGINT.</p>
 
     <!-- ===================================================== 8 -->
     <h2 id="map"><span class="sec-num">8</span>The DPDK architecture map</h2>
@@ -851,20 +864,20 @@ Core 1 forwarding packets. [Ctrl+C to quit]</pre>
       <li><strong>Every device class works the same way.</strong> A generic library (<code>lib/ethdev</code>, <code>lib/cryptodev</code>, ...) defines the API; each driver registers itself with a bus (PCI or vdev), and the EAL's bus probe at start-up creates the devices. Fast-path functions such as <code>rte_eth_rx_burst()</code> are <code>static inline</code> wrappers that jump straight into the driver's burst function through a table of function pointers (<span class="src-path">lib/ethdev/rte_ethdev.h</span>, <span class="src-path">lib/ethdev/rte_ethdev_core.h</span>).</li>
     </ul>
     <div class="terminal" data-copy>
-      <div class="term-bar"><span class="title">code/expected_output.txt (section 6)</span></div>
+      <div class="term-bar"><span class="title">code/expected_output.txt: library map</span></div>
 <pre><span class="prompt">$ </span><span class="cmd">ls -d $DPDK_SRC/lib/*/ | wc -l   # library directories</span>
 <span class="hl">59</span>
 
 <span class="prompt">$ </span><span class="cmd">pkg-config --libs --static libdpdk | tr ' ' '\n' | grep -c 'l:librte_'   # static archives linked</span>
 <span class="hl">83</span>
 
-<span class="prompt">$ </span><span class="cmd">ls -d $DPDK_SRC/drivers/net/*/ | wc -l   # driver directories (intel/ alone holds 9 PMDs)</span>
+<span class="prompt">$ </span><span class="cmd">ls -d $DPDK_SRC/drivers/net/*/ | wc -l   # driver directories (intel/ alone has 9 driver dirs)</span>
 <span class="hl">57</span>
 
 <span class="prompt">$ </span><span class="cmd">grep -c "^ *'" $DPDK_SRC/drivers/net/meson.build   # Ethernet drivers the build knows</span>
 <span class="hl">65</span></pre>
     </div>
-    <p class="output-caption">The source tree has 59 library directories; this installation links 83 static archives (libraries plus the drivers that were built), and <code>drivers/net/</code> has 57 driver directories. Directories are not drivers, though: <code>drivers/net/intel/</code> alone holds nine PMDs (cpfl, e1000, fm10k, i40e, iavf, ice, idpf, ipn3ke, ixgbe) plus shared code, which is why the driver list in <span class="src-path">drivers/net/meson.build</span> has 65 entries (one of them, <code>vdev_netvsc</code>, is a helper that creates <code>netvsc</code> ports rather than a PMD of its own). <span class="src-path">doc/guides/prog_guide/source_org.rst</span> describes the layout.</p>
+    <p class="output-caption">The source tree has 59 library directories; this installation links 83 static archives (libraries plus the drivers that were built), and <code>drivers/net/</code> has 57 driver directories. Directories are not drivers, though: <code>drivers/net/intel/</code> alone holds nine driver directories (cpfl, e1000, fm10k, i40e, iavf, ice, idpf, ipn3ke, ixgbe) plus shared code, and a directory can build more than one PMD: <code>intel/e1000</code> registers <code>net_e1000_em</code>, <code>net_e1000_igb</code>, <code>net_e1000_igb_vf</code> and <code>net_igc</code>. That is why the driver list in <span class="src-path">drivers/net/meson.build</span> has 65 entries (one of them, <code>vdev_netvsc</code>, is a helper that creates <code>netvsc</code> ports rather than a PMD of its own). <span class="src-path">doc/guides/prog_guide/source_org.rst</span> describes the layout.</p>
 
     <!-- ===================================================== 9 -->
     <h2 id="history"><span class="sec-num">9</span>Where DPDK came from</h2>
@@ -975,13 +988,21 @@ Core 1 forwarding packets. [Ctrl+C to quit]</pre>
     </div>
     <div class="exercise">
       <div class="box-title">Exercise 2 <span class="tag medium">medium</span></div>
-      <p>Run <code>bypass_bench</code> with bursts of 1, 8 and 32 (<code>./bypass_bench &lt;EAL args&gt; -- 1 8 32</code>; the program reads burst sizes after <code>--</code>). Plot cycles per packet against burst size. Why does the cost per packet fall as the burst grows, and why does it not fall in proportion?</p>
+      <p>Run <code>bypass_bench</code> with bursts of 1, 4, 8, 16, 32 and 64 (<code>./bypass_bench &lt;EAL args&gt; -- 1 4 8 16 32 64</code>; the program reads burst sizes after <code>--</code>). Plot cycles per packet against burst size. Why does the cost per packet fall as the burst grows, why does it not fall in proportion, and why does it rise again past some size?</p>
       <details><summary>Hint</summary><p>Split the cost of one call into a fixed part (the call, the driver dispatch, reading queue state) and a part per packet (getting and freeing each buffer).</p></details>
-      <details><summary>Solution</summary><p>Measured on this machine (section 3 of <code>expected_output.txt</code>):</p>
-<pre data-nocopy>dpdk rx+tx burst=1 (net_null)          17.3 ns/pkt  (min 17.3, max 18.0)       47 cycles/pkt    57.80 Mpps
-dpdk rx+tx burst=8 (net_null)           6.8 ns/pkt  (min 6.7, max 7.1)       18 cycles/pkt   147.92 Mpps
-dpdk rx+tx burst=32 (net_null)          9.3 ns/pkt  (min 9.3, max 9.3)       25 cycles/pkt   107.24 Mpps</pre>
-        <p>The fixed cost of each pair of calls is shared by <var>n</var> packets, so it shrinks per packet as 1/<var>n</var>. The per-packet part (taking an mbuf from the pool cache in Rx, returning it in Tx) does not shrink, so the curve flattens. Going from 1 to 8 is the big win. Between 8 and 32 the result on this VM changed from one process to the next (in other runs burst 8 took 13.0 ns and burst 32 11.9 ns), so it is within the noise of where buffers and arrays land in the caches: measure on your own machine before you tune. On a real NIC larger bursts also mean fewer doorbell writes.</p></details>
+      <details><summary>Solution</summary><p>Measured on this machine (the bypass_bench part of <code>expected_output.txt</code>):</p>
+<pre data-nocopy>dpdk rx+tx burst=1 (net_null)          17.3 ns/pkt  (min 17.3, max 17.4)       47 cycles/pkt    57.68 Mpps
+dpdk rx+tx burst=4 (net_null)           7.9 ns/pkt  (min 7.8, max 7.9)       21 cycles/pkt   127.23 Mpps
+dpdk rx+tx burst=8 (net_null)           6.8 ns/pkt  (min 6.8, max 6.8)       18 cycles/pkt   147.19 Mpps
+dpdk rx+tx burst=16 (net_null)          8.7 ns/pkt  (min 8.7, max 8.7)       23 cycles/pkt   115.00 Mpps
+dpdk rx+tx burst=32 (net_null)          9.2 ns/pkt  (min 9.2, max 9.2)       25 cycles/pkt   108.89 Mpps
+dpdk rx+tx burst=64 (net_null)         10.4 ns/pkt  (min 10.4, max 11.8)       28 cycles/pkt    96.43 Mpps</pre>
+        <p>The curve is U-shaped, and the shape repeated in every run on this VM (minimum at 8 each time), so it is not noise. Two effects pull in opposite directions:</p>
+        <ul>
+          <li><strong>Falling part (1 to 8).</strong> Each pair of calls has a fixed cost: the call itself, the dispatch through the driver's function table, reading the queue state. Shared by <var>n</var> packets it shrinks as 1/<var>n</var>. Going from 1 to 8 cuts the cost per packet by more than half.</li>
+          <li><strong>Rising part (past 8).</strong> The per-packet work does not stay constant. For every packet <code>net_null</code> takes an mbuf from the pool (<code>rte_pktmbuf_alloc_bulk()</code>) and writes its header; Tx gives it back (<code>rte_pktmbuf_free_bulk()</code>). A burst of 32 or 64 touches 32 or 64 mbuf headers, a pointer array of 4 or 8 cache lines and more of the mempool's per-core cache, all in one call. The working set grows with the burst, so more of those accesses miss in L1, and the cost per packet climbs back up from 6.8 ns to about 9 to 10 ns.</li>
+        </ul>
+        <p>Where the bottom of the U lies depends on the driver and the CPU. On a real NIC larger bursts also mean fewer doorbell writes and better use of vector Rx paths, which moves the optimum up; 32 is the usual default for that reason. The lesson is not "use 8" but "measure the curve on your own machine before you tune".</p></details>
     </div>
     <div class="exercise">
       <div class="box-title">Exercise 3 <span class="tag medium">medium</span></div>
@@ -998,7 +1019,7 @@ dpdk rx+tx burst=32 (net_null)          9.3 ns/pkt  (min 9.3, max 9.3)       25 
       <div class="box-title">Summary</div>
       <ul>
         <li>A minimum Ethernet frame is 64 B but takes 84 B of wire time; at 10 GbE that is 14.88 Mpps and 67.2 ns per packet (181 cycles at 2.7 GHz), and only 18 cycles at 100 GbE.</li>
-        <li>The kernel path pays for an interrupt, a softirq, an <code>sk_buff</code>, the protocol stack, a socket queue, a context switch, a system call and a copy. Measured here, a loopback UDP <code>sendto()</code> + <code>recv()</code> costs about 829 ns; a DPDK burst rx+tx on <code>net_null</code> about 9.5 ns.</li>
+        <li>The kernel path pays for an interrupt, a softirq, an <code>sk_buff</code>, the protocol stack, a socket queue, a context switch, a system call and a copy. Measured here, a loopback UDP <code>sendto()</code> + <code>recv()</code> costs about 839 ns; a DPDK burst rx+tx on <code>net_null</code> 7 to 10 ns at bursts of 8 to 32.</li>
         <li>DPDK's five techniques: user-space drivers (VFIO + PMDs), polling, hugepages, lock-free rings and pools with per-core caches, and bursts with cache-aware and SIMD code.</li>
         <li>Polling costs a full core even when idle; interrupts save CPU but add wake-up latency. DPDK supports both (ch22).</li>
         <li>Work can be organised as run-to-completion, pipeline or event-driven; DPDK has no TCP stack and no sockets.</li>
@@ -1037,7 +1058,8 @@ dpdk rx+tx burst=32 (net_null)          9.3 ns/pkt  (min 9.3, max 9.3)       25 
 <script src="../../assets/course.js"></script>
 <script>
 /* Measured on this machine by code/bypass_bench.c and code/ivp_sweep.sh (filled in by the build). */
-var CH01_BB = {"kernel_ns": 828.9, "dpdk_ns": 9.5, "burst1_ns": 17.3, "a": 8.1, "b": 9.2};
+/* from code/expected_output.txt (bypass_bench): ns per packet by burst size */
+var CH01_BB = {"kernel_ns": 838.7, "dpdk_ns": 9.3, "burst_ns": [[1, 17.3], [4, 7.9], [8, 6.8], [16, 8.7], [32, 9.2]], "empty_ns": 8};
 var CH01_IVP = {"rows": [{"poll": {"cpu": 100.6, "lat": null, "wps": 0.0}, "intr": {"cpu": 0.7, "lat": null, "wps": 10.0, "wpp": null, "busy_us": 0}}, {"poll": {"cpu": 100.5, "lat": 24.4, "wps": 0.0}, "intr": {"cpu": 0.8, "lat": 43.8, "wps": 64.0, "wpp": 1.067, "busy_us": 16.67}}, {"poll": {"cpu": 100.5, "lat": 14.8, "wps": 0.0}, "intr": {"cpu": 1.2, "lat": 24.4, "wps": 604.0, "wpp": 1.007, "busy_us": 8.33}}, {"poll": {"cpu": 100.6, "lat": 12.0, "wps": 0.0}, "intr": {"cpu": 3.1, "lat": 12.9, "wps": 5990.0, "wpp": 0.998, "busy_us": 4.0}}]};
 
 CourseJS.ready(function () {
@@ -1124,6 +1146,7 @@ CourseJS.ready(function () {
       { n: 'DRAM access (cache miss)', ns: 80, src: 'typical' },
       { n: 'system call (empty, mitigations on)', ns: 150, src: 'typical' },
       { n: 'kernel UDP sendto()+recv()', ns: CH01_BB.kernel_ns, src: 'measured here' },
+      { n: 'hardware interrupt (entry + exit)', ns: 1500, src: 'typical, 1-2 µs incl. softirq' },
       { n: 'context switch', ns: 2000, src: 'typical' }
     ];
     var LMIN = Math.log10(0.5), LMAX = Math.log10(5000);
@@ -1288,9 +1311,21 @@ CourseJS.ready(function () {
     if (!root) return;
     var svg = root.querySelector('svg');
     var SLOW = 2000;                 /* ns of real time per screen second */
-    var KNS = CH01_BB.kernel_ns, A = CH01_BB.a, B = CH01_BB.b, KQ = 8, DQ = 30;
+    var KNS = CH01_BB.kernel_ns, BT = CH01_BB.burst_ns, KQ = 8, DQ = 30;
+    /* cost of one rx+tx call that takes n packets: n x measured ns/pkt at burst n
+       (linear interpolation between measured burst sizes; empty poll = empty_ns) */
+    function callNs(n) {
+      if (n <= 0) return CH01_BB.empty_ns;
+      for (var k = 1; k < BT.length; k++) {
+        if (n <= BT[k][0]) {
+          var f = (n - BT[k - 1][0]) / (BT[k][0] - BT[k - 1][0]);
+          return n * (BT[k - 1][1] + f * (BT[k][1] - BT[k - 1][1]));
+        }
+      }
+      return n * BT[BT.length - 1][1];
+    }
     S.text(svg, 10, 18, 'kernel lane: one packet at a time, ' + Math.round(KNS) + ' ns each', 'svg-label small bold');
-    S.text(svg, 10, 146, 'DPDK lane: poll, take a burst; ' + A.toFixed(1) + ' ns per call + ' + B.toFixed(1) + ' ns per packet', 'svg-label small bold');
+    S.text(svg, 10, 146, 'DPDK lane: poll, take a burst; measured ns/pkt: 17.3 (burst 1), 6.8 (8), 9.2 (32)', 'svg-label small bold');
     S.rect(svg, 4, 38, 52, 44, 'svg-box c4'); S.text(svg, 30, 60, 'NIC', 'svg-label small center');
     S.rect(svg, 64, 38, 140, 44, 'svg-box c5'); S.text(svg, 134, 94, 'backlog (8 max)', 'svg-label small center muted'); S.text(svg, 400, 110, 'the packet in service moves along under the hops', 'svg-label small center muted', { style: 'font-size:9.5px' });
     var KH = [['IRQ+softirq', 250], ['stack', 340], ['socket', 430], ['recv+copy', 520]];
@@ -1341,10 +1376,10 @@ CourseJS.ready(function () {
         }
         if (st.ks) S.moveTo(st.ks, 214 + (st.kt / KNS) * (590 - 214), 94);
         st.kq.forEach(function (p, i) { S.moveTo(p, 194 - i * 16, 60); });
-        /* DPDK: poll continuously; one call costs A + B*n ns */
+        /* DPDK: poll continuously; one call costs callNs(n) ns */
         left = simNs + st.dbusy;
         while (left > 0) {
-          var n = Math.min(st.dq.length, +burst.value), cost = A + B * n;
+          var n = Math.min(st.dq.length, +burst.value), cost = callNs(n);
           if (cost > left) break;
           left -= cost;
           if (n > 0) {
@@ -1481,7 +1516,7 @@ CourseJS.ready(function () {
         ['atomics, locks, cycles', 'rte_rdtsc, spinlocks, memory ordering.', 'lib/eal/include/generic/rte_cycles.h', 14],
         ['log / trace / services', 'Logging, tracing, service cores.', 'lib/log/rte_log.h', 11]] },
       { name: 'Drivers', cls: 'c4', items: [
-        ['net PMDs', 'About 65 Ethernet drivers in 57 directories (intel/ holds ixgbe, i40e, ice and six more): mlx5, bnxt ... and software ones such as null, ring, tap, af_xdp.', 'drivers/net/', 23],
+        ['net PMDs', 'About 65 Ethernet drivers in 57 directories (intel/ holds nine driver directories, and its e1000 directory alone builds the em, igb and igc PMDs): mlx5, bnxt ... and software ones such as null, ring, tap, af_xdp.', 'drivers/net/', 23],
         ['bus/pci, bus/vdev', 'How devices are found.', 'drivers/bus/pci/, drivers/bus/vdev/', 9],
         ['crypto / event / dma', 'Drivers for the other device classes.', 'drivers/crypto/, drivers/event/', 26],
         ['mempool drivers', 'ring, stack, bucket backends for mempool.', 'drivers/mempool/', 6]] },

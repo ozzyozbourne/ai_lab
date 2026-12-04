@@ -138,7 +138,7 @@ stage2() {
 	check "ARP aging ran (arp_aged>=1 in both runs)" \
 		bash -c "grep -Eq 'arp_aged=[1-9]' $TMP/s2A.log && grep -Eq 'arp_aged=[1-9]' $TMP/s2B.log"
 	check "3 malformed IPv4 headers dropped, not echoed (bad_ip=3 in both runs)" \
-		bash -c "grep -q 'bad_ip=3$' $TMP/s2A.log && grep -q 'bad_ip=3$' $TMP/s2B.log"
+		bash -c "grep -q 'bad_ip=3 ' $TMP/s2A.log && grep -q 'bad_ip=3 ' $TMP/s2B.log"
 }
 
 # ===================================================================== 3

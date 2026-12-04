@@ -25,7 +25,7 @@ T="timeout -s INT -k 5 10"
 APP=./hello_memory
 
 cleanup() {
-	pkill -INT -f 'file-prefix=ch04-err-' 2>/dev/null
+	pkill -INT -P $$ 2>/dev/null   # only our own children (timeout forwards SIGINT)
 	sleep 0.3
 	mountpoint -q "$MNT" 2>/dev/null && umount "$MNT"
 	rm -f /dev/hugepages/ch04-err-*map_* "$MNT"/* 2>/dev/null

@@ -9,8 +9,11 @@
 
 PKGCONF ?= pkg-config
 
+# "make clean" must work without DPDK in the environment
+ifeq ($(filter clean,$(MAKECMDGOALS)),)
 ifneq ($(shell $(PKGCONF) --exists libdpdk && echo 0),0)
 $(error "no installation of DPDK found (is PKG_CONFIG_PATH set?)")
+endif
 endif
 
 # ALLOW_EXPERIMENTAL_API: lcore variables (rte_lcore_var_alloc) are

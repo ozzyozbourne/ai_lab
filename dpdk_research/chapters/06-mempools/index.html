@@ -33,6 +33,16 @@
     figure.diagram > figcaption { position: sticky; left: 0; max-width: calc(100vw - 48px); }
     .svg-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; }
     .svg-scroll > svg { min-width: 600px; display: block; }
+    /* let API names in tables wrap so the explanation column stays visible */
+    .table-wrap td code, .table-wrap th code { white-space: normal; overflow-wrap: anywhere; word-break: break-word; }
+    .decision td:first-child { white-space: normal; }
+    /* wide tables: one label/value block per row on phones */
+    table.stack-sm thead { display: none; }
+    table.stack-sm, table.stack-sm tbody, table.stack-sm tr, table.stack-sm td { display: block; width: auto; }
+    table.stack-sm tr { border-bottom: 1px solid var(--border); padding: .35rem 0; }
+    table.stack-sm td { border-bottom: 0; padding: .15rem .6rem; }
+    table.stack-sm td::before { content: attr(data-label); display: block; font-size: .74rem; font-weight: 650; color: var(--text-muted); text-transform: uppercase; letter-spacing: .03em; }
+    table.stack-sm td code { overflow-wrap: normal; word-break: normal; }
   }
 </style>
 </head>
@@ -494,8 +504,7 @@ main(int argc, char **argv)
 <span class="hl">           =&gt; 195 bytes of memory per object (1023 objects)</span>
   pool ch06_big elt=2304 hdr=64 trailer=0 -&gt; total_obj_size=2368
            page size used for layout: 4096 bytes; 1 chunk(s), 2093696 bytes
-<span class="hl">           =&gt; 4097 bytes of memory per object (511 objects)</span>
-  pool=0x1040e5b00</pre>
+<span class="hl">           =&gt; 4097 bytes of memory per object (511 objects)</span></pre>
 </div>
 <div class="terminal" data-copy>
   <div class="term-bar"><span class="title">code/expected_output.txt</span></div>
@@ -506,8 +515,7 @@ main(int argc, char **argv)
 <span class="hl">           =&gt; 192 bytes of memory per object (1023 objects)</span>
   pool ch06_big elt=2304 hdr=64 trailer=0 -&gt; total_obj_size=2368
            page size used for layout: 2097152 bytes; 1 chunk(s), 1212416 bytes
-<span class="hl">           =&gt; 2373 bytes of memory per object (511 objects)</span>
-  pool=0x1041efb00</pre>
+<span class="hl">           =&gt; 2373 bytes of memory per object (511 objects)</span></pre>
 </div>
     <div class="table-wrap"><table class="compact">
       <thead><tr><th>Pool</th><th class="num">total_obj_size</th><th class="num">bytes/object, 4 KB pages</th><th class="num">bytes/object, 2 MB pages</th></tr></thead>
@@ -658,7 +666,7 @@ main(int argc, char **argv)
     <p class="output-caption">A cache of 1024, twice the old maximum, is accepted; so is 4095 = <code>n</code>. One more than <code>n</code> fails with <code>EINVAL</code>. Note how fast <code>sizeof_cache_per_lcore</code> grows: 8 bytes per slot plus guard lines, times <code>RTE_MAX_LCORE</code> lcores, is reserved in every pool whether or not those lcores exist. With <code>RTE_MAX_LCORE</code> = 128 in this build, the 4095-entry cache costs 128 &times; 32896 bytes, about 4 MiB, per pool.</p>
 
     <h3 id="cache-pipeline">Pipelines: one lcore only gets, another only puts</h3>
-    <p>In a pipeline (ch15), the Rx lcore allocates buffers and the Tx lcore frees them. The Rx lcore's cache only drains and the Tx lcore's cache only fills, so the "absorb gets and puts locally" benefit is gone; what remains is batching ring accesses. Under the 26.11 algorithm, each refill brings <code>size/2</code> objects and each flush sends <code>size/2</code>. Under the old one, a refill brought <code>size</code> (plus the request) and a flush sent the whole cache, up to 1.5 &times; <code>size</code>. With bursts of 32 and the same <code>cache_size</code> of 128, the widget below counts about 31 ring calls per 1000 objects for 26.11 against about 10&ndash;11 for the previous algorithm: roughly three times as many, not two, because the old refill fetched <code>size</code> + request (160 objects, not 64) and the old flush sent the whole cache, up to 1.5 &times; <code>size</code> (192, not 64). Doubling <code>cache_size</code> to 256 halves the 26.11 rate to about 16, which is still about 50% above the old algorithm at 128. So the advice to double the cache size for pipelines is an approximation: it recovers most of the batching, not all of it.</p>
+    <p>In a pipeline (ch15), the Rx lcore allocates buffers and the Tx lcore frees them. The Rx lcore's cache only drains and the Tx lcore's cache only fills, so the "absorb gets and puts locally" benefit is gone; what remains is batching ring accesses. Under the 26.11 algorithm, each refill brings <code>size/2</code> objects and each flush sends <code>size/2</code>. Under the old one, a refill brought <code>size</code> (plus the request) and a flush sent the whole cache, up to 1.5 &times; <code>size</code>. With bursts of 32 and the same <code>cache_size</code> of 128, the widget below counts about 31 ring calls per 1000 objects for 26.11 against about 11&ndash;12 for the previous algorithm: roughly three times as many, not two, because the old refill fetched <code>size</code> + request (160 objects, not 64) and the old flush sent the whole cache, up to 1.5 &times; <code>size</code> (192, not 64). Doubling <code>cache_size</code> to 256 halves the 26.11 rate to about 16, which is still about 40% above the old algorithm at 128. So the advice to double the cache size for pipelines is an approximation: it recovers most of the batching, not all of it.</p>
     <div class="widget" id="w-pipe">
       <div class="widget-head"><span class="widget-title">Two lcores, one pool: ring traffic</span><span class="badge">animation</span></div>
       <div class="widget-body">
@@ -672,7 +680,7 @@ main(int argc, char **argv)
           <div class="stat"><div class="stat-label">objects moved</div><div class="stat-value pipe-objs">0</div></div>
           <div class="stat"><div class="stat-label">ring calls per 1000 objects</div><div class="stat-value pipe-rate">0</div></div>
         </div>
-        <p class="w-note">Each tick, lcore 1 gets a burst of 32 and lcore 2 puts a burst of 32 (pipeline), or each lcore gets and puts its own burst (run to completion). Purple blocks are ring calls, labelled with the objects they move. Compare 26.11 and "previous" at 128 (about 31 vs about 10 ring calls per 1000 objects), then 26.11 at 256 (about 16): doubling closes most of the gap but not all of it. Then switch to run to completion, where both algorithms reach almost zero ring calls.</p>
+        <p class="w-note">Each tick, lcore 1 gets a burst of 32 and lcore 2 puts a burst of 32 (pipeline), or each lcore gets and puts its own burst (run to completion). Purple blocks are ring calls, labelled with the objects they move. Compare 26.11 and "previous" at 128 (about 31 vs about 11&ndash;12 ring calls per 1000 objects), then 26.11 at 256 (about 16): doubling closes most of the gap but not all of it. Then switch to run to completion, where both algorithms reach almost zero ring calls.</p>
       </div>
     </div>
 
@@ -842,7 +850,7 @@ worker_balanced(void *arg)
       <figcaption><span class="fig-num"></span>Why an index and not a pointer: a secondary process (ch16) maps the same pool memory, but its function addresses differ. The index stays valid as long as every process registers the same handlers in the same order; the order here comes from link order (constructors run before <code>main()</code>), which is why <code>ring_mp_mc</code> was index 1 in <code>mempool_basics</code> and index 2 in <code>custom_ops</code>. Handlers loaded with <code>-d</code> must be loaded in the same order in every process.</figcaption>
     </figure>
     <p>The handlers built in this DPDK (<code>drivers/mempool/</code>):</p>
-    <div class="table-wrap"><table class="compact">
+    <div class="table-wrap"><table class="compact stack-sm">
       <thead><tr><th>Name</th><th>Store</th><th>Reuse order</th><th>Notes</th></tr></thead>
       <tbody>
         <tr><td><code>ring_mp_mc</code></td><td>MP/MC <code>rte_ring</code></td><td>FIFO</td><td>The default (<code>RTE_MBUF_DEFAULT_MEMPOOL_OPS</code>). Safe with any number of threads.</td></tr>
@@ -928,7 +936,7 @@ bucket         11.01    10.97    11.09 | 37,38,39-&gt;21,22,23     | 63 64 65 66
   bucket      median   298.71 cycles/obj (min 113.74, max 299.90)
 (per lcore, one get + one put of one object; VM, software only)</pre>
 </div>
-      <p>We traced it with a plain RTS ring (no mempool): some <code>rte_ring_enqueue_bulk()</code> calls <em>failed</em> although the objects being returned had just been dequeued from that same ring. An RTS ring advances its consumer tail only when <em>all</em> in-flight dequeues have finished (ch5), so a producer can see fewer free slots than there really are. The ring handler sizes its ring to exactly <code>n</code> objects when <code>n = 2<sup>q</sup> &minus; 1</code>, so there is no slack, and a mempool put returns <code>void</code>: the failed enqueue silently drops the objects (only a <code>RTE_LIBRTE_MEMPOOL_DEBUG</code> build logs it). We have not found this described in the DPDK docs; treat it as an observation from this build. The practical lesson stands either way: check <code>rte_mempool_avail_count()</code> at shutdown (exercise 3), and give a pool headroom when you use an RTS or HTS handler without a cache.</p>
+      <p>We traced it with a plain RTS ring (no mempool): some <code>rte_ring_enqueue_bulk()</code> calls <em>failed</em> although the objects being returned had just been dequeued from that same ring. An RTS ring advances its consumer tail only when <em>all</em> in-flight dequeues have finished (ch5), so a producer can see fewer free slots than there really are. The ring handler sizes its ring to exactly <code>n</code> objects when <code>n = 2<sup>q</sup> &minus; 1</code>, so there is no slack, and a mempool put returns <code>void</code>: the failed enqueue silently drops the objects (only a <code>RTE_LIBRTE_MEMPOOL_DEBUG</code> build logs it). We have not found this described in the DPDK docs; treat it as an observation from this build. The practical lesson stands either way: check <code>rte_mempool_avail_count()</code> at shutdown (exercise 3), and give a pool headroom when you use the <code>ring_mt_rts</code> handler without a cache. <code>ring_mt_hts</code> lost no objects in either run here (HTS moves head and tail together, so it has no such window); the same check is only a cheap precaution there.</p>
     </div>
 
     <!-- ===================================================================== -->
@@ -1340,7 +1348,7 @@ struct rte_stack *rte_stack_lookup(const char *name);</code></pre>
   lf   singles pushed=64 count=64 free_count=0 | bulk push(64) -&gt; 0, count=64 | popped until empty: 64
 <span class="hl">  pile singles pushed=64 count=64 free_count=0 | bulk push(64) -&gt; 64, count=64 | popped until empty: 128</span></pre>
 </div>
-    <p class="output-caption">Part 1: <code>std</code> and <code>lf</code> are strict LIFO: pushing 1..64 in one call and popping gives 64, 63, ... The <code>pile</code> gives 33, 34, ...: it popped the second bulk (33..64) first, keeping the order inside it. Single pushes are LIFO for all three. Part 2 is the other documented pile caveat, "not strictly bounded by its size": a pile created for 64 objects has 64 solo elements <em>and</em> 2 bulk elements, so after 64 single pushes it still accepts a bulk of 64. Its <code>count</code> is capped at the capacity and keeps saying 64, but popping until the pile is empty brings out 128 objects: it really held 128. The rings for <code>std</code> and <code>lf</code> refuse the bulk and give back exactly 64.</p>
+    <p class="output-caption">Part 1: <code>std</code> and <code>lf</code> are strict LIFO: pushing 1..64 in one call and popping gives 64, 63, ... The <code>pile</code> gives 33, 34, ...: it popped the second bulk (33..64) first, keeping the order inside it. Single pushes are LIFO for all three. Part 2 is the other documented pile caveat, "not strictly bounded by its size": a pile created for 64 objects has 64 solo elements <em>and</em> 2 bulk elements, so after 64 single pushes it still accepts a bulk of 64. Its <code>count</code> is capped at the capacity and keeps saying 64, but popping until the pile is empty brings out 128 objects: it really held 128. The <code>std</code> and <code>lf</code> stacks refuse the bulk (they are full) and give back exactly 64.</p>
 <div class="terminal" data-copy>
   <div class="term-bar"><span class="title">code/expected_output.txt</span></div>
 <pre><span class="prompt">$ </span><span class="cmd">./stack_demo -l 0-1 --no-pci --no-huge -m 64 --file-prefix=ch06-stack</span>

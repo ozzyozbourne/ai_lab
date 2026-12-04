@@ -58,6 +58,7 @@ main(int argc, char **argv)
 	udp->dgram_len = ip->payload_len;
 	for (uint16_t i = 0; i < plen; i++)
 		((uint8_t *)(udp + 1))[i] = (uint8_t)i;
+	udp->dgram_cksum = 0;   /* the sum covers this field: zero it first */
 	udp->dgram_cksum = rte_ipv6_udptcp_cksum(ip, udp);
 
 	struct rte_mbuf *frags[8];

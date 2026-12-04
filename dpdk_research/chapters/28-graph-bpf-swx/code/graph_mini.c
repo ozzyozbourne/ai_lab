@@ -236,8 +236,9 @@ main(int argc, char **argv)
 	printf("\ntotal registered in this binary (incl. lib/node): %u\n",
 	       rte_node_max_count());
 
-	/* Patterns are shell globs over node names; only matching nodes (and
-	 * the edges between them) become part of the graph. */
+	/* Patterns are shell globs over node names; the matched nodes are the
+	 * starting set, and rte_graph_create() adds every node reachable
+	 * through their next_nodes[] edges. */
 	const char *patterns[] = { "gen", "classify", "decap", "ip4", "sink" };
 	struct rte_graph_param prm = {
 		.socket_id = SOCKET_ID_ANY,

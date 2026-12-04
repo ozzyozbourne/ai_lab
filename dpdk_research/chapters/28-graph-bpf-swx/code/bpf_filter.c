@@ -163,7 +163,7 @@ main(int argc, char **argv)
 	printf("\n== Part A: hand-written eBPF (%zu instructions)\n", RTE_DIM(drop_2001));
 	rte_bpf_dump(stdout, drop_2001, RTE_DIM(drop_2001));
 
-	printf("load with prog_arg size 64 (a lie: the program may read byte 78):\n");
+	printf("load with prog_arg size 64 (a lie: the program may read up to byte 77, i.e. needs 78 bytes):\n");
 	struct rte_bpf *bad = load_raw(64);
 	printf("  -> %s (rte_errno=%d: %s)\n", bad ? "loaded?!" : "REJECTED by the verifier",
 	       rte_errno, rte_strerror(rte_errno));
@@ -172,10 +172,17 @@ main(int argc, char **argv)
 	struct rte_bpf *bpf = load_raw(128);
 	if (bpf == NULL)
 		rte_exit(EXIT_FAILURE, "load failed: %s\n", rte_strerror(rte_errno));
-	struct rte_bpf_jit_ex jit;
-	rte_bpf_get_jit_ex(bpf, &jit);
-	printf("load with prog_arg size 128: accepted, JIT code %zu bytes at %p\n",
-	       jit.sz, jit.raw);
+	/* rte_bpf_get_jit_ex() returns -ENOENT and leaves the struct untouched
+	 * when there is no JIT code (no JIT for this arch, or generation
+	 * failed). Zero it and check the return before using any JIT path:
+	 * RTE_BPF_EXEC_FLAG_JIT does no NULL check of its own. */
+	struct rte_bpf_jit_ex jit = {0};
+	int have_jit = rte_bpf_get_jit_ex(bpf, &jit) == 0 && jit.raw != NULL;
+	if (have_jit)
+		printf("load with prog_arg size 128: accepted, JIT code %zu bytes at %p\n",
+		       jit.sz, jit.raw);
+	else
+		printf("load with prog_arg size 128: accepted, no JIT code (interpreter only)\n");
 
 	static struct rte_bpf_prog_ctx ctx[NB_PKTS];
 	uint64_t rc_vm[NB_PKTS], rc_jit[NB_PKTS];
@@ -183,21 +190,29 @@ main(int argc, char **argv)
 		ctx[i].arg[0].ptr = rte_pktmbuf_mtod(pkts[i], void *);
 
 	rte_bpf_exec_burst_ex(bpf, ctx, rc_vm, n, 0);
-	rte_bpf_exec_burst_ex(bpf, ctx, rc_jit, n, RTE_BPF_EXEC_FLAG_JIT);
-	uint32_t keep_vm = 0, keep_jit = 0, mismatch = 0;
-	for (uint32_t i = 0; i < n; i++) {
+	uint32_t keep_vm = 0;
+	for (uint32_t i = 0; i < n; i++)
 		keep_vm += rc_vm[i] != 0;
-		keep_jit += rc_jit[i] != 0;
-		mismatch += (rc_vm[i] != 0) != (rc_jit[i] != 0);
+	if (have_jit) {
+		rte_bpf_exec_burst_ex(bpf, ctx, rc_jit, n, RTE_BPF_EXEC_FLAG_JIT);
+		uint32_t keep_jit = 0, mismatch = 0;
+		for (uint32_t i = 0; i < n; i++) {
+			keep_jit += rc_jit[i] != 0;
+			mismatch += (rc_vm[i] != 0) != (rc_jit[i] != 0);
+		}
+		printf("interpreter: keep %u drop %u | JIT: keep %u drop %u | mismatches %u\n",
+		       keep_vm, n - keep_vm, keep_jit, n - keep_jit, mismatch);
+		/* one packet through the legacy single-argument call as well */
+		printf("rte_bpf_exec(pkt 1) = %lu, jit.func1(pkt 1) = %lu\n",
+		       (unsigned long)rte_bpf_exec(bpf, ctx[1].arg[0].ptr),
+		       (unsigned long)jit.func1(ctx[1].arg[0]));
+		time_it("interpreter", bpf, ctx, n, 0);
+		time_it("JIT", bpf, ctx, n, RTE_BPF_EXEC_FLAG_JIT);
+	} else {
+		printf("interpreter: keep %u drop %u | JIT: skipped (no JIT code)\n",
+		       keep_vm, n - keep_vm);
+		time_it("interpreter", bpf, ctx, n, 0);
 	}
-	printf("interpreter: keep %u drop %u | JIT: keep %u drop %u | mismatches %u\n",
-	       keep_vm, n - keep_vm, keep_jit, n - keep_jit, mismatch);
-	/* one packet through the legacy single-argument call as well */
-	printf("rte_bpf_exec(pkt 1) = %lu, jit.func1(pkt 1) = %lu\n",
-	       (unsigned long)rte_bpf_exec(bpf, ctx[1].arg[0].ptr),
-	       (unsigned long)jit.func1(ctx[1].arg[0]));
-	time_it("interpreter", bpf, ctx, n, 0);
-	time_it("JIT", bpf, ctx, n, RTE_BPF_EXEC_FLAG_JIT);
 
 	/* ---------------- Part B: classic BPF from a pcap filter string */
 	const char *filter = "udp dst port 2001";

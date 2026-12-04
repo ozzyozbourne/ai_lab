@@ -4,7 +4,7 @@
 #     ./run.sh 2>&1 | tee expected_output.txt        (about 9 minutes)
 #
 # All DPDK runs use --no-pci, a unique --file-prefix=ch22-*, timeout -s INT
-# and --no-huge, except the one prefetch run that shows hugepages (-m 128).
+# and --no-huge, except the prefetch runs that show hugepages (-m 128).
 # Creates (and removes) tap interfaces ch22tap0/ch22tap1 and a busy loop
 # pinned to CPU 1 for the noisy-neighbour runs. Needs root.
 #
@@ -72,10 +72,41 @@ echo
 run layout_lab -l 0 --no-pci --no-huge -m 512 --file-prefix=ch22-lay
 echo
 
-echo "=== 2. Prefetch distance: 4 KB pages, then 2 MB hugepages ==="
-run prefetch_lab -l 0 --no-pci --no-huge -m 256 --file-prefix=ch22-pf -- --mb 64
-echo
-run prefetch_lab -l 0 --no-pci -m 128 --file-prefix=ch22-pf2 -- --mb 64
+echo "=== 2. Prefetch distance: 4 KB pages vs 2 MB hugepages, interleaved ==="
+# The two page sizes run in alternation (4K, 2M, 2M, 4K) so that a slow
+# phase of the shared VM does not land on only one of them. All four runs
+# are kept and summarised at the end; the tables of the first pair are the
+# ones plotted in index.html.
+PF4K="-l 0 --no-pci --no-huge -m 256 --file-prefix=ch22-pf -- --mb 64"
+PF2M="-l 0 --no-pci -m 128 --file-prefix=ch22-pf2 -- --mb 64"
+pf_n=0
+pf_run() {   # pf_run <label> <args...>: run, keep a copy for the summary
+	local label=$1; shift
+	pf_n=$((pf_n + 1))
+	run prefetch_lab "$@" | tee "/tmp/ch22_pf.$$.$pf_n.$label"
+	echo
+}
+# shellcheck disable=SC2086
+pf_run 4K $PF4K
+# shellcheck disable=SC2086
+pf_run 2M $PF2M
+# shellcheck disable=SC2086
+pf_run 2M $PF2M
+# shellcheck disable=SC2086
+pf_run 4K $PF4K
+echo "Summary of the 4 runs (cycles/elem, median of 5 within each run):"
+printf "  %-4s %-6s %16s %14s %10s %10s\n" run pages "d=0 [min-max]" "best d" "d=4096" "d=16384"
+for f in /tmp/ch22_pf.$$.*; do
+	awk -v n="${f##*.$$.}" '
+	/^ +[0-9]+ +[0-9.]+ +[0-9.]+ +[0-9.]+ +[0-9.]+x/ {
+		if ($1 == 0) d0 = sprintf("%.1f [%.1f-%.1f]", $2, $3, $4)
+		if ($1 == 4096) d4 = $2
+		if ($1 == 16384) d16 = $2
+	}
+	/^best distance/ { sub(":", "", $3); best = sprintf("%.1f (d=%s)", $4, $3) }
+	END { split(n, a, "."); printf "  %-4s %-6s %16s %14s %10s %10s\n", a[1], a[2], d0, best, d4, d16 }' "$f"
+done
+rm -f /tmp/ch22_pf.$$.*
 echo
 
 echo "=== 3. Branch hints, application SIMD and rte_memcpy ==="

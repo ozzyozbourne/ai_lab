@@ -53,6 +53,9 @@ int main(int argc, char **argv)
 	uint32_t *perm = malloc(n * sizeof(*perm));
 	if (mem == NULL || perm == NULL) {
 		printf("allocation failed\n");
+		free(perm);        /* free(NULL) and rte_free(NULL) are no-ops */
+		rte_free(mem);
+		rte_eal_cleanup();
 		return 1;
 	}
 

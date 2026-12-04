@@ -46,30 +46,41 @@
     var out = root.querySelector('.w-out');
     var cfg = { test: 'SB', mo: 'relaxed', arch: 'x86' };
 
-    /* static layout */
-    S.clear(svg);
-    var core = [], buf = [];
-    for (var c = 0; c < 2; c++) {
-      var x = 20 + c * 340;
-      var g = S.group(svg);
-      S.rect(g, x, 14, 300, 132, 'svg-box c1');
-      S.text(g, x + 12, 34, c === 0 ? 'T0 on lcore 1' : 'T1 on lcore 2', 'svg-label bold');
-      var hl = S.rect(g, x + 8, 44, 284, 20, 'svg-box c3', { rx: 3, style: 'opacity:0' });
-      var lines = [];
-      for (var k = 0; k < 3; k++) lines.push(S.text(g, x + 14, 58 + k * 24, '', 'svg-label mono small'));
-      var reg = S.text(g, x + 288, 34, '', 'svg-label mono bold', { 'text-anchor': 'end' });
-      core.push({ hl: hl, lines: lines, reg: reg, x: x });
-      S.rect(svg, x + 20, 160, 260, 44, 'svg-box c5');
-      S.text(svg, x + 30, 176, 'store buffer (FIFO on x86)', 'svg-label small muted');
-      var bg = S.group(svg);
-      buf.push({ g: bg, x: x + 30 });
-      S.arrow(svg, x + 150, 204, x + 150 + (c === 0 ? 60 : -60), 246, 'c5');
+    /* static layout: side by side when there is room, stacked on narrow
+     * screens so that both threads are visible without sideways scrolling */
+    var core, buf, bufTitles, memTxt, note;
+    var narrowMQ = window.matchMedia ? window.matchMedia('(max-width: 600px)') : null;
+    function layout() {
+      var narrow = !!(narrowMQ && narrowMQ.matches);
+      S.clear(svg);
+      svg.setAttribute('viewBox', narrow ? '0 0 340 530' : '0 0 680 350');
+      core = []; buf = [];
+      for (var c = 0; c < 2; c++) {
+        var x = narrow ? 20 : 20 + c * 340, oy = narrow ? c * 200 : 0;
+        var g = S.group(svg);
+        S.rect(g, x, 14 + oy, 300, 132, 'svg-box c1');
+        S.text(g, x + 12, 34 + oy, c === 0 ? 'T0 on lcore 1' : 'T1 on lcore 2', 'svg-label bold');
+        var hl = S.rect(g, x + 8, 44 + oy, 284, 20, 'svg-box c3', { rx: 3, style: 'opacity:0' });
+        var lines = [];
+        for (var k = 0; k < 3; k++) lines.push(S.text(g, x + 14, 58 + oy + k * 24, '', 'svg-label mono small'));
+        var reg = S.text(g, x + 288, 34 + oy, '', 'svg-label mono bold', { 'text-anchor': 'end' });
+        core.push({ hl: hl, lines: lines, reg: reg, x: x, oy: oy });
+        S.rect(svg, x + 20, 160 + oy, 260, 44, 'svg-box c5');
+        S.text(svg, x + 30, 176 + oy, 'store buffer (FIFO on x86)', 'svg-label small muted');
+        var bg = S.group(svg);
+        buf.push({ g: bg, x: x + 30, oy: oy });
+        if (!narrow) S.arrow(svg, x + 150, 204, x + 150 + (c === 0 ? 60 : -60), 246, 'c5');
+        else if (c === 1) S.arrow(svg, 170, 404, 170, 426, 'c5');
+        else S.path(svg, 'M300,182 L332,182 L332,460 L324,460', 'svg-arrow c5');
+      }
+      bufTitles = CJ.$$('text', svg).filter(function (t) { return /store buffer/.test(t.textContent); });
+      var mx = narrow ? 20 : 150, my = narrow ? 430 : 250, mw = narrow ? 300 : 380, mc = mx + mw / 2;
+      S.rect(svg, mx, my, mw, 60, 'svg-box c2');
+      S.text(svg, mc, my + 16, 'memory (what other cores can see)', 'svg-label small center muted');
+      memTxt = S.text(svg, mc, my + 42, '', 'svg-label mono bold center');
+      note = S.text(svg, mc, my + 86, '', 'svg-label small center');
     }
-    var bufTitles = CJ.$$('text', svg).filter(function (t) { return /store buffer/.test(t.textContent); });
-    S.rect(svg, 150, 250, 380, 60, 'svg-box c2');
-    S.text(svg, 340, 266, 'memory (what other cores can see)', 'svg-label small center muted');
-    var memTxt = S.text(svg, 340, 292, '', 'svg-label mono bold center');
-    var note = S.text(svg, 340, 336, '', 'svg-label small center');
+    layout();
 
     function code(test, mo, arch, who) {
       if (test === 'SB') {
@@ -80,7 +91,8 @@
         return mo === 'fence' ? [st, 'fence(seq_cst);', ld] : [st, ld];
       }
       if (who === 0) {
-        if (mo === 'plain') return ['flag = 1;   /* moved up by gcc -O2 */', 'data = 1;'];
+        if (mo === 'plain') return arch === 'x86' ? ['flag = 1;   /* moved up by gcc -O2 */', 'data = 1;']
+          : ['data = 1;   /* clang: source order */', 'flag = 1;'];
         if (mo === 'fence') return ['store(&data, 1, relaxed);', 'fence(seq_cst);', 'store(&flag, 1, relaxed);'];
         return ['store(&data, 1, relaxed);', 'store(&flag, 1, ' + (mo === 'relacq' ? 'release' : 'relaxed') + ');'];
       }
@@ -123,10 +135,11 @@
         snap('The store buffers drain. Final registers: r1 = ' + st.r1 + ', r2 = ' + st.r2 + '.');
       } else {
         snap('data = flag = 0. T0 publishes data, then raises flag. T1 checks flag, then reads data.');
-        var plain = cfg.mo === 'plain';
-        var first = plain ? 'flag' : 'data', second = plain ? 'data' : 'flag';
+        var gccSwap = cfg.mo === 'plain' && x86;   /* only gcc/x86-64 swapped the stores */
+        var first = gccSwap ? 'flag' : 'data', second = gccSwap ? 'data' : 'flag';
         st.b0.push({ v: first, val: 1 }); st.h0 = 0;
-        snap(plain ? 'The compiler emitted the flag store FIRST (see the objdump of writer_plain). flag = 1 enters the store buffer.'
+        snap(gccSwap ? 'gcc -O2 emitted the flag store FIRST (see the x86-64 objdump of writer_plain). flag = 1 enters the store buffer.'
+          : cfg.mo === 'plain' ? 'clang happened to keep source order here (make objdump-arm: writer_plain stores msg, our data, first), but a compiler may swap plain stores, and Arm hardware may make them visible out of order anyway. data = 1 enters the pending stores.'
           : 'T0 stores data = 1 into its store buffer.');
         if (fence) { drain(st.b0); st.h0 = 2; st.b0.push({ v: 'flag', val: 1 });
           snap('The fence drains data = 1 to memory, then T0 stores flag = 1 into the buffer.'); }
@@ -155,22 +168,29 @@
       return cfg.mo === 'plain' || cfg.mo === 'relaxed';
     }
 
-    var cur = [];
+    var cur = [], predIdx = 3;
+    /* Registers and the verdict stay hidden ('?') until the learner has
+     * answered the prediction or reached the last step. */
+    function revealed(i) {
+      return i >= cur.length - 1 || !!(stepper && stepper.answered[predIdx]);
+    }
     function draw(i) {
       var f = cur[i] || cur[0];
+      var show = revealed(i);
       for (var c = 0; c < 2; c++) {
         var lines = code(cfg.test, cfg.mo, cfg.arch, c);
         core[c].lines.forEach(function (t, k) { t.textContent = lines[k] || ''; });
         var h = c === 0 ? f.h0 : f.h1;
         core[c].hl.style.opacity = h >= 0 ? 0.55 : 0;
-        if (h >= 0) core[c].hl.setAttribute('y', 44 + h * 24);
-        var reg = cfg.test === 'SB' ? (c === 0 ? 'r1 = ' + f.r1 : 'r2 = ' + f.r2)
-          : (c === 0 ? '' : 'r1 = ' + f.r1 + ', r2 = ' + f.r2);
+        if (h >= 0) core[c].hl.setAttribute('y', 44 + core[c].oy + h * 24);
+        var r1 = show ? f.r1 : '?', r2 = show ? f.r2 : '?';
+        var reg = cfg.test === 'SB' ? (c === 0 ? 'r1 = ' + r1 : 'r2 = ' + r2)
+          : (c === 0 ? '' : 'r1 = ' + r1 + ', r2 = ' + r2);
         core[c].reg.textContent = reg;
         S.clear(buf[c].g);
         (c === 0 ? f.b0 : f.b1).forEach(function (e, k) {
-          S.rect(buf[c].g, buf[c].x + k * 92, 182, 84, 18, 'svg-box c3', { rx: 3 });
-          S.text(buf[c].g, buf[c].x + 42 + k * 92, 191, e.v + ' = ' + e.val, 'svg-label small center mono');
+          S.rect(buf[c].g, buf[c].x + k * 92, 182 + buf[c].oy, 84, 18, 'svg-box c3', { rx: 3 });
+          S.text(buf[c].g, buf[c].x + 42 + k * 92, 191 + buf[c].oy, e.v + ' = ' + e.val, 'svg-label small center mono');
         });
       }
       bufTitles.forEach(function (t) {
@@ -190,6 +210,11 @@
       else if (mo === 'plain' && cfg.test === 'MP')
         meas = 'not a runtime test: the reordering is in the compiled code (<code>make objdump</code>, writer_plain).';
       else meas = 'not run by litmus.c for this combination.';
+      if (!show) {
+        out.innerHTML = 'Interesting outcome to watch for: ' + interesting + '. Step forward and predict the result: ' +
+          'the verdict (allowed or forbidden) and the measured count appear once you have answered, or at the last step.';
+        return;
+      }
       out.innerHTML = 'Interesting outcome ' + interesting + ': <strong>' + (allowed() ? 'ALLOWED' : 'FORBIDDEN') +
         '</strong> for ' + (cfg.test === 'SB' ? 'store buffering' : 'message passing') + ' with ' +
         { plain: 'plain C accesses', relaxed: 'relaxed atomics', relacq: 'release/acquire', fence: 'seq_cst fences' }[mo] +
@@ -198,15 +223,19 @@
 
     var steps = [];
     for (var s = 0; s < 6; s++) steps.push({ caption: '' });
-    steps[5].predict = { question: '', options: ['r1 = 0, r2 = 0', 'r1 = 0, r2 = 1', 'r1 = 1, r2 = 0', 'r1 = 1, r2 = 1'], answer: 0, explain: '' };
+    var predict = { question: '', options: ['r1 = 0, r2 = 0', 'r1 = 0, r2 = 1', 'r1 = 1, r2 = 0', 'r1 = 1, r2 = 1'], answer: 0, explain: '' };
 
     function rebuild() {
       cur = frames();
       cur.forEach(function (f, i) { steps[i].caption = f.caption; });
+      /* Ask BEFORE the loads execute: SB loads start at frame 3, MP at frame 4. */
+      steps[predIdx].predict = undefined;
+      predIdx = cfg.test === 'SB' ? 3 : 4;
+      steps[predIdx].predict = predict;
       var fin = cur[5];
-      steps[5].predict.question = 'after everything drains, which registers does THIS interleaving end with?';
-      steps[5].predict.answer = fin.r1 * 2 + fin.r2;
-      steps[5].predict.explain = (allowed()
+      predict.question = 'the loads are about to run. Look at the store buffers and memory: which registers will THIS interleaving end with?';
+      predict.answer = fin.r1 * 2 + fin.r2;
+      predict.explain = (allowed()
         ? 'This interleaving produces the "interesting" outcome, so the configuration allows it.'
         : 'Even this worst-case interleaving cannot produce the interesting outcome: the configuration forbids it.');
       if (stepper) { stepper.answered = {}; stepper.go(0); }
@@ -221,6 +250,11 @@
     selM.addEventListener('change', function () { cfg.mo = selM.value; rebuild(); });
     var setArch = segButtons(root, 'data-arch', function (v) { cfg.arch = v; rebuild(); });
     setArch('x86');
+    if (narrowMQ) {
+      var relayout = function () { layout(); draw(Math.max(0, stepper.index)); };
+      if (narrowMQ.addEventListener) narrowMQ.addEventListener('change', relayout);
+      else if (narrowMQ.addListener) narrowMQ.addListener(relayout);
+    }
   }
 
   /* =====================================================================
@@ -429,6 +463,7 @@
     function tx(t) { return X0 + (X1 - X0) * t / T; }
     function xt(x) { return (x - X0) * T / (X1 - X0); }
     var lanesY = [56, 104, 152];
+    svg.style.touchAction = 'none';   /* drags here must not scroll the container */
     var readers, t0, broken;
 
     function init() {
@@ -488,19 +523,23 @@
           if (!r.offline && holdsOld) cls = broken ? 'c4' : 'c3';
           var rect = S.rect(g, tx(s.s) + 1, y - 12, Math.max(2, tx(e) - tx(s.s) - 2), 24, 'svg-box ' + cls, { rx: 3 });
           rect.style.cursor = 'ew-resize';
-          rect.addEventListener('pointerdown', function (ev) { start(ev, { kind: 'block', r: ri, i: s.i, s: s.s }); });
+          rect.addEventListener('pointerdown', function (ev) { start(ev, { kind: 'block', r: ri, i: s.i, s: s.s, len: s.e - s.s, t: xt(svgX(ev)) }); });
           if (s.e <= T) S.line(g, tx(s.e), y - 16, tx(s.e), y + 16, 'svg-line', { style: 'stroke:var(--c2);stroke-width:2.5' });
-          if (s.e - s.s >= 20) S.text(g, (tx(s.s) + tx(e)) / 2, y + 1, 'long critical section: drag me', 'svg-label small center');
+          /* the label must not swallow the pointer: the rect underneath is the drag target */
+          if (s.e - s.s >= 20) S.text(g, (tx(s.s) + tx(e)) / 2, y + 1, 'long critical section: drag me', 'svg-label small center', { 'pointer-events': 'none' });
         });
       });
       /* writer */
-      var wl = S.line(svg, tx(t0), 26, tx(t0), 190, 'svg-line', { style: 'stroke:var(--c4);stroke-width:3;cursor:ew-resize' });
-      S.text(svg, tx(t0) + 4, 22, 'swap at t=' + t0.toFixed(0) + (broken ? ', free at once' : ''), 'svg-label small bold');
-      var handle = S.el('circle', { cx: tx(t0), cy: 26, r: 7, 'class': 'svg-fill-c4', style: 'cursor:ew-resize' }, svg);
-      [wl, handle].forEach(function (el) { el.addEventListener('pointerdown', function (ev) { start(ev, { kind: 'writer' }); }); });
+      /* The writer line is drawn over the reader blocks but does not take the
+       * pointer (it would steal drags aimed at the block under it); only the
+       * handle at the top moves the swap. */
+      S.line(svg, tx(t0), 26, tx(t0), 190, 'svg-line', { style: 'stroke:var(--c4);stroke-width:3', 'pointer-events': 'none' });
+      S.text(svg, tx(t0) + 4, 22, 'swap at t=' + t0.toFixed(0) + (broken ? ', free at once' : ''), 'svg-label small bold', { 'pointer-events': 'none' });
+      var handle = S.el('circle', { cx: tx(t0), cy: 26, r: 9, 'class': 'svg-fill-c4', style: 'cursor:ew-resize' }, svg);
+      handle.addEventListener('pointerdown', function (ev) { start(ev, { kind: 'writer' }); });
       if (!broken) {
         S.line(svg, tx(res.tfree), 26, tx(res.tfree), 190, 'svg-line', { style: 'stroke:var(--c2);stroke-width:3;stroke-dasharray:5 3' });
-        S.text(svg, Math.min(tx(res.tfree) + 4, X1 - 90), 190, 'free(old)', 'svg-label small bold');
+        S.text(svg, Math.min(tx(res.tfree) + 4, X1 - 90), 190, 'free(old)', 'svg-label small bold', { 'pointer-events': 'none' });
       }
       /* readout */
       var bad = 0;
@@ -530,7 +569,9 @@
       if (drag.kind === 'writer') t0 = Math.round(CJ.clamp(t, 1, T - 1));
       else {
         var r = readers[drag.r];
-        r.blocks[drag.i] = Math.round(CJ.clamp(t - drag.s, 2, 70));
+        /* relative drag: wherever the block was grabbed, moving right by d
+         * makes the critical section d units longer */
+        r.blocks[drag.i] = Math.round(CJ.clamp(drag.len + (t - drag.t), 2, 70));
       }
       draw();
     });
@@ -608,10 +649,11 @@
       }
     }
 
-    function cacheLines(g, x, c) {
+    var mesiMQ = window.matchMedia ? window.matchMedia('(max-width: 600px)') : null;
+    function cacheLines(g, x, c, oy) {
       var n = layoutMode === 'packed' ? 1 : 2;
       for (var L = 0; L < n; L++) {
-        var y = 92 + L * 46;
+        var y = 92 + oy + L * 46;
         var s = st.state[c][L];
         var cls = s === 'M' ? 'c2' : s === 'S' ? 'c1' : 'c7';
         S.rect(g, x, y, 200, 36, 'svg-box ' + cls, { rx: 4 });
@@ -628,29 +670,43 @@
 
     function draw() {
       S.clear(svg);
+      /* narrow screens: core 0 on top, interconnect, core 1 below */
+      var narrow = !!(mesiMQ && mesiMQ.matches);
+      var vb = narrow ? '0 0 260 500' : '0 0 680 250';
+      if (svg.getAttribute('viewBox') !== vb) svg.setAttribute('viewBox', vb);
       for (var c = 0; c < 2; c++) {
-        var x = c === 0 ? 20 : 440;
-        S.rect(svg, x - 6, 18, 232, 190, 'svg-box c1');
-        S.text(svg, x + 4, 40, 'core ' + c + ' increments ' + (c === 0 ? 'A' : 'B'), 'svg-label bold');
-        S.text(svg, x + 4, 60, 'L1: line state M / S / I', 'svg-label small muted');
-        S.text(svg, x + 4, 78, layoutMode === 'packed' ? 'one line holds A and B' : 'A and B on separate lines', 'svg-label small muted');
-        cacheLines(svg, x + 10, c);
+        var x = narrow ? 20 : (c === 0 ? 20 : 440), oy = narrow ? c * 262 : 0;
+        S.rect(svg, x - 6, 18 + oy, 232, 190, 'svg-box c1');
+        S.text(svg, x + 4, 40 + oy, 'core ' + c + ' increments ' + (c === 0 ? 'A' : 'B'), 'svg-label bold');
+        S.text(svg, x + 4, 60 + oy, 'L1: line state M / S / I', 'svg-label small muted');
+        S.text(svg, x + 4, 78 + oy, layoutMode === 'packed' ? 'one line holds A and B' : 'A and B on separate lines', 'svg-label small muted');
+        cacheLines(svg, x + 10, c, oy);
         if (inc === 'ls') {
-          S.text(svg, x + 10, 196, 'store buffer: ' + (st.sb[c].length ? st.sb[c].map(function () { return '+1'; }).join(' ') : '(empty)'), 'svg-label small mono');
+          S.text(svg, x + 10, 196 + oy, 'store buffer: ' + (st.sb[c].length ? st.sb[c].map(function () { return '+1'; }).join(' ') : '(empty)'), 'svg-label small mono');
         }
-        if (st.who === c) S.el('circle', { cx: x + 214, cy: 34, r: 6, 'class': 'svg-fill-c3' }, svg);
+        if (st.who === c) S.el('circle', { cx: x + 214, cy: 34 + oy, r: 6, 'class': 'svg-fill-c3' }, svg);
       }
-      S.rect(svg, 260, 120, 160, 40, 'svg-box c7');
-      S.text(svg, 340, 140, 'interconnect', 'svg-label small center');
-      S.path(svg, 'M232,140 L258,140', 'svg-line');
-      S.path(svg, 'M422,140 L448,140', 'svg-line');
-      if (st.moving) {
-        var p = CJ.ease.inOut(Math.min(st.moving.p, 1));
-        var xa = st.moving.from === 0 ? 230 : 450, xb = st.moving.to === 0 ? 230 : 450;
-        var pk = S.packet(svg, CJ.lerp(xa, xb, p), 140, 44, 18, 'c4', 'line');
-        void pk;
+      var p = st.moving ? CJ.ease.inOut(Math.min(st.moving.p, 1)) : 0;
+      if (narrow) {
+        S.rect(svg, 50, 225, 160, 40, 'svg-box c7');
+        S.text(svg, 130, 245, 'interconnect', 'svg-label small center');
+        S.path(svg, 'M130,208 L130,224', 'svg-line');
+        S.path(svg, 'M130,266 L130,280', 'svg-line');
+        if (st.moving) {
+          var ya = st.moving.from === 0 ? 206 : 282, yb = st.moving.to === 0 ? 206 : 282;
+          S.packet(svg, 130, CJ.lerp(ya, yb, p), 44, 18, 'c4', 'line');
+        }
+      } else {
+        S.rect(svg, 260, 120, 160, 40, 'svg-box c7');
+        S.text(svg, 340, 140, 'interconnect', 'svg-label small center');
+        S.path(svg, 'M232,140 L258,140', 'svg-line');
+        S.path(svg, 'M422,140 L448,140', 'svg-line');
+        if (st.moving) {
+          var xa = st.moving.from === 0 ? 230 : 450, xb = st.moving.to === 0 ? 230 : 450;
+          S.packet(svg, CJ.lerp(xa, xb, p), 140, 44, 18, 'c4', 'line');
+        }
       }
-      S.text(svg, 340, 236, 'line transfers so far: ' + st.transfers + '   (increments: ' + (st.cnt[0] + st.cnt[1]) + ')', 'svg-label small center bold');
+      S.text(svg, narrow ? 130 : 340, narrow ? 490 : 236, (narrow ? 'transfers: ' : 'line transfers so far: ') + st.transfers + '   (increments: ' + (st.cnt[0] + st.cnt[1]) + ')', 'svg-label small center bold');
       var key = (layoutMode === 'packed' ? 'packed' : 'padded') + '-' + inc;
       var m = MEASURED.counters.filter(function (r) { return r.id === key; })[0];
       out.innerHTML = 'Measured by counters.c on this VM (3 workers, median of 5, TSC cycles): <strong>' + m.label + ' = ' + m.v +

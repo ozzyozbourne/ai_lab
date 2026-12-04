@@ -156,7 +156,7 @@
       <figcaption><span class="fig-num"></span>Policing works at ingress and never queues; scheduling works at egress and decides order and timing. Both can drop, for different reasons.</figcaption>
     </figure>
 
-    <p>All four exist in two forms. The software libraries above run on your lcores. Many NICs can do the same in silicon, exposed through two generic ethdev APIs: <code>rte_mtr</code> (metering and policing) and <code>rte_tm</code> (traffic management: hierarchies, shapers, WRED). Section 8 shows how to ask for them and what happens on the virtual ports here: they are not implemented, and the error says so.</p>
+    <p>All four exist in two forms. The software libraries above run on your lcores. Many NICs can do the same in silicon, exposed through two generic ethdev APIs: <code>rte_mtr</code> (metering and policing) and <code>rte_tm</code> (traffic management: hierarchies, shapers, WRED). <a href="#hw-qos">Section 7</a> shows how to ask for them and what happens on the virtual ports here: they are not implemented, and the error says so.</p>
 
     <!-- ============================================================ -->
     <h2 id="token-bucket"><span class="sec-num">2</span>The token bucket</h2>
@@ -267,7 +267,7 @@ static struct rte_meter_srtcm_profile sr_prof;
 static struct rte_meter_trtcm_profile tr_prof;
 static struct rte_meter_trtcm_rfc4115_profile r4_prof;
 
-/* Per-flow run-time state: bucket levels and last-update time (32 bytes). */
+/* Per-flow run-time state: one context of each kind (24-32 bytes each). */
 struct meters {
 	struct rte_meter_srtcm sr;
 	struct rte_meter_trtcm tr;
@@ -409,7 +409,7 @@ Meters: srTCM CIR 1 MB/s CBS 15000 EBS 30000 | trTCM CIR 1 MB/s PIR 1.5 MB/s CBS
         <thead><tr><th>meter output</th><th>action in policer.c</th><th>what leaves the box</th></tr></thead>
         <tbody>
           <tr><td><span class="chip g">G</span></td><td>pass</td><td>packet unchanged</td></tr>
-          <tr><td><span class="chip y">Y</span></td><td>pass, re-mark</td><td>DSCP set to AF12 (12), IPv4 checksum fixed</td></tr>
+          <tr><td><span class="chip y">Y</span></td><td>pass, re-mark</td><td>DSCP raised to AF12 (12) unless it is already AF13, IPv4 checksum fixed</td></tr>
           <tr><td><span class="chip r">R</span></td><td>drop</td><td>nothing (<code>rte_pktmbuf_free</code>)</td></tr>
         </tbody>
       </table>
@@ -419,11 +419,11 @@ Meters: srTCM CIR 1 MB/s CBS 15000 EBS 30000 | trTCM CIR 1 MB/s PIR 1.5 MB/s CBS
 
     <div class="code-block">
   <div class="code-head"><span class="file">code/policer.c</span><span class="lang">C</span></div>
-<pre data-lines data-start="53" data-hl="5"><code class="language-c">enum action { ACT_PASS, ACT_REMARK, ACT_DROP };
+<pre data-lines data-start="55" data-hl="5"><code class="language-c">enum action { ACT_PASS, ACT_REMARK, ACT_DROP };
 struct policy { enum action act; uint8_t dscp; const char *text; };
 static const struct policy policy_table[RTE_COLORS] = {
 	[RTE_COLOR_GREEN]  = { ACT_PASS,   0,         "pass" },
-	[RTE_COLOR_YELLOW] = { ACT_REMARK, DSCP_AF12, "pass, re-mark DSCP AF12" },
+	[RTE_COLOR_YELLOW] = { ACT_REMARK, DSCP_AF12, "pass, re-mark DSCP &gt;= AF12" },
 	[RTE_COLOR_RED]    = { ACT_DROP,   0,         "drop" },
 };
 
@@ -435,7 +435,7 @@ static struct rte_meter_trtcm meters[NB_FLOWS];</code></pre>
 </div>
     <div class="code-block">
   <div class="code-head"><span class="file">code/policer.c</span><span class="lang">C</span></div>
-<pre data-lines data-start="149" data-hl="1,21"><code class="language-c">			uint64_t ns = *RTE_MBUF_DYNFIELD(m, ts_off, rte_mbuf_timestamp_t *);
+<pre data-lines data-start="159" data-hl="1,21"><code class="language-c">			uint64_t ns = *RTE_MBUF_DYNFIELD(m, ts_off, rte_mbuf_timestamp_t *);
 
 			/* trace time -&gt; meter time: cycles since the first packet,
 			 * added to a base taken after the meters were configured */
@@ -478,7 +478,7 @@ traffic.pcap: 7500 packets, 4 flows, 1 s
 
 <span class="prompt">$ </span><span class="cmd">./policer -l 0 --no-pci --no-huge -m 128 --file-prefix=ch21-pol --vdev=net_pcap0,rx_pcap=traffic.pcap,tx_pcap=policed.pcap</span>
 trTCM per flow: CIR 1000000 B/s, PIR 2000000 B/s, CBS 10000 B, PBS 10000 B, mode: colour-blind
-policy: green -&gt; pass | yellow -&gt; pass, re-mark DSCP AF12 | red -&gt; drop
+policy: green -&gt; pass | yellow -&gt; pass, re-mark DSCP &gt;= AF12 | red -&gt; drop
 
 flow (src IP)   offered   green  yellow   red   passed  out rate
 10.21.0.1         500       500      0      0     500  0.50 MB/s
@@ -491,12 +491,12 @@ policed.pcap: 5509 packets, 0 bad IPv4 checksums
     src 10.21.0.2  DSCP AF11   750
     src 10.21.0.2  DSCP AF12   250
     src 10.21.0.3  DSCP AF11  1005
-    src 10.21.0.3  DSCP AF12   991
-<span class="hl">    src 10.21.0.3  DSCP AF13     4</span>
+    src 10.21.0.3  DSCP AF12   495
+<span class="hl">    src 10.21.0.3  DSCP AF13   500</span>
     src 10.21.0.4  DSCP AF11  1009
     src 10.21.0.4  DSCP AF12  1000</pre>
 </div>
-    <p class="output-caption">Flows A and B (0.5 and 1 MB/s) are green. Flow C (2 MB/s = PIR) is half green, half yellow: 1009 green packets = 1 s at CIR plus the 10 kB in CBS, the rest re-marked AF12. Flow D (4 MB/s) is held to PIR: 2009 packets pass, 1991 are dropped. The pcap check confirms the re-marking and that every rewritten checksum is valid. The generator pre-marks every 4th packet of flow B as AF12 and every 4th packet of flow C as AF13; green packets leave with their original DSCP, so flow B's <code>AF12 250</code> are input marks, not re-marks (the policer re-marked none of B's 1000 packets). Look at <code>src 10.21.0.3 DSCP AF13 4</code>: the generator pre-marked every 4th packet of flow C as AF13 (high drop precedence), and the colour-blind policer let 4 of them through as green, keeping their AF13 mark. Exercise 1 makes the policer respect incoming colours.</p>
+    <p class="output-caption">Flows A and B (0.5 and 1 MB/s) are green. Flow C (2 MB/s = PIR) is half green, half yellow: 1009 green packets = 1 s at CIR plus the 10 kB in CBS, the rest yellow. Flow D (4 MB/s) is held to PIR: 2009 packets pass, 1991 are dropped. The pcap check confirms the re-marking and that every rewritten checksum is valid. The generator pre-marks every 4th packet of flow B as AF12 and every 4th packet of flow C as AF13; green packets leave with their original DSCP, so flow B's <code>AF12 250</code> are input marks, not re-marks (the policer re-marked none of B's 1000 packets). Look at <code>src 10.21.0.3 DSCP AF13 500</code>: all 500 of flow C's pre-marked AF13 packets (high drop precedence) leave as AF13. Four were coloured green and kept their mark; about 496 were coloured yellow, and <code>set_dscp()</code> only ever <em>raises</em> the drop precedence to AF12, so it leaves AF13 alone. A naive "yellow &rarr; write AF12" would have promoted those 496 packets to a better drop precedence than they arrived with, which a DiffServ policer must never do. The policer is still colour-blind, though: an AF13 packet can be coloured green. Exercise 1 makes it respect incoming colours.</p>
 
     <h3 id="qos-meter-sample">The prebuilt sample: dpdk-qos_meter</h3>
     <p><code>examples/qos_meter</code> is the shipped version of the same idea: one srTCM or trTCM per flow (flow = byte 33 of the frame, the last byte of the destination IP), compile-time <code>APP_MODE</code> selecting the meter, and a 3x3 policy table indexed by input colour (read from byte 5, the last byte of the destination MAC) and output colour. It writes the resulting action back into byte 5, so you can read the colour of each forwarded packet with any sniffer. Its meter is srTCM colour-blind with CIR 46 MB/s, CBS 2048 and EBS 2048.</p>
@@ -755,7 +755,7 @@ hierarchy: port 1000000 B/s, 1 subport, 4 pipes, 13 TCs, 16 queues/pipe, qsize 6
   queue pipe1/TC0: enq 138 dropped 5224582, length now 64
 <span class="hl">  queue pipe0/TC0: enq 64 dropped 5224656, length now 64</span></pre>
 </div>
-    <p class="output-caption"><strong>A</strong>: without pacing a "1 MB/s" port sends 2.7 GB/s; only the proportions survive (pipe 0 gets a third of what pipes 1-3 get). <strong>B</strong>: with the link emulated, the port total is 976 kB/s of payload, which is exactly 1 MB/s once the 24 bytes of framing overhead per 1000-byte packet are added. Pipe 0 is held at its 100 kB/s limit (98 kB/s, of which 74 kB/s is TC0); pipes 1-3 ask for 1.2 MB/s together and share what is left (about 293 kB/s each). Strict priority gives TC0 879 kB/s and best effort only the crumbs. <strong>C</strong>: with TC0 capped at 25% of each pipe's rate, best effort gets most of the port, and inside pipe 1 the four BE queues receive 16, 32, 64 and 127 kB: the 1:2:4:8 WRR weights, exactly.</p>
+    <p class="output-caption"><strong>A</strong>: without pacing a "1 MB/s" port sends 2.7 GB/s; roughly the proportions survive: pipe 0 gets about a third of what pipes 1-3 get (1:3 measured vs 1:4 configured, because TC credits are spent in whole 1024 B frames per <code>tc_period</code>, see phase C). <strong>B</strong>: with the link emulated, the port total is 976 kB/s of payload, which is exactly 1 MB/s once the 24 bytes of framing overhead per 1000-byte packet are added. Pipe 0 is held at its 100 kB/s limit (98 kB/s, of which 74 kB/s is TC0); pipes 1-3 ask for 1.2 MB/s together and share what is left (about 293 kB/s each). Strict priority gives TC0 879 kB/s and best effort only the crumbs. <strong>C</strong>: with TC0 capped at 25% of each pipe's rate, best effort gets most of the port, and inside pipe 1 the four BE queues receive 16, 32, 64 and 127 kB: the 1:2:4:8 WRR weights, exactly.</p>
     <p>Phase C also hides the most surprising result of the run: <strong>pipe 0's TC0 sends nothing at all</strong> (<code>pipe 0 by class: TC0 0 B/s</code>; its queue filled to 64 packets, accepted nothing more and never drained). The cause is how traffic-class credits work. Every <code>tc_period</code> the scheduler <em>resets</em> each TC's credits to <code>tc_credits_per_period = tc_rate &times; tc_period</code> (<code>pipe-&gt;tc_credits[i] = params-&gt;tc_credits_per_period[i]</code> in <code>lib/sched/rte_sched.c</code>); unused credits are not carried over. A packet may leave only if the class holds at least <code>pkt_len + frame_overhead</code> credits. For pipe 0, 25% of 100 kB/s over 40 ms is <strong>1000 B</strong>, less than one 1024 B frame, so the voice class of the cheap pipe is silently starved. The other numbers follow from the same quantisation:</p>
     <ul>
       <li>Pipe 0's 72 kB/s is just its best-effort class: TC12 gets 100 kB/s &times; 40 ms = 4000 B per period, which is 3 whole frames (3072 B), i.e. 3 &times; 1000 B / 40 ms = 75 kB/s of payload (72 kB/s measured).</li>
@@ -837,9 +837,10 @@ RX port 0: rx: 25219008 err: 0 no_mbuf: 0
 
     <div class="widget" id="w-red">
       <div class="widget-head"><span class="widget-title">RED curve and the EWMA behind it</span><span class="badge">interactive</span></div>
-      <div class="widget-body">
+      <div class="widget-body wide">
         <svg viewBox="0 0 640 420" role="img" aria-label="Top: drop probability versus average queue length. Bottom: a bursty queue and its EWMA average over time"></svg>
       </div>
+      <p class="scroll-hint">&harr; scroll sideways</p>
       <div class="ctl-grid">
         <label>min_th <input type="range" id="rd-min" min="0" max="120" step="4" value="32"><output id="rd-min-o"></output></label>
         <label>max_th <input type="range" id="rd-max" min="8" max="160" step="4" value="128"><output id="rd-max-o"></output></label>
@@ -1363,6 +1364,7 @@ PERF rx=12198144 secs=2.00 rate=6.099 Mpps (fwd 376656, meter_red 11254465, acl 
       <li><strong>"Lost" packets after <code>rte_sched_port_enqueue()</code>.</strong> They were dropped and freed by the scheduler (full queue or RED); the return value counts only the enqueued ones. Do not free them again; read <code>rte_sched_queue_read_stats()</code>.</li>
       <li><strong>All traffic in one pipe.</strong> The classifier wrote the same path for every packet (dpdk-qos_sched on net_null: 3450 pps). Check your <code>rte_sched_port_pkt_write()</code> arguments.</li>
       <li><strong><code>rte_red_config_init()</code> returns -2 or -3.</strong> <code>max_th</code> above <code>RTE_RED_MAX_TH_MAX</code> (1023), or <code>min_th &gt;= max_th</code>. Negative codes -1 to -7 each name one bad parameter (<code>lib/sched/rte_red.c</code>).</li>
+      <li><strong>A policer that improves drop precedence.</strong> Re-marking every yellow packet to a fixed AF12 turns pre-marked AF13 packets into AF12. Re-mark to the <em>higher</em> of the current and the policy precedence (as <code>set_dscp()</code> in <code>policer.c</code> does), or meter colour-aware (Exercise 1).</li>
       <li><strong>Treating only ENOTSUP as "unsupported".</strong> Ports without mtr/tm ops return <code>-ENOSYS</code>. Test for both.</li>
       <li><strong>Two <code>rte_strerror()</code> calls in one printf.</strong> Same per-lcore buffer, same text printed twice.</li>
       <li><strong>26.11 API changes</strong> met in this chapter: <code>rte_fast_rand()</code> is gone (RED uses <code>rte_rand()</code>); <code>rte_eth_dev_get_name_by_port()</code> now takes a buffer size.</li>

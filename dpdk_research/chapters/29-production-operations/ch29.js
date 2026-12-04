@@ -79,10 +79,22 @@
       var psz = el.psz.value, pgGiB = psz === '1G' ? 1 : 2 / 1024, hugeGiB = pages * pgGiB;
       var parts = [], expl = [], warn = [];
 
-      parts.push('default_hugepagesz=' + psz + ' hugepagesz=' + psz + ' hugepages=' + pages);
-      expl.push('<code>default_hugepagesz=' + psz + ' hugepagesz=' + psz + ' hugepages=' + pages + '</code>: reserve ' +
+      /* NIC/DPDK node: the socket of the isolated lcores if they are all on
+         one socket, else node 0. With several nodes a plain hugepages=N is
+         split evenly by the kernel, so emit the per-node form instead. */
+      var socks = {};
+      iso.forEach(function (id) { socks[Math.floor((id % (sh.s * sh.c)) / sh.c)] = 1; });
+      var sockList = Object.keys(socks), nicNode = sockList.length === 1 ? +sockList[0] : 0;
+      var hp = String(pages);
+      if (sh.s > 1) {
+        var per = [];
+        for (var nd = 0; nd < sh.s; nd++) per.push(nd + ':' + (nd === nicNode ? pages : 0));
+        hp = per.join(',');
+      }
+      parts.push('default_hugepagesz=' + psz + ' hugepagesz=' + psz + ' hugepages=' + hp);
+      expl.push('<code>default_hugepagesz=' + psz + ' hugepagesz=' + psz + ' hugepages=' + hp + '</code>: reserve ' +
         CJ.fmt(hugeGiB, hugeGiB < 10 ? 2 : 0) + ' GiB at boot, before memory fragments' +
-        (sh.s > 1 ? '. The kernel spreads them over the ' + sh.s + ' NUMA nodes (about ' + Math.floor(pages / sh.s) + ' each). To put them all on the NIC\'s node, use the node format <code>hugepages=0:' + pages + ',1:0</code> (kernel 5.18+, Documentation/admin-guide/kernel-parameters.txt).' : '.'));
+        (sh.s > 1 ? ', all on node ' + nicNode + ' (the node of the isolated lcores, which must also be the NIC\'s node). This is the per-node format (kernel 5.18+, Documentation/admin-guide/kernel-parameters.txt). A plain <code>hugepages=' + pages + '</code> would be spread over the ' + sh.s + ' NUMA nodes, leaving only about ' + Math.floor(pages / sh.s) + ' on the NIC\'s node.' : '.'));
       if (iso.length) {
         var r = ranges(iso);
         parts.push('isolcpus=' + r + ' nohz_full=' + r + ' rcu_nocbs=' + r);
@@ -111,13 +123,11 @@
         if (bad.length) warn.push('Hyper-thread siblings split (' + bad.slice(0, 4).join(', ') + (bad.length > 4 ? ', ...' : '') +
           '): the non-isolated sibling runs other tasks on the same core.');
       }
-      var socks = {};
-      iso.forEach(function (id) { socks[Math.floor((id % (sh.s * sh.c)) / sh.c)] = 1; });
-      if (Object.keys(socks).length > 1) warn.push('Isolated CPUs on more than one socket: lcores on the NIC\'s remote socket cross the interconnect for every packet (ch4). Fine only if each socket has its own NIC.');
+      if (sockList.length > 1) warn.push('Isolated CPUs on more than one socket: lcores on the NIC\'s remote socket cross the interconnect for every packet (ch4). Fine only if each socket has its own NIC.');
       if (hugeGiB > ram * 0.75) warn.push('Hugepages take ' + Math.round(hugeGiB / ram * 100) + '% of RAM. The kernel may run out of memory or refuse the reservation.');
       else if (sh.s > 1 && hugeGiB / sh.s > ram / sh.s * 0.75) warn.push('Per NUMA node, hugepages take more than 75% of the node\'s memory.');
       if (psz === '2M' && hugeGiB >= 16) warn.push(CJ.fmt(pages) + ' 2 MB pages means ' + CJ.fmt(pages) + ' files to create and map at every start (section 12). 1 GB pages need far fewer.');
-      if (psz === '1G' && pages > 0 && sh.s > 1 && pages % sh.s) warn.push('An odd split: ' + pages + ' pages over ' + sh.s + ' nodes. Use the node format hugepages=<node>:<count>,... (or per-node sysfs on old kernels) for an exact layout.');
+      if (sh.s > 1 && pages > 0) warn.push('Hugepages use the per-node form (all ' + pages + ' on node ' + nicNode + '). Do not shorten it to hugepages=' + pages + ': the kernel would split that evenly, about ' + Math.floor(pages / sh.s) + ' per node. Needs kernel 5.18+; on older kernels reserve per node through /sys/devices/system/node/node' + nicNode + '/hugepages/.');
       if (pages === 0) warn.push('No hugepages reserved: only --no-huge or runtime reservation (which fragmentation can defeat) remains.');
 
       el.out.textContent = parts.join(' ');

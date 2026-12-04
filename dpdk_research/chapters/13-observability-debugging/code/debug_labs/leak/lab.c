@@ -5,11 +5,13 @@
  * rest is dropped. The drop branch does "continue" and forgets to free the
  * mbuf. net_null delivers zero-filled frames (ether_type 0), so EVERY frame
  * takes the drop branch: each RX burst permanently loses 32 mbufs, the pool
- * runs dry, the PMD can no longer refill (rx_nombuf climbs) and RX returns 0.
+ * runs dry, the PMD can no longer allocate, RX returns 0 and ipackets freezes.
+ * (On real NIC PMDs rx_nombuf would climb; net_null does not count it, so
+ * here it stays 0.)
  *
  * Diagnosis: rte_mempool_in_use_count() creeps up to the pool size;
- * telemetry /mempool/info shows common_pool_count falling to 0 and
- * /ethdev/stats shows rx_nombuf rising.
+ * telemetry /mempool/info shows common_pool_count stuck below one burst and
+ * /ethdev/stats shows ipackets frozen between two samples.
  * Build with -DFIXED: free what you drop (rte_pktmbuf_free).
  *
  *   ./lab -l 0 --no-pci --no-huge -m 128 --file-prefix=ch13-dbg-leak \

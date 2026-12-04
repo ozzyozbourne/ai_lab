@@ -51,7 +51,7 @@ main(int argc, char **argv)
 {
 	struct rte_mempool *mp;
 	struct rte_ether_addr me;
-	unsigned base, n;
+	unsigned base, n, q0n, q1n;
 	int rc;
 
 	setvbuf(stdout, NULL, _IOLBF, 0);
@@ -69,7 +69,10 @@ main(int argc, char **argv)
 	printf("baseline in_use (mbufs the tap PMD keeps per RX queue) = %u\n", base);
 
 	kernel_inject(IF, &me, 300, 16);
-	printf("traffic: q0 %u, q1 %u\n", drain_q(0, 0, 5), drain_q(0, 1, 5));
+	/* drain in a fixed order: C leaves argument evaluation order open */
+	q0n = drain_q(0, 0, 5);
+	q1n = drain_q(0, 1, 5);
+	printf("traffic: q0 %u, q1 %u\n", q0n, q1n);
 
 	kernel_inject(IF, &me, 300, 16);	/* q1 has work pending ... */
 	/* 1. the data path stops polling q1 (nothing to do: single thread) */
@@ -87,7 +90,10 @@ main(int argc, char **argv)
 	printf("5.   discarded %u stale frames, resuming q1\n", n);
 
 	kernel_inject(IF, &me, 300, 16);
-	printf("traffic: q0 %u, q1 %u\n", drain_q(0, 0, 5), drain_q(0, 1, 5));
+	/* drain in a fixed order: C leaves argument evaluation order open */
+	q0n = drain_q(0, 0, 5);
+	q1n = drain_q(0, 1, 5);
+	printf("traffic: q0 %u, q1 %u\n", q0n, q1n);
 	n = rte_mempool_in_use_count(mp);
 	printf("in_use = %u (baseline %u) -> %s\n", n, base, n == base ? "no leak" : "LEAK");
 	rte_eth_dev_stop(0);

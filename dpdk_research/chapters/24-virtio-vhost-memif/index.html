@@ -160,13 +160,13 @@ table.split-areas td:nth-child(4) { min-width: 180px; }
       <figcaption><span class="fig-num"></span>Every link has two channels: a slow <em>control channel</em> (a unix socket, dashed) used once to set things up, and a fast <em>data channel</em> (rings in shared memory, animated) used for every packet. The socket carries file descriptors, never packets.</figcaption>
     </figure>
 
-    <p>This chapter builds up in that order: first the virtio rings themselves (sections 2 to 4), then how two processes agree to share them (vhost-user, sections 5 and 6), then the DPDK pieces on each side (sections 7 to 10), and finally memif (section 11). Every lab runs as a <em>pair of ordinary processes</em> on one machine, so you need neither a VM nor a NIC.</p>
+    <p>This chapter builds up in that order: first the virtio rings themselves (sections 2 to 4), then how two processes agree to share them (vhost-user, sections 5 and 6), then the DPDK pieces on each side (sections 7 to 10), other vhost back-ends (section 11), and finally memif (section 12) and how to choose between them (section 13). Every lab runs as a <em>pair of ordinary processes</em> on one machine, so you need neither a VM nor a NIC.</p>
 
     <!-- ===================================================== 2 -->
     <h2 id="virtio-basics"><span class="sec-num">2</span>virtio in one page: driver, device, virtqueues, features, status</h2>
     <p>A virtio device is defined by the spec, not by a chip. It has four parts:</p>
     <ol>
-      <li><strong>Feature bits.</strong> A 64-bit mask. The device offers bits; the driver accepts a subset; the result is the <span class="key-term">negotiated features</span>. Bits 0 to 23 are device-type specific (for networking: checksum offload, TSO, mergeable buffers, multiqueue...), bits 24 to 40 and 50 to 63 are about the transport and rings (<code>VERSION_1</code> = bit 32, <code>RING_PACKED</code> = 34, <code>IN_ORDER</code> = 35...).</li>
+      <li><strong>Feature bits.</strong> A 64-bit mask. The device offers bits; the driver accepts a subset; the result is the <span class="key-term">negotiated features</span>. Bits 0 to 23 and 50 and above are device-type specific (for networking: checksum offload, TSO, mergeable buffers, multiqueue... and higher up <code>HASH_REPORT</code> = 57, <code>RSS</code> = 60, <code>SPEED_DUPLEX</code> = 63). Bits 24 to 40 are reserved for the transport and ring mechanisms (<code>VERSION_1</code> = bit 32, <code>RING_PACKED</code> = 34, <code>IN_ORDER</code> = 35...), and 41 to 49 are reserved.</li>
       <li><strong>A status byte</strong> the driver walks forward: <code>ACKNOWLEDGE</code> (1, "I see a virtio device") &rarr; <code>DRIVER</code> (2, "I can drive it") &rarr; <code>FEATURES_OK</code> (8, "these are my features", re-read to check the device agreed) &rarr; <code>DRIVER_OK</code> (4, "the queues are set up, go"). <code>FAILED</code> (128) and <code>DEVICE_NEEDS_RESET</code> (64) are the error states.</li>
       <li><strong>Virtqueues</strong>: the rings. A network device has at least two: queue 0 is the guest's <em>receive</em> queue, queue 1 its <em>transmit</em> queue. With multiqueue, queue <code>2q</code> is RX pair <code>q</code> and <code>2q+1</code> is TX pair <code>q</code>. Optionally a control queue comes last.</li>
       <li><strong>Notifications</strong>: the driver <span class="key-term">kicks</span> the device ("new buffers available"); the device sends an interrupt, called a <span class="key-term">call</span> in vhost terms ("buffers used"). Both can be suppressed, and between two polling DPDK processes they almost always are.</li>
@@ -527,7 +527,7 @@ packed_vq=1                                  512   packed ring mergeable buffer 
 
     <figure class="diagram">
       <div class="scroll-x"><svg id="perf-chart" viewBox="0 0 720 300" role="img" aria-label="Measured Mpps per virtio path and for memif copy vs zero-copy, median with min-max whiskers"></svg></div>
-      <figcaption><span class="fig-num"></span>Throughput by path, drawn from <code>code/expected_output.txt</code> by <code>perf_to_js.py</code> (median of 5 runs; the line is min..max). Virtio rows are a virtio_user/vhost loop measured on the virtio side; memif rows are a one-way client &rarr; server stream (section 11). They measure different things: compare within a colour, not across. The bars are illustrative only: the virtio loop has just 32 packets in flight (latency-bound), the VM is shared, and the order of the bars changed between full runs.</figcaption>
+      <figcaption><span class="fig-num"></span>Throughput by path, drawn from <code>code/expected_output.txt</code> by <code>perf_to_js.py</code> (median of 5 runs; the line is min..max). Virtio rows are a virtio_user/vhost loop measured on the virtio side; memif rows are a one-way client &rarr; server stream (section 12). They measure different things: compare within a colour, not across. The bars are illustrative only: the virtio loop has just 32 packets in flight (latency-bound), the VM is shared, and the order of the bars changed between full runs.</figcaption>
     </figure>
 
     <!-- ===================================================== 9 -->
@@ -664,7 +664,7 @@ static const struct rte_vhost_device_ops ops = {
     </div>
     <div class="code-block">
       <div class="code-head"><span class="file">code/vhostapp.c</span><span class="lang">C</span></div>
-<pre data-lines data-start="240" data-hl="251-252,258-264"><code class="language-c"><!--SRC:vhostapp.c:240-285-->	while (!quit) {
+<pre data-lines data-start="240" data-hl="255-256,262-268"><code class="language-c"><!--SRC:vhostapp.c:240-291-->	while (!quit) {
 		uint64_t now = rte_get_timer_cycles();
 		if (seconds &amp;&amp; now - start &gt; seconds * hz)
 			break;
@@ -673,7 +673,11 @@ static const struct rte_vhost_device_ops ops = {
 		 * clears the vid then waits for busy == 0. */
 		rte_atomic_store_explicit(&amp;dp_busy, 1, rte_memory_order_seq_cst);
 		int vid = rte_atomic_load_explicit(&amp;cur_vid, rte_memory_order_seq_cst);
+		int report = now &gt;= next;
+		uint16_t rx_avail = 0;  /* sampled INSIDE the busy window */
 		if (vid &gt;= 0) {
+			if (report)
+				rx_avail = rte_vhost_avail_entries(vid, GUEST_RXQ);
 			/* guest -&gt; host: allocates mbufs from mp, copies data */
 			uint16_t n = rte_vhost_dequeue_burst(vid, GUEST_TXQ, mp,
 							     pkts, BURST);
@@ -696,14 +700,16 @@ static const struct rte_vhost_device_ops ops = {
 		if (vid &lt; 0)
 			usleep(1000);   /* no guest yet: do not burn the core */
 
-		if (now &gt;= next) {
+		/* dp_busy is 0 now: the device may already be gone, so only
+		 * print values sampled above, never touch vid here */
+		if (report) {
 			printf("[data] dequeued %8" PRIu64 " (+%7" PRIu64 ")  "
 			       "echoed %8" PRIu64 " (+%7" PRIu64 ")  dropped %8"
 			       PRIu64 "  guest-RX avail=%u\n",
 			       st.deq_pkts, st.deq_pkts - prev_deq,
 			       st.enq_pkts, st.enq_pkts - prev_enq,
 			       st.enq_drops,
-			       vid &gt;= 0 ? rte_vhost_avail_entries(vid, GUEST_RXQ) : 0);
+			       rx_avail);
 			fflush(stdout);
 			prev_deq = st.deq_pkts;
 			prev_enq = st.enq_pkts;
@@ -711,9 +717,9 @@ static const struct rte_vhost_device_ops ops = {
 		}
 	}<!--/SRC--></code></pre>
     </div>
-    <p>Two ownership rules are visible in lines 250 to 264. <code>rte_vhost_dequeue_burst</code> <em>allocates</em> the mbufs it returns, from the pool you pass, so you must free them. <code>rte_vhost_enqueue_burst</code> <em>copies</em> and never takes ownership, unlike <code>rte_eth_tx_burst</code>, so you free all <code>n</code> afterwards, whether they fit or not.</p>
+    <p>Two ownership rules are visible in lines 254 to 268. <code>rte_vhost_dequeue_burst</code> <em>allocates</em> the mbufs it returns, from the pool you pass, so you must free them. <code>rte_vhost_enqueue_burst</code> <em>copies</em> and never takes ownership, unlike <code>rte_eth_tx_burst</code>, so you free all <code>n</code> afterwards, whether they fit or not. The once-a-second report follows the same rule as the bursts: <code>rte_vhost_avail_entries()</code> is sampled into <code>rx_avail</code> inside the <code>dp_busy</code> window (lines 252 to 253), and the <code>printf</code> after <code>dp_busy</code> is cleared only prints that local copy. That is why a <code>[data]</code> line can appear right after <code>[ctrl] destroy_device</code> in the output below without touching the departed device.</p>
     <details><summary>Peek ahead: the whole of vhostapp.c</summary>
-<pre data-lines><code class="language-c"><!--SRC:vhostapp.c:1-294-->/* SPDX-License-Identifier: BSD-3-Clause
+<pre data-lines><code class="language-c"><!--SRC:vhostapp.c:1-300-->/* SPDX-License-Identifier: BSD-3-Clause
  *
  * vhostapp.c - Chapter 24: a raw librte_vhost "echo" backend.
  *
@@ -961,7 +967,11 @@ main(int argc, char **argv)
 		 * clears the vid then waits for busy == 0. */
 		rte_atomic_store_explicit(&amp;dp_busy, 1, rte_memory_order_seq_cst);
 		int vid = rte_atomic_load_explicit(&amp;cur_vid, rte_memory_order_seq_cst);
+		int report = now &gt;= next;
+		uint16_t rx_avail = 0;  /* sampled INSIDE the busy window */
 		if (vid &gt;= 0) {
+			if (report)
+				rx_avail = rte_vhost_avail_entries(vid, GUEST_RXQ);
 			/* guest -&gt; host: allocates mbufs from mp, copies data */
 			uint16_t n = rte_vhost_dequeue_burst(vid, GUEST_TXQ, mp,
 							     pkts, BURST);
@@ -984,14 +994,16 @@ main(int argc, char **argv)
 		if (vid &lt; 0)
 			usleep(1000);   /* no guest yet: do not burn the core */
 
-		if (now &gt;= next) {
+		/* dp_busy is 0 now: the device may already be gone, so only
+		 * print values sampled above, never touch vid here */
+		if (report) {
 			printf("[data] dequeued %8" PRIu64 " (+%7" PRIu64 ")  "
 			       "echoed %8" PRIu64 " (+%7" PRIu64 ")  dropped %8"
 			       PRIu64 "  guest-RX avail=%u\n",
 			       st.deq_pkts, st.deq_pkts - prev_deq,
 			       st.enq_pkts, st.enq_pkts - prev_enq,
 			       st.enq_drops,
-			       vid &gt;= 0 ? rte_vhost_avail_entries(vid, GUEST_RXQ) : 0);
+			       rx_avail);
 			fflush(stdout);
 			prev_deq = st.deq_pkts;
 			prev_enq = st.enq_pkts;
@@ -1037,36 +1049,36 @@ listening (server mode) on ./app.sock, data path on lcore 2
 <span class="hl">[ctrl]   negotiated protocol features 0x10009</span>
 [ctrl]   vrings=2  guest RX vq0 avail entries=0
 [data] dequeued        0 (+      0)  echoed        0 (+      0)  dropped        0  guest-RX avail=0
-<span class="hl">[data] dequeued 15404704 (+15404704)  echoed      256 (+    256)  dropped 15404448  guest-RX avail=0</span>
-<span class="hl">[data] dequeued 30326784 (+14922080)  echoed      256 (+      0)  dropped 30326528  guest-RX avail=0</span>
-<span class="hl">[data] dequeued 44823776 (+14496992)  echoed      256 (+      0)  dropped 44823520  guest-RX avail=0</span>
-<span class="hl">[data] dequeued 59400032 (+14576256)  echoed      256 (+      0)  dropped 59399776  guest-RX avail=0</span>
+<span class="hl">[data] dequeued 15409536 (+15409536)  echoed      256 (+    256)  dropped 15409280  guest-RX avail=0</span>
+<span class="hl">[data] dequeued 33140832 (+17731296)  echoed      256 (+      0)  dropped 33140576  guest-RX avail=0</span>
+<span class="hl">[data] dequeued 51748032 (+18607200)  echoed      256 (+      0)  dropped 51747776  guest-RX avail=0</span>
+<span class="hl">[data] dequeued 69589344 (+17841312)  echoed      256 (+      0)  dropped 69589088  guest-RX avail=0</span>
 [ctrl] vring_state_changed vid=0 vq=0 (guest RX) disabled
 [ctrl] vring_state_changed vid=0 vq=1 (guest TX) disabled
 <span class="hl">[ctrl] destroy_device vid=0</span>
-<span class="hl">[data] dequeued 61680448 (+2280416)  echoed      256 (+      0)  dropped 61680192  guest-RX avail=0</span>
+<span class="hl">[data] dequeued 72229504 (+2640160)  echoed      256 (+      0)  dropped 72229248  guest-RX avail=0</span>
 [ctrl] vring_state_changed vid=0 vq=0 (guest RX) enabled
 [ctrl] vring_state_changed vid=0 vq=1 (guest TX) enabled
 <span class="hl">[ctrl] new_device vid=0 socket=./app.sock</span>
 <span class="hl">[ctrl]   negotiated virtio features  0x950008000</span>
 <span class="hl">[ctrl]   negotiated protocol features 0x10009</span>
 [ctrl]   vrings=2  guest RX vq0 avail entries=0
-[data] dequeued 63981824 (+2301376)  echoed  2301632 (+2301376)  dropped 61680192  guest-RX avail=224
-[data] dequeued 68368672 (+4386848)  echoed  6688480 (+4386848)  dropped 61680192  guest-RX avail=224
-[data] dequeued 72783648 (+4414976)  echoed 11103456 (+4414976)  dropped 61680192  guest-RX avail=256
-[data] dequeued 77203840 (+4420192)  echoed 15523648 (+4420192)  dropped 61680192  guest-RX avail=224
-[data] dequeued 81817536 (+4613696)  echoed 20137344 (+4613696)  dropped 61680192  guest-RX avail=224
+[data] dequeued 75244192 (+3014688)  echoed  3014944 (+3014688)  dropped 72229248  guest-RX avail=224
+[data] dequeued 80817376 (+5573184)  echoed  8588128 (+5573184)  dropped 72229248  guest-RX avail=256
+[data] dequeued 86386176 (+5568800)  echoed 14156928 (+5568800)  dropped 72229248  guest-RX avail=224
+[data] dequeued 92222592 (+5836416)  echoed 19993344 (+5836416)  dropped 72229248  guest-RX avail=256
+[data] dequeued 98753472 (+6530880)  echoed 26524224 (+6530880)  dropped 72229248  guest-RX avail=224
 [ctrl] vring_state_changed vid=0 vq=0 (guest RX) disabled
 [ctrl] vring_state_changed vid=0 vq=1 (guest TX) disabled
 <span class="hl">[ctrl] destroy_device vid=0</span>
-[data] dequeued 84585024 (+2767488)  echoed 22904832 (+2767488)  dropped 61680192  guest-RX avail=0
-exiting: dequeued=84585024 echoed=22904832 dropped=61680192
+[data] dequeued 101705120 (+2951648)  echoed 29475872 (+2951648)  dropped 72229248  guest-RX avail=0
+exiting: dequeued=101705120 echoed=29475872 dropped=72229248
 <span class="dim">--- peer 1 (txonly) forward stats</span>
   RX-packets: 0              RX-dropped: 0             RX-total: 0
-  TX-packets: 61680448       TX-dropped: 382016        TX-total: 62062464
+  TX-packets: 72229504       TX-dropped: 1769312       TX-total: 73998816
 <span class="dim">--- peer 2 (io --tx-first) forward stats</span>
-  RX-packets: 22904544       RX-dropped: 0             RX-total: 22904544
-  TX-packets: 22904576       TX-dropped: 0             TX-total: 22904576<!--/OUT:vhostapp--></pre>
+  RX-packets: 29475584       RX-dropped: 0             RX-total: 29475584
+  TX-packets: 29475616       TX-dropped: 0             TX-total: 29475616<!--/OUT:vhostapp--></pre>
     </div>
     <p class="output-caption">With the txonly peer, exactly <strong>256</strong> packets are echoed and then nothing: the guest's RX queue has 256 buffers, and a driver that never calls <code>rx_burst</code> never gives them back (<code>guest-RX avail=0</code>). Every further enqueue returns 0, and vhostapp drops (frees) the packets. That is back-pressure working as designed: the host cannot push into a guest that does not read. The flag table shows only <code>NET_COMPLIANT_OL_FLAGS</code>, and the offered feature mask <code>0xd7c66ffcb</code> is what the decoder in section 5 starts with. With the io peer, dequeued and echoed grow together and the RX ring keeps being refilled.</p>
 
@@ -1123,7 +1135,7 @@ api_probe(void)
     </div>
     <div class="code-block">
       <div class="code-head"><span class="file">code/desc_status_vhost.c (the slow consumer)</span><span class="lang">C</span></div>
-<pre data-lines data-start="111"><code class="language-c"><!--SRC:desc_status_vhost.c:111-142-->/* ---- host side: a deliberately slow consumer on net_vhost ---- */
+<pre data-lines data-start="111"><code class="language-c"><!--SRC:desc_status_vhost.c:111-152-->/* ---- host side: a deliberately slow consumer on net_vhost ---- */
 static void
 run_vhost(void)
 {
@@ -1136,6 +1148,16 @@ run_vhost(void)
 		return;
 	}
 	printf("[vhost] link up: guest connected\n");
+	/* Ask again now: with a guest attached, net_vhost's queue info
+	 * returns the ring size the GUEST chose (vring.size), not 0. */
+	struct rte_eth_rxq_info rxq;
+	struct rte_eth_txq_info txq;
+	memset(&amp;rxq, 0, sizeof(rxq));
+	memset(&amp;txq, 0, sizeof(txq));
+	if (rte_eth_rx_queue_info_get(PORT, 0, &amp;rxq) == 0 &amp;&amp;
+	    rte_eth_tx_queue_info_get(PORT, 0, &amp;txq) == 0)
+		printf("[vhost] queue info after connect: rx nb_desc=%u, tx nb_desc=%u\n",
+		       rxq.nb_desc, txq.nb_desc);
 	printf("[vhost] tick  phase      rx_queue_count  received_total\n");
 	for (int tick = 1; tick &lt;= 16; tick++) {
 		usleep(TICK_US);
@@ -1175,6 +1197,7 @@ API probe on port 0:
 
 [vhost] waiting for the virtio side to connect...
 [vhost] link up: guest connected
+[vhost] queue info after connect: rx nb_desc=256, tx nb_desc=256
 <span class="hl">[vhost] tick  phase      rx_queue_count  received_total</span>
 [vhost]    1  not-reading             40               0
 [vhost]    2  not-reading             80               0
@@ -1227,10 +1250,10 @@ API probe on port 0:
     </div>
     <p class="output-caption">What it tells us:</p>
     <ul>
-      <li><strong><code>rte_eth_rx_queue_count</code> on net_vhost is real.</strong> It calls <code>rte_vhost_rx_queue_count()</code>, which counts the guest TX descriptors that are available and not yet consumed. It grows by 40 per tick (8 &times; 5) while nobody reads, stops at 256 (the ring is full), then falls by 96 per tick once draining starts. On the virtio side, at the same moment, <code>refused_total</code> grows: <code>rte_eth_tx_burst</code> returns less than 8 because the TX ring has no free descriptor. Queue depth on one side is back-pressure on the other.</li>
+      <li><strong><code>rte_eth_rx_queue_count</code> on net_vhost is real.</strong> It calls <code>rte_vhost_rx_queue_count()</code>, which counts the guest TX descriptors that are available and not yet consumed. It grows by 40 per tick (8 &times; 5) while nobody reads, stops at 256 (the ring is full), then drains. Each tick reads 96, but once space frees up the sender adds 40 per tick again, so the count falls by 96, then by 56 per tick, to 0 (256 &rarr; 160 &rarr; 104 &rarr; 48 &rarr; 0); on the virtio side <code>sent_total</code> starts growing again at tick 10. While the ring was full, on the virtio side, <code>refused_total</code> grows: <code>rte_eth_tx_burst</code> returns less than 8 because the TX ring has no free descriptor. Queue depth on one side is back-pressure on the other.</li>
       <li><code>rx/tx_descriptor_status</code> return <code>-ENOTSUP</code> (-95) on both PMDs: neither implements them.</li>
       <li><code>rte_eth_tx_done_cleanup</code> returns 0 on net_vhost, but it is a stub: <code>eth_vhost_tx()</code> copies into guest buffers and frees the mbufs immediately, so there is never anything to clean up. On virtio_user it is <code>-ENOTSUP</code>.</li>
-      <li>Queue info: <code>net_vhost</code> reports <code>nb_desc=0</code>, because the ring size is chosen by the guest at connect time, not by the host's queue setup. <code>virtio_user</code> reports 256 and names its burst modes (<code>"Scalar"</code> Rx, <code>"Scalar in order"</code> Tx).</li>
+      <li>Queue info: <code>net_vhost</code> reports <code>nb_desc=0</code> while no guest is attached (the probe above runs before the link comes up). Once a guest is connected it reports the ring size the guest chose (<code>vring.size</code> from <code>rte_vhost_get_vhost_vring()</code>): the <code>queue info after connect</code> line shows 256. The host's own <code>rte_eth_rx_queue_setup</code> size does not decide it. <code>virtio_user</code> reports 256 and names its burst modes (<code>"Scalar"</code> Rx, <code>"Scalar in order"</code> Tx).</li>
       <li>The <code>VHOST_CONFIG: (device) (-1) device not found.</code> lines come from <code>rx_queue_count</code> being called while no guest is attached (before connect and after the peer left): the ethdev queue exists, the vhost device does not.</li>
     </ul>
 

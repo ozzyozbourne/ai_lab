@@ -28,6 +28,10 @@ RuntimeDirectoryMode=0750
 # remove leftovers of a previous instance that died by SIGKILL/OOM/crash
 ExecStartPre=/usr/local/libexec/dpdk-app/prestart.sh dpdk-app /run/dpdk-app/dpdk /dev/hugepages/dpdk-app
 ExecStart=/usr/local/bin/hello_dpdk -l 2-3 --file-prefix=dpdk-app --huge-dir=/dev/hugepages/dpdk-app -a 0000:3b:00.0 -a 0000:3b:00.1 -- --hold 86400
+# open the telemetry socket (and only it) to group dpdkmon once the EAL
+# has created it; "+" runs this one command with full privileges, because
+# User=dpdk may not chgrp to a group it is not a member of (see UMask below)
+ExecStartPost=+/usr/local/libexec/dpdk-app/telemetry_share.sh dpdk-app /run/dpdk-app dpdkmon 30
 # SIGTERM -> the app's handler stops ports and calls rte_eal_cleanup()
 KillSignal=SIGTERM
 TimeoutStopSec=15
@@ -62,8 +66,10 @@ RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6
 # 0007, not 0027: the EAL creates its telemetry socket with the process
 # umask, and connect() needs WRITE permission on the socket. With 0027 the
 # socket is srwxr-x--- and a monitoring group cannot connect (section 8,
-# perms.sh). Hand only that socket to the monitoring group (chgrp), keep
-# mp_socket and the runtime dir closed.
+# perms.sh). UMask alone is not enough: the EAL makes dpdk/ and
+# dpdk/<prefix>/ mode 0700, so ExecStartPost= above (telemetry_share.sh)
+# chgrps + chmods 0750 both directories and chgrps only the telemetry
+# socket; mp_socket keeps group dpdk, so monitoring cannot attach.
 UMask=0007
 
 [Install]

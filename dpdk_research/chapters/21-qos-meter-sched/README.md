@@ -13,7 +13,7 @@ review quiz (ch14 to ch21) and the band 3 project.
 | File | What it shows |
 |---|---|
 | `meter_demo.c` | srTCM, trTCM (RFC 2698) and RFC 4115 on a synthetic TSC clock: packet-by-packet bucket levels, per-100 ms colour counts, steady-state shares at 0.5x to 3x CIR, colour-aware mode, cycles per check (median of 5) |
-| `policer.c` | per-flow trTCM + policy table (green pass, yellow re-mark DSCP AF12, red drop) on a pcap replayed by net_pcap, metered with the Rx timestamp dynfield (`RTE_ETH_RX_OFFLOAD_TIMESTAMP`) |
+| `policer.c` | per-flow trTCM + policy table (green pass, yellow re-mark DSCP to at least AF12, red drop) on a pcap replayed by net_pcap, metered with the Rx timestamp dynfield (`RTE_ETH_RX_OFFLOAD_TIMESTAMP`) |
 | `gen_traffic.py`, `pcap_dscp.py` | write the 4-flow trace (ns pcap); count DSCP per source and check IPv4 checksums of the output |
 | `sched_mini.c` | `rte_sched` port/subport/4 pipes/13 TCs: unpaced (rates ignored), paced at 1 MB/s, TC0 capped with BE WRR 1:2:4:8; subport and queue statistics |
 | `red_curve.c` | measured RED drop curve vs theory, EWMA trace for wq_log2 9 and 2, PIE on a simulated overloaded queue (with the 26.11 behaviour explained in the chapter) |

@@ -53,6 +53,16 @@ static void try_map(const char *step, struct rte_device *dev, void *va, uint64_t
 	       r ? rte_errno : 0, r ? rte_strerror(rte_errno) : "(success)");
 }
 
+/* Close every port (virtio_user, the vhost-user client, before the vhost
+ * server: highest port id first) and release EAL. */
+static void close_all(void)
+{
+	for (int p = RTE_MAX_ETHPORTS - 1; p >= 0; p--)
+		if (rte_eth_dev_is_valid_port(p))
+			rte_eth_dev_close(p);
+	rte_eal_cleanup();
+}
+
 int main(int argc, char **argv)
 {
 	/* vhost-user writes to a socket the peer may already have closed
@@ -85,6 +95,7 @@ int main(int argc, char **argv)
 			MAP_PRIVATE | MAP_ANONYMOUS | MAP_POPULATE, -1, 0);
 	if (va == MAP_FAILED) {
 		perror("mmap");
+		close_all();
 		return 1;
 	}
 	/* In VA mode the device address IS the virtual address. In PA mode we
@@ -137,10 +148,6 @@ int main(int argc, char **argv)
 	}
 	munmap(va, REGION);
 
-	/* close virtio_user (the vhost-user client) before the vhost server */
-	for (int p = RTE_MAX_ETHPORTS - 1; p >= 0; p--)
-		if (rte_eth_dev_is_valid_port(p))
-			rte_eth_dev_close(p);
-	rte_eal_cleanup();
+	close_all();
 	return 0;
 }

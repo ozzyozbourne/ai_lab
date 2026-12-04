@@ -260,7 +260,7 @@
       <div class="term-bar"><span class="title">code/expected_output.txt (section 2)</span></div>
 <pre>@@OUT ~~ $ ./event_sw_atomic ~~ dev_sched_no_cq_enq ~~ collisions|reordered@@</pre>
     </div>
-    <p class="output-caption">Read it type by type. <strong>ATOMIC</strong>: 0 collisions in every run. In the first run every flow stayed on one worker for all of its 2,500 events (2500/0 rows). A flow may still move to the other worker, but only at a moment when none of its events is out: over the 5 runs that happened 0 to 8 times in 20,000 events (median 2). <strong>ORDERED</strong>: every flow is split about evenly, about 2,200 collisions (both workers inside the same flow at once), and still <strong>0</strong> events out of order at the sink, because the device restored the order on FORWARD. <strong>PARALLEL</strong>: the same spreading, and now about 2,100 events reach the sink out of per-flow order. With this little work per event the three take the same time (18.0, 17.9 and 17.8 ms median): the cost of the ordering guarantees does not show at this scale.</p>
+    <p class="output-caption">Read it type by type. <strong>ATOMIC</strong>: 0 collisions in every run. In the first run every flow stayed on one worker for all of its 2,500 events (2500/0 rows). A flow may still move to the other worker, but only at a moment when none of its events is out: over the 5 runs that happened 0 to 4 times in 20,000 events (median 1). <strong>ORDERED</strong>: every flow is split about evenly, about 2,300 collisions (both workers inside the same flow at once), and still <strong>0</strong> events out of order at the sink, because the device restored the order on FORWARD. <strong>PARALLEL</strong>: the same spreading, and now about 2,400 events reach the sink out of per-flow order. With this little work per event the three take the same time (17.7, 17.5 and 17.4 ms median): the cost of the ordering guarantees does not show at this scale.</p>
 
     <div class="callout tip"><div class="callout-title">Tip</div><p>Read <code>dev_sched_no_cq_enq</code> with care. event_sw adds one to it on every scheduler call that moved <em>zero</em> events to any port's completion queue (CQ) (<code>sched_no_cq_enqueues += (out_pkts_total == 0)</code> in <span class="src-path">drivers/event/sw/sw_evdev_scheduler.c</span>); <code>dev_sched_no_iq_enq</code> is the matching count on the input side. Our main loop calls the scheduler after every single enqueue, so most of these are simply idle calls. The counter is high both when there is nothing to do and when every target CQ is full, so it says nothing on its own. Compare it with <code>dev_sched_calls</code>, and look at <code>port_N_cq_ring_free</code> (0 means the worker is behind) and <code>qid_Q_iq_*_used</code> (events waiting in the queue) before blaming the workers or the scheduler.</p></div>
 
@@ -415,7 +415,7 @@
         <rect class="svg-box c1" x="320" y="225" width="120" height="36"/><text class="svg-label center small" x="380" y="243">worker ports</text>
         <path class="svg-arrow c1 both" d="M380,200 L380,223"/>
       </svg></div>
-      <figcaption><span class="fig-num"></span>Adapters are bridges. Every software adapter owns an event port that it adds to the device and a service you must map. The crypto adapter closes ch26 and the DMA adapter is in ch27; they follow the same pattern.</figcaption>
+      <figcaption><span class="fig-num"></span>Adapters are bridges. Every software adapter owns an event port that it adds to the device and a service you must map. The crypto adapter closes ch26 and the DMA adapter is in ch27; they follow the same pattern. The figure is static on purpose: the moving parts are animated elsewhere, the timer tick in Figure 6 and the vector fill in the event-vector widget below.</figcaption>
     </figure>
 
     <h3 id="rx-adapter">Rx adapter</h3>
@@ -429,7 +429,7 @@
 	/* ... (Rx vector options, section 10) ... */
 @@CODE ~~ event_pipeline.c ~~ /* queue_add on a SW adapter creates the service AND adds one event ~~ map_service(id, "scheduler");@@</code></pre>
     </div>
-    <p>And the step this program exists to teach, <code>map_service()</code>. Note the order: map now, enable only after the device and adapters are started, because the <code>-S</code> lcore is already running and an enabled, mapped service would run at once against a device that is not started yet.</p>
+    <p>And the step this program exists to teach, <code>map_service()</code>. Note the order: map now, enable only after the device and adapters are started. A service runs only when both its app runstate (<code>rte_service_runstate_set()</code>) and its component runstate (set by the driver or adapter) are on. event_sw and the Rx and timer adapters switch the component runstate on in their start functions, so for them an early enable is harmless (the output shows <code>rte_service_runstate_get=0</code> until the device starts). The software Tx adapter, however, sets its component runstate as soon as it is created, so once enabled its service would poll an eventdev that is not started yet. Enabling services last is the simple rule that is always safe. The map call is also checked: a failed map (for example, to an lcore that is not a service lcore) is exactly the silent failure this chapter warns about.</p>
     <div class="code-block">
       <div class="code-head"><span class="file">code/event_pipeline.c (map_service and the start order)</span><span class="lang">C</span></div>
 <pre><code class="language-c">@@CODE ~~ event_pipeline.c ~~ static void map_service(uint32_t id, const char *what) ~~ rte_service_runstate_set(svc_ids[i], 1);@@
@@ -495,7 +495,7 @@
     </div>
     <figure class="diagram">
       <div class="scroll-x"><svg viewBox="0 0 760 186" role="img" aria-labelledby="f-tim-t" id="timer-plot"><title id="f-tim-t">Timeline of requested versus measured timer expiries from the run above.</title></svg></div>
-      <figcaption><span class="fig-num"></span>The measured run drawn on a time axis. Hollow markers: when a timer was due. Filled: when the expiry event reached the handler. The software adapter checks timers on its 10 ms tick, then the expiry event passes through the scheduler and the dispatcher. In this run that added about 2.3 ms; in an earlier capture on the busy VM the 50 ms timer fired at 67.8 ms. Expect up to a tick or two, never earlier than due. The cancelled 100 ms timer never fires.</figcaption>
+      <figcaption><span class="fig-num"></span>The measured run drawn on a time axis. Hollow markers: when a timer was due. Filled: when the expiry event reached the handler. The software adapter checks timers on its 10 ms tick, then the expiry event passes through the scheduler and the dispatcher. In this run that added about 1.3 ms. On a busy machine expect up to a tick or two late, never earlier than due. The cancelled 100 ms timer never fires.</figcaption>
     </figure>
 
     <!-- ============================================================ -->
@@ -531,7 +531,7 @@
       <div class="term-bar"><span class="title">code/expected_output.txt (section 5, --vector)</span></div>
 <pre>@@OUTGREP ~~ ---------- event_pipeline --vector ~~ ---------- event_pipeline --rx-vector ~~ ^\$ \./|vector|Vector|dev_rx|qid_0_rx|stage|mbuf pool|out of|RESULT@@</pre>
     </div>
-    <p class="output-caption">4,096 packets became 256 vector events of 16: the scheduler made 768 decisions instead of 12,288 (<code>dev_rx</code>). Stage 1 shows "packets/events", e.g. 2112/132 (16 per event). Order is perfect even globally, because the vector adapter gave all vectors one <code>flow_id</code>, so ATOMIC serialised them.</p>
+    <p class="output-caption">4,096 packets became 256 vector events of 16: the scheduler made 768 decisions instead of 12,288 (<code>dev_rx</code>). Stage 1 shows "packets/events", e.g. 1664/104 (16 per event). Order is perfect even globally, because the vector adapter gave all vectors one <code>flow_id</code>, so ATOMIC serialised them. The first line prints <code>max 0 adapters/queue</code> although we just created an adapter on queue 0: the software vector adapter's info call does not fill <code>max_vector_adapters_per_event_queue</code>, so 0 means "not reported", the same trap as <code>max_event_port_links</code> in section 5.</p>
 
     <h3 id="rx-vector">Rx adapter vectors, and a 26.11.0 bug in the software adapter</h3>
     <p>The Rx adapter can build vectors itself: set <code>RTE_EVENT_ETH_RX_ADAPTER_QUEUE_EVENT_VECTOR</code> in <code>rx_queue_flags</code>, plus <code>vector_sz</code>, <code>vector_timeout_ns</code> and <code>vector_mp</code>, within the limits from <code>rte_event_eth_rx_adapter_vector_limits_get()</code>. This option dates from 21.05. On this 26.11.0 tree, with event_sw, the adapter runs as a software service, and its vector path is broken:</p>
@@ -619,7 +619,7 @@
 <pre>@@OUTGREP ~~ # one more run ~~ done ~~ nb_pkts|mpps|Worker 0|Result@@</pre>
     </div>
     <p class="output-caption">2.5 million events in, "262600" out? No events were lost: the tool prints the per-worker count with <code>PRIx64</code> (<span class="src-path">app/test-eventdev/test_perf_common.c</span>), so it is hexadecimal. 0x262600 = 2,500,096, slightly more than the 2,500,000 requested, and the 100.00 % says the single worker processed every one of them.</p>
-    <p class="output-caption">One producer, one worker and the event_sw scheduler on its own service lcore, on the shared course VM, where other jobs compete for the four vCPUs. Look at the spread, not only the medians (about 7 to 11 Mpps): runs vary by a factor of two, and in an earlier capture, while other jobs were busy, the same command gave 1 to 2 Mpps. When the scheduler's lcore is preempted, everything waits. That is the cost of a centralized software scheduler: it is one core, and every event crosses it. A hardware eventdev removes that core from the path.</p>
+    <p class="output-caption">One producer, one worker and the event_sw scheduler on its own service lcore, on the shared course VM, where other jobs compete for the four vCPUs. Look at the spread, not only the medians (about 8 to 13 Mpps): individual runs vary widely, and while other jobs keep the vCPUs busy the numbers can drop much further. When the scheduler's lcore is preempted, everything waits. That is the cost of a centralized software scheduler: it is one core, and every event crosses it. A hardware eventdev removes that core from the path.</p>
 
     <!-- ============================================================ -->
     <h2 id="pitfalls">Common pitfalls</h2>
@@ -631,7 +631,7 @@
       <li><strong>Dropping a dequeued event by just not enqueueing it.</strong> With implicit release that is legal (the next dequeue releases it). With explicit release it leaks a credit. Either way, free the mbuf.</li>
       <li><strong>Enqueue returns less than you asked and you ignore it.</strong> Loop on FORWARD (those events hold credits); for NEW, retry later or drop and free.</li>
       <li><strong>Mismatched <code>sched_type</code>.</strong> Without <code>QUEUE_ALL_TYPES</code> the type in the event must match the destination queue. Our Rx adapter, vector adapter and timers all set it explicitly.</li>
-      <li><strong>Enabling a service before the device starts.</strong> The <code>-S</code> lcore is already running: an enabled, mapped service runs against a half-configured device. Map early, enable last.</li>
+      <li><strong>Enabling a service before the device starts.</strong> A service runs once both its app runstate and its component runstate are on. event_sw and the Rx and timer adapters only set the component runstate at start, but the software Tx adapter sets it at create, so an early-enabled Tx adapter service polls an unstarted eventdev. Map early, enable last: that rule is always safe.</li>
       <li><strong>Leaks at shutdown.</strong> Free what <code>rte_event_port_quiesce()</code> and the stop-flush callback hand you, drain the Rx adapter before freeing it, and assert that the mempool is full at the end.</li>
       <li><strong>Trusting an untested path blindly.</strong> The software Rx adapter's vector path in 26.11.0 delivers empty events after the first flush (section 10). Validate payloads in the worker.</li>
     </ul>

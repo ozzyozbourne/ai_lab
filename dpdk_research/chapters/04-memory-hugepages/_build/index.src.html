@@ -21,6 +21,8 @@
   .dec-out dt { font-weight: 700; color: var(--text-muted); font-size: .78rem; text-transform: uppercase; letter-spacing: .04em; padding-top: .12rem; }
   .dec-out dd { margin: 0; overflow-wrap: anywhere; }
   .dec-out pre { margin: 0; font-size: .74rem; white-space: pre-wrap; }
+  .scroll-hint { display: none; font-size: .85rem; opacity: .75; text-align: right; margin: .2rem 0 .4rem; }
+  @media (max-width: 620px) { .scroll-hint { display: block; } }
   @media (max-width: 560px) { .dec-out { grid-template-columns: 1fr; } .dec-out dd { margin-bottom: .4rem; } }
   .steps-list { list-style: none; margin: .4rem 0 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: .25rem .5rem; font-size: .78rem; }
   .steps-list li { padding: .2rem .45rem; border-radius: 5px; border: 1px solid var(--border); color: var(--text-muted); transition: background .2s, color .2s; }
@@ -140,7 +142,7 @@
     <p>That one picture explains the three things DPDK demands from its memory, and the rest of the chapter takes them one at a time:</p>
     <ul>
       <li><strong>Fast to translate</strong> for the CPU: few, large pages, so the TLB covers all packet buffers (Section 2).</li>
-      <li><strong>Pinned</strong>: the kernel must never move a page or swap it out while a device may write to it. Hugepages are never swapped (Sections 3 and 4).</li>
+      <li><strong>Pinned</strong>: the kernel must never move a page or swap it out while a device may write to it. Hugepages are never swapped, and in practice not moved while mapped (Sections 3 and 4).</li>
       <li><strong>Known to the device</strong>: DPDK records the IOVA of every page so a driver can put it into a descriptor (Section 8, and the external-memory deep dive).</li>
     </ul>
 
@@ -180,7 +182,7 @@
 
     <!-- ============================================================ 3 -->
     <h2 id="linux-hugepages"><span class="sec-num">3</span>Hugepages on Linux</h2>
-    <p>Linux keeps hugepages in a separate pool that you reserve in advance. Pages in the pool are never swapped and never moved, which also gives us the "pinned" property from Section 1. The kernel exposes the pool in three places:</p>
+    <p>Linux keeps hugepages in a separate pool that you reserve in advance. Pages in the pool are never swapped, and in practice they are not moved while mapped: the kernel can migrate hugepages only in special cases such as memory hot-unplug or compaction for contiguous allocations. That is the "pinned" property from Section 1 as DPDK relies on it in PA mode; with VFIO the pages are also pinned explicitly for the device when they are DMA-mapped. The kernel exposes the pool in three places:</p>
     <ul>
       <li><code>/proc/meminfo</code>: <code>HugePages_Total</code>, <code>HugePages_Free</code> and <code>Hugepagesize</code> (the default size).</li>
       <li><code>/sys/kernel/mm/hugepages/hugepages-2048kB/nr_hugepages</code> (and <code>-1048576kB</code> for 1 GB): write a number here to reserve pages. Per NUMA node it is <code>/sys/devices/system/node/nodeN/hugepages/...</code>.</li>
@@ -396,6 +398,7 @@ nodev on /dev/hugepages type hugetlbfs (rw,relatime,pagesize=2M)</code></pre>
       <div class="widget-head"><span class="widget-title">VA pages and the frames behind them</span><span class="badge">interactive &middot; predict</span></div>
       <div class="widget-body">
         <div class="scroll-x"><svg viewBox="0 0 640 330" role="img" aria-label="The 16 virtual pages of the -m 32 run on the left, mapped to physical frames on the right" style="min-width:540px"></svg></div>
+        <div class="scroll-hint" aria-hidden="true">Scroll sideways for the physical frames &rarr;</div>
         <div class="predict" id="iova-predict">
           <div class="predict-q">Predict: will <code>rte_memzone_reserve_aligned("dma_ring", 3 MB, ..., RTE_MEMZONE_IOVA_CONTIG, ...)</code> succeed in this mode?</div>
           <div class="predict-opts"><button class="btn small" type="button" data-p="1">It succeeds</button><button class="btn small" type="button" data-p="0">It fails</button></div>
@@ -635,7 +638,7 @@ nodev on /dev/hugepages type hugetlbfs (rw,relatime,pagesize=2M)</code></pre>
       <div class="box-title">Exercise 1 <span class="tag easy">easy</span> Heap stats overhead</div>
       <p>Allocate 100 objects of 1 KB with <code>rte_malloc</code>, compare <code>rte_malloc_get_socket_stats()</code> before and after, and explain the difference per object. Try sizes of 1, 64 and 4000 bytes too (<code>-- N SIZE</code>).</p>
       <details><summary>Hint</summary><p>Look at <code>heap_allocsz_bytes</code> and at the distance between two consecutive pointers. The header is <code>struct malloc_elem</code>; sizes round up to cache lines.</p></details>
-      <details><summary>Solution</summary><p><code>code/solutions/overhead.c</code>. Real output:</p>{{TERM:ex1}}<p>Each 1 KB block costs 1152 bytes: 1024 usable plus a 128-byte header (the cache-aligned <code>malloc_elem</code> is two 64-byte lines in 26.11), 12.5% overhead. All 100 blocks came out of one free element, which only shrank (free elements: 1 before, 1 after).</p></details>
+      <details><summary>Solution</summary><p><code>code/solutions/overhead.c</code>. Real output:</p>{{TERM:ex1}}<p>Each 1 KB block costs 1152 bytes: 1024 usable plus a 128-byte header (the cache-aligned <code>malloc_elem</code> is two 64-byte lines in 26.11), 12.5% of the usable size. All 100 blocks came out of one free element, which only shrank (free elements: 1 before, 1 after). Other sizes add a second cost, rounding up to a cache line, which the program prints on its own line: <code>-- 100 1</code> gives 192 bytes per object (1 requested, 64 usable, so 63 bytes of rounding, plus the 128-byte header), and <code>-- 100 4000</code> gives 4160 (4032 usable, 32 of rounding, plus 128).</p></details>
     </div>
     <div class="exercise">
       <div class="box-title">Exercise 2 <span class="tag medium">medium</span> -m is a floor</div>
@@ -650,7 +653,7 @@ nodev on /dev/hugepages type hugetlbfs (rw,relatime,pagesize=2M)</code></pre>
     <div class="exercise">
       <div class="box-title">Exercise 4 <span class="tag stretch">stretch</span> Why descriptor rings need IOVA_CONTIG</div>
       <p>A NIC queue's descriptor ring is programmed with one base address and a length. Explain, with the PA-mode output of <code>memseg_walk</code>, what the NIC would overwrite if the driver reserved a 4 MB ring with plain <code>rte_malloc</code> in PA mode. Then explain why the same code is safe in VA mode. ch23 shows the real ring set-up in a PMD.</p>
-      <details><summary>Hint</summary><p>The NIC computes <code>base + i * 16</code> for descriptor <i>i</i>. Past the first 2 MB, that address is the physical frame <em>after</em> the first page, which may belong to somebody else: in the capture, VA page 1 sits 2 MB <em>below</em> VA page 0.</p></details>
+      <details><summary>Hint</summary><p>The NIC computes <code>base + i * 16</code> for descriptor <i>i</i>. Past the first 2 MB, that address is the physical frame <em>after</em> the first page, which in PA mode is often not the next VA page. {{IOVA_BREAK}}</p></details>
     </div>
     <div class="exercise">
       <div class="box-title">Exercise 5 <span class="tag medium">medium</span> Catalogue a new startup error</div>

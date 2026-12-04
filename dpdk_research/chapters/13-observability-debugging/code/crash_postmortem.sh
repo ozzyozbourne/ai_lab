@@ -44,6 +44,10 @@ EAL_NOHUGE="-l 0-1 --no-pci --no-huge -m 64 --vdev=net_null0"
 # ---- 1. the process's memory map, while it is alive --------------------
 # classify every mapping: what it is, its size, and the smaps flags that
 # decide dumping (sh = shared, ht = hugetlb, dd = MADV_DONTDUMP)
+# "anon PROT_NONE" are address-space reservations that were never touched:
+# glibc malloc arena tails and thread-stack guard pages. Bit 0 only writes
+# anon private VMAs that have pages (an anon_vma), so these are never in the
+# core even with bit 0 set; the core is smaller than the "anon private" sum.
 classify() {
 	awk '
 	/^[0-9a-f]+-[0-9a-f]+ / { perm=$2; path=($6==""?"[anon]":$6) }
@@ -55,6 +59,7 @@ classify() {
 		else if (f ~ /ht/) cls=(perm ~ /s/ ? "hugetlb shared (DPDK memory)" : "hugetlb private")
 		else if (path ~ /^\/run\/dpdk|^\/var\/run\/dpdk/) cls="file shared (/run/dpdk fbarray)"
 		else if (path ~ /^\/memfd:|^\/dev\/zero/) cls=(perm ~ /s/ ? "anon shared (memfd)" : "anon private")
+		else if (path !~ /^\// && perm ~ /^---p/) cls="anon PROT_NONE (arenas, guards)"
 		else if (path ~ /^\//) cls=(perm ~ /s/ ? "file shared" : "file private (binary, libs)")
 		else if (perm ~ /s/) cls="anon shared"
 		n[cls]++; kb[cls]+=size

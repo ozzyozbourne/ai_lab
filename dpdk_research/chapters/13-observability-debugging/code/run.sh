@@ -32,7 +32,7 @@ trap cleanup EXIT INT TERM
 
 make -s all || { echo "build failed"; exit 1; }
 
-strip() { sed 's/\x1b\[[0-9;]*[a-zA-Z]//g' | sed "s#$TMPD#\$TMPD#g; s#$DPDK_SRC#\$DPDK_SRC#g; s#$DPDK_PREFIX#\$DPDK_PREFIX#g"; }
+strip() { tr -d '\r' | sed 's/\x1b\[[0-9;]*[a-zA-Z]//g' | sed "s#$TMPD#\$TMPD#g; s#$DPDK_SRC#\$DPDK_SRC#g; s#$DPDK_PREFIX#\$DPDK_PREFIX#g"; }
 noeal() { grep -v "^EAL: \(Detected\|Multi-process\|Selected\)"; }
 # run <secs> <cmd...>: print the command, run it bounded, show its output
 run() {
@@ -212,6 +212,6 @@ wait $BGPID 2>/dev/null
 run 10 ./trace_demo -l 0 --no-pci --no-huge -m 64 --file-prefix=ch13-tr2 --vdev=net_null0 --trace='['
 
 echo
-echo "stale runtime dirs left by crashed runs: $(ls -d /var/run/dpdk/ch13-* 2>/dev/null | wc -l) (removed now)"
+echo "runtime dirs left behind: $(ls -d /var/run/dpdk/ch13-* 2>/dev/null | wc -l) (crashed runs keep their sockets, clean exits keep config/fbarray files; removed now)"
 for d in /var/run/dpdk/ch13-*; do rm -rf "$d"; done
 echo "run.sh done; leftover ch13 interfaces: $(ip -o link | grep -c ch13)"

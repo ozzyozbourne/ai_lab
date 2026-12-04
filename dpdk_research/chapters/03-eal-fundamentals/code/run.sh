@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: BSD-3-Clause
 # run.sh - build and run every Chapter 3 example. Self-cleaning, bounded by
-# timeout, unique --file-prefix=ch03-*. Takes about 30 s.
+# timeout, unique --file-prefix=ch03-*. Takes about 12 s.
 #
 #   ./run.sh 2>&1 | tee expected_output.txt
 set -u
@@ -101,7 +101,7 @@ printf '  %-8s %-16s %s\n' TID NAME CPUS
 for t in /proc/$APP/task/*; do
 	printf '  %-8s %-16s %s\n' "${t##*/}" "$(cat "$t/comm")" \
 		"$(awk '/Cpus_allowed_list/ {print $2}' "$t/status")"
-done | sort -k2 | sed "s/^  $APP     /  <pid>    /"
+done | sort -k2 | sed -E "s/^  $APP +/  <pid>    /"
 echo "\$ ls /var/run/dpdk/ch03-serve"
 ls /var/run/dpdk/ch03-serve | sed 's/^/  /'
 echo "\$ kill -INT <pid>"

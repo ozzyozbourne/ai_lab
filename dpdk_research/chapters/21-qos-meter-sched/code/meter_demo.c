@@ -49,7 +49,7 @@ static struct rte_meter_srtcm_profile sr_prof;
 static struct rte_meter_trtcm_profile tr_prof;
 static struct rte_meter_trtcm_rfc4115_profile r4_prof;
 
-/* Per-flow run-time state: bucket levels and last-update time (32 bytes). */
+/* Per-flow run-time state: one context of each kind (24-32 bytes each). */
 struct meters {
 	struct rte_meter_srtcm sr;
 	struct rte_meter_trtcm tr;

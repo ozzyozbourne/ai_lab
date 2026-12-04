@@ -187,6 +187,8 @@ layout_experiment(uint32_t nflows, uint32_t nq)
 	uint32_t i;
 	int r;
 
+	if (keys == NULL || q == NULL || pos_of == NULL || idx == NULL)
+		rte_exit(EXIT_FAILURE, "layout_experiment: out of memory\n");
 	h = make_hash(nflows, cap, keys, pos_of);
 	/* query stream: random flows, stored contiguously (sequential reads) */
 	for (i = 0; i < nq; i++) {

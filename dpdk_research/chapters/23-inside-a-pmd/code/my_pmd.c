@@ -277,11 +277,15 @@ toy_tx_descriptor_status(void *queue, uint16_t offset)
 
 	if (offset >= q->nb_desc)
 		return -EINVAL;
-	/* like ice_tx_descriptor_status(): only RS descriptors get DD, so
-	 * round up to the next RS descriptor and look at that one */
+	/* only RS descriptors get DD (the idea of ice_tx_descriptor_status()),
+	 * so look at the RS descriptor of the group that holds descriptor d.
+	 * net_toy puts RS on the LAST descriptor of each rs_thresh group
+	 * (index k*rs_thresh + rs_thresh - 1). Rounding d up to a multiple of
+	 * rs_thresh and subtracting 1 would be wrong when d is itself a
+	 * multiple: it would pick the previous group's RS descriptor. */
 	d = q->tail + offset;
-	d = ((d + q->rs_thresh - 1) / q->rs_thresh) * q->rs_thresh;
-	d = (d + q->nb_desc - 1) % q->nb_desc;     /* RS sits at group end */
+	d = (d / q->rs_thresh) * q->rs_thresh + q->rs_thresh - 1;
+	d %= q->nb_desc;
 	if (q->dd[d] || q->sw_ring[d] == NULL)
 		return RTE_ETH_TX_DESC_DONE;
 	return RTE_ETH_TX_DESC_FULL;
@@ -880,13 +884,19 @@ main(int argc, char **argv)
 			printf("  after call %2d: sent=%2u  mbufs in use=%u\n",
 			       call, sent, rte_mempool_in_use_count(mp));
 	}
-	printf("tx descriptor status at offsets 0,8,16,24,32,40,48,56: ");
-	for (int o = 0; o < 64; o += 8) {
-		int s = rte_eth_tx_descriptor_status(port, 0, o);
-		printf("%s ", s == RTE_ETH_TX_DESC_DONE ? "DONE" :
-			      s == RTE_ETH_TX_DESC_FULL ? "FULL" : "?");
+	/* tail is 60 here: offsets 0,8,.. land mid-group (60,68,..), offsets
+	 * 4,12,.. land on group starts (64,72,..), the case where a naive
+	 * round-up picks the wrong group. Both rows must agree. */
+	for (int start = 0; start <= 4; start += 4) {
+		printf("tx descriptor status at offsets %d,%d,..,%d: ",
+		       start, start + 8, start + 56);
+		for (int o = start; o < 64; o += 8) {
+			int s = rte_eth_tx_descriptor_status(port, 0, o);
+			printf("%s ", s == RTE_ETH_TX_DESC_DONE ? "DONE" :
+				      s == RTE_ETH_TX_DESC_FULL ? "FULL" : "?");
+		}
+		printf("\n");
 	}
-	printf("\n");
 	printf("rte_eth_tx_done_cleanup(port, 0, 0) freed %d mbufs\n",
 	       rte_eth_tx_done_cleanup(port, 0, 0));
 	printf("mbufs in use after cleanup: %u (64 armed in the RX ring, the rest wait for an RS bit)\n",

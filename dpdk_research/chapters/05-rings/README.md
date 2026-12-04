@@ -14,7 +14,7 @@ Open `index.html` in a browser (works from `file://`, no network needed).
 | `code/soring_demo.c` | Staged-ordered ring: out-of-order release, in-order delivery (experimental API) |
 | `code/solutions/pipeline3.c` | Exercise 2: three-stage ring pipeline with order check |
 | `code/Makefile` | Static pkg-config build; `ring_basics_spsc` target is exercise 1 |
-| `code/run.sh` | Builds and runs everything (unique `--file-prefix=ch05-*`, `--no-huge -m 64 --no-pci`, `timeout`, cleanup trap) |
+| `code/run.sh` | Builds and runs everything (per-invocation `--file-prefix=ch05-<pid>-*`, `--no-huge -m 64 --no-pci`, `timeout`, cleanup trap that removes only its own runtime dirs) |
 | `code/expected_output.txt` | Real output of `run.sh` on the course VM (4-core Xeon, shared, Linux 6.18, DPDK 26.11) |
 
 ## How to run

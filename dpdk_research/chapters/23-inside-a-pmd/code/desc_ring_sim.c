@@ -345,8 +345,9 @@ model_table(int only_load, int scan)
 	printf("\nPart 2: deterministic model (ring=%d, burst=%d, %.0f ns/pkt, "
 	       "%.0f ns/doorbell, trains of 1..63 pkts, %llu pkts per cell)\n",
 	       M_RING, M_BURST, C_PKT, C_DOORBELL, M_PKTS);
-	printf("  %-5s %-15s %-12s %-14s %-10s\n", "load", "rx_free_thresh",
-	       "doorbells/1k", "imissed", "pmd_busy");
+	/* widths match the row format below: one header per column */
+	printf("  %-4s  %-15s %-12s %-7s %8s  %8s\n", "load", "rx_free_thresh",
+	       "doorbells/1k", "imissed", "imissed%", "pmd_busy");
 	for (unsigned int l = 0; l < RTE_DIM(loads); l++) {
 		if (only_load && loads[l] != only_load && !scan)
 			continue;
@@ -356,7 +357,7 @@ model_table(int only_load, int scan)
 		for (unsigned int i = 0; i < nth; i++) {
 			struct model_out o;
 			model_run(load, ths[i], &o);
-			printf("  %3.0f%%  %-15u %-12.1f %-7" PRIu64 " %5.2f%%  %5.1f%%\n",
+			printf("  %3.0f%%  %-15u %-12.1f %-7" PRIu64 " %7.2f%%  %7.1f%%\n",
 			       load * 100, ths[i], 1000.0 * o.doorbells / o.rx,
 			       o.imissed, 100.0 * o.imissed / (o.rx + o.imissed),
 			       100.0 * o.busy_ns / o.t_ns);

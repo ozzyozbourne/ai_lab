@@ -127,7 +127,8 @@ echo "backend,mode,median_mpps,min_mpps,max_mpps,runs_pps" > "$CSV"
 for i in "${!NAMES[@]}"; do
 	read -r med mn mx rest <<< "${RESULTS[$i]}"
 	printf '%-12s %-26s %8s %8s %8s\n' "${NAMES[$i]}" "${MODES[$i]}" "$med" "$mn" "$mx"
-	echo "${NAMES[$i]},${MODES[$i]},$med,$mn,$mx,${rest// /;}" >> "$CSV"
+	# mode holds commas ("io, 2 ports"), so it is quoted (RFC 4180)
+	echo "${NAMES[$i]},\"${MODES[$i]}\",$med,$mn,$mx,${rest// /;}" >> "$CSV"
 done
 if [ "$CSV" != ladder.csv ]; then
 	echo

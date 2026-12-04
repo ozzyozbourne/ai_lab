@@ -101,7 +101,10 @@ CourseJS.ready(function () {
     function stats() {
       setText('tk-enq', CJ.fmt(st.enq));
       setText('tk-ref', CJ.fmt(st.ref));
-      setText('tk-fly', CJ.fmt(st.req.length + st.cpl.length + (st.inEng ? 1 : 0)));
+      /* in flight = handed to the device and not finished: request ring + engine.
+       * In SW mode the job being worked on sits on the app core, not the device. */
+      setText('tk-fly', CJ.fmt(st.req.length + (st.inEng && mode() !== 'sw' ? 1 : 0)));
+      setText('tk-wait', CJ.fmt(st.cpl.length));
       setText('tk-deq', CJ.fmt(st.deq));
       setText('tk-busy', st.t > 0 ? Math.round(100 * st.busy / st.t) : 0);
       busyBar.setAttribute('width', st.busyLeft > 0 ? 108 * Math.min(1, st.busyLeft / svc()) : 0);
@@ -517,7 +520,7 @@ CourseJS.ready(function () {
     }
     function reset() {
       m = new DmaModel(8, 2); v = new DmaView(svg, m); log.innerHTML = '';
-      out('rte_dma_vchan_setup(nb_desc=8): 7 usable descriptors'); upd();
+      out('model ring: nb_desc=8, 7 usable descriptors (scaled down: the real skeleton requires nb_desc 32..8192; dma_copy.c uses 64)'); upd();
     }
     function copy(f, sub) {
       var r = m.copy(f, sub);
@@ -552,7 +555,7 @@ CourseJS.ready(function () {
     new CJ.Stepper(root, {
       reset: function (ctx) { ctx.data.m = new DmaModel(8, 2); ctx.data.v = new DmaView(ctx.svg, ctx.data.m); },
       steps: [
-        { caption: '<code>nb_desc = 8</code>: the skeleton fills its empty ring with 7 descriptors (an <code>rte_ring</code> of size 8 holds 7).' },
+        { caption: 'Model with <code>nb_desc = 8</code> (scaled down for the picture: the real skeleton rejects anything below its <code>min_desc</code> of 32 with <code>-EINVAL</code>). The empty ring starts with 7 descriptors (an <code>rte_ring</code> of size 8 holds 7).' },
         { caption: 'Three <code>rte_dma_copy(..., flags = 0)</code> calls return ring_idx 0, 1, 2. The descriptors are written but sit in <em>pending</em>. The skeleton already counts them in <code>stats.submitted</code>.',
           run: function (c) { c.data.m.copy(); c.data.m.copy(); c.data.m.copy(); c.data.v.render(0); } },
         { caption: 'We waited. <code>rte_dma_completed()</code> returns <strong>0</strong>: nobody told the engine. (dma_copy.c part B: 0 after 2 ms.)',

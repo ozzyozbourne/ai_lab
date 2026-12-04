@@ -209,7 +209,7 @@
     </ol>
     <div class="code-block">
       <div class="code-head"><span class="file">code/event_sw_atomic.c (setup)</span><span class="lang">C</span></div>
-<pre data-lines data-start="137"><code class="language-c">static void setup(void)
+<pre data-lines data-start="138"><code class="language-c">static void setup(void)
 {
 	struct rte_event_dev_info info;
 	struct rte_event_dev_config cfg;
@@ -223,7 +223,8 @@
 	const uint8_t work_q[3] = { 0, 1, 2 }, sink_q = SINK_Q;
 	struct rte_event_port_conf pc;
 
-	rte_event_dev_info_get(dev, &amp;info);
+	if (rte_event_dev_info_get(dev, &amp;info))
+		rte_exit(1, "event_dev_info_get failed\n");
 	cfg = (struct rte_event_dev_config){
 		.nb_event_queues = 4,
 		.nb_event_ports = nw + 2,          /* producer + workers + sink */
@@ -261,7 +262,7 @@
     <p>A worker dequeues a burst, does its work, rewrites <code>op</code>, <code>queue_id</code> and <code>sched_type</code>, and enqueues the same events back. The enqueue may accept fewer than you offered, so loop until all are in:</p>
     <div class="code-block">
       <div class="code-head"><span class="file">code/event_sw_atomic.c (worker)</span><span class="lang">C</span></div>
-<pre data-lines data-start="71" data-hl="101"><code class="language-c">static int worker(void *arg)
+<pre data-lines data-start="72" data-hl="102"><code class="language-c">static int worker(void *arg)
 {
 	const uint8_t port = (uint8_t)(uintptr_t)arg;   /* 1..nw */
 	const int w = port - 1;
@@ -353,51 +354,51 @@ f6        2500        0
 f7           0     2500
 ATOMIC over 5 runs:
 <span class="hl">  collisions  median        0  (min 0 .. max 0)</span>
-  migrations  median        2  (min 0 .. max 8)
+  migrations  median        1  (min 0 .. max 4)
 <span class="hl">  reordered   median        0  (min 0 .. max 0)</span>
-  time ms     median     18.0  (min 17.8 .. max 21.7)
+  time ms     median     17.7  (min 17.3 .. max 18.1)
 
 === queue 1 = ORDERED, 2 workers, 20000 events, 8 flows ===
 flow   worker0  worker1
-f0        1285     1215
-f1        1220     1280
-f2        1284     1216
-f3        1220     1280
-f4        1284     1216
-f5        1220     1280
-f6        1284     1216
-f7        1220     1280
+f0        1264     1236
+f1        1236     1264
+f2        1264     1236
+f3        1236     1264
+f4        1264     1236
+f5        1237     1263
+f6        1264     1236
+f7        1237     1263
 ORDERED over 5 runs:
-<span class="hl">  collisions  median     2223  (min 2164 .. max 2368)</span>
-  migrations  median    15958  (min 15839 .. max 16221)
+<span class="hl">  collisions  median     2297  (min 2184 .. max 2393)</span>
+  migrations  median    16379  (min 16092 .. max 16484)
 <span class="hl">  reordered   median        0  (min 0 .. max 0)</span>
-  time ms     median     17.9  (min 17.9 .. max 18.0)
+  time ms     median     17.5  (min 17.4 .. max 17.6)
 
 === queue 2 = PARALLEL, 2 workers, 20000 events, 8 flows ===
 flow   worker0  worker1
-f0        1272     1228
-f1        1228     1272
-f2        1272     1228
-f3        1228     1272
-f4        1272     1228
-f5        1228     1272
-f6        1272     1228
-f7        1228     1272
+f0        1233     1267
+f1        1258     1242
+f2        1233     1267
+f3        1258     1242
+f4        1233     1267
+f5        1258     1242
+f6        1233     1267
+f7        1258     1242
 PARALLEL over 5 runs:
-<span class="hl">  collisions  median     2160  (min 2093 .. max 2267)</span>
-  migrations  median    15647  (min 15438 .. max 15815)
-<span class="hl">  reordered   median     2096  (min 1942 .. max 2466)</span>
-  time ms     median     17.8  (min 17.7 .. max 17.9)
+<span class="hl">  collisions  median     2242  (min 2216 .. max 2427)</span>
+  migrations  median    15781  (min 15422 .. max 16224)
+<span class="hl">  reordered   median     2416  (min 2288 .. max 2646)</span>
+  time ms     median     17.4  (min 17.4 .. max 17.5)
 
 event_sw xstats after all runs:
   dev_rx               600000
   dev_tx               600000
   dev_drop             0
-  dev_sched_calls      3821362
-  dev_sched_no_iq_enq  3505748
-  dev_sched_no_cq_enq  3784802</pre>
+  dev_sched_calls      3964594
+  dev_sched_no_iq_enq  3649063
+  dev_sched_no_cq_enq  3928237</pre>
     </div>
-    <p class="output-caption">Read it type by type. <strong>ATOMIC</strong>: 0 collisions in every run. In the first run every flow stayed on one worker for all of its 2,500 events (2500/0 rows). A flow may still move to the other worker, but only at a moment when none of its events is out: over the 5 runs that happened 0 to 8 times in 20,000 events (median 2). <strong>ORDERED</strong>: every flow is split about evenly, about 2,200 collisions (both workers inside the same flow at once), and still <strong>0</strong> events out of order at the sink, because the device restored the order on FORWARD. <strong>PARALLEL</strong>: the same spreading, and now about 2,100 events reach the sink out of per-flow order. With this little work per event the three take the same time (18.0, 17.9 and 17.8 ms median): the cost of the ordering guarantees does not show at this scale.</p>
+    <p class="output-caption">Read it type by type. <strong>ATOMIC</strong>: 0 collisions in every run. In the first run every flow stayed on one worker for all of its 2,500 events (2500/0 rows). A flow may still move to the other worker, but only at a moment when none of its events is out: over the 5 runs that happened 0 to 4 times in 20,000 events (median 1). <strong>ORDERED</strong>: every flow is split about evenly, about 2,300 collisions (both workers inside the same flow at once), and still <strong>0</strong> events out of order at the sink, because the device restored the order on FORWARD. <strong>PARALLEL</strong>: the same spreading, and now about 2,400 events reach the sink out of per-flow order. With this little work per event the three take the same time (17.7, 17.5 and 17.4 ms median): the cost of the ordering guarantees does not show at this scale.</p>
 
     <div class="callout tip"><div class="callout-title">Tip</div><p>Read <code>dev_sched_no_cq_enq</code> with care. event_sw adds one to it on every scheduler call that moved <em>zero</em> events to any port's completion queue (CQ) (<code>sched_no_cq_enqueues += (out_pkts_total == 0)</code> in <span class="src-path">drivers/event/sw/sw_evdev_scheduler.c</span>); <code>dev_sched_no_iq_enq</code> is the matching count on the input side. Our main loop calls the scheduler after every single enqueue, so most of these are simply idle calls. The counter is high both when there is nothing to do and when every target CQ is full, so it says nothing on its own. Compare it with <code>dev_sched_calls</code>, and look at <code>port_N_cq_ring_free</code> (0 means the worker is behind) and <code>qid_Q_iq_*_used</code> (events waiting in the queue) before blaming the workers or the scheduler.</p></div>
 
@@ -746,7 +747,7 @@ mode=forget: worker A has implicit release OFF and FORGETS to release
         <rect class="svg-box c1" x="320" y="225" width="120" height="36"/><text class="svg-label center small" x="380" y="243">worker ports</text>
         <path class="svg-arrow c1 both" d="M380,200 L380,223"/>
       </svg></div>
-      <figcaption><span class="fig-num"></span>Adapters are bridges. Every software adapter owns an event port that it adds to the device and a service you must map. The crypto adapter closes ch26 and the DMA adapter is in ch27; they follow the same pattern.</figcaption>
+      <figcaption><span class="fig-num"></span>Adapters are bridges. Every software adapter owns an event port that it adds to the device and a service you must map. The crypto adapter closes ch26 and the DMA adapter is in ch27; they follow the same pattern. The figure is static on purpose: the moving parts are animated elsewhere, the timer tick in Figure 6 and the vector fill in the event-vector widget below.</figcaption>
     </figure>
 
     <h3 id="rx-adapter">Rx adapter</h3>
@@ -757,7 +758,8 @@ mode=forget: worker A has implicit release OFF and FORGETS to release
     <div class="code-block">
       <div class="code-head"><span class="file">code/event_pipeline.c (adapters_init, the Rx and Tx parts)</span><span class="lang">C</span></div>
 <pre><code class="language-c">	/* ---- Rx adapter: ethdev Rx queue -&gt; NEW events on Q0 ---- */
-	rte_event_eth_rx_adapter_caps_get(evdev, eth_port, &amp;caps);
+	if (rte_event_eth_rx_adapter_caps_get(evdev, eth_port, &amp;caps))
+		rte_exit(1, "rx adapter caps_get\n");
 	if (rte_event_eth_rx_adapter_create(RXA_ID, evdev, &amp;pc))
 		rte_exit(1, "rx adapter create\n");
 	memset(&amp;qconf, 0, sizeof(qconf));
@@ -775,7 +777,8 @@ mode=forget: worker A has implicit release OFF and FORGETS to release
 
 tx:
 	/* ---- Tx adapter: events on QTX -&gt; ethdev Tx queue ---- */
-	rte_event_eth_tx_adapter_caps_get(evdev, eth_port, &amp;caps);
+	if (rte_event_eth_tx_adapter_caps_get(evdev, eth_port, &amp;caps))
+		rte_exit(1, "tx adapter caps_get\n");
 	if (rte_event_eth_tx_adapter_create(TXA_ID, evdev, &amp;pc))
 		rte_exit(1, "tx adapter create\n");
 	if (rte_event_eth_tx_adapter_queue_add(TXA_ID, eth_port, -1))
@@ -794,7 +797,7 @@ tx:
 	if (rte_event_dev_service_id_get(evdev, &amp;id) == 0)
 		map_service(id, "scheduler");</code></pre>
     </div>
-    <p>And the step this program exists to teach, <code>map_service()</code>. Note the order: map now, enable only after the device and adapters are started, because the <code>-S</code> lcore is already running and an enabled, mapped service would run at once against a device that is not started yet.</p>
+    <p>And the step this program exists to teach, <code>map_service()</code>. Note the order: map now, enable only after the device and adapters are started. A service runs only when both its app runstate (<code>rte_service_runstate_set()</code>) and its component runstate (set by the driver or adapter) are on. event_sw and the Rx and timer adapters switch the component runstate on in their start functions, so for them an early enable is harmless (the output shows <code>rte_service_runstate_get=0</code> until the device starts). The software Tx adapter, however, sets its component runstate as soon as it is created, so once enabled its service would poll an eventdev that is not started yet. Enabling services last is the simple rule that is always safe. The map call is also checked: a failed map (for example, to an lcore that is not a service lcore) is exactly the silent failure this chapter warns about.</p>
     <div class="code-block">
       <div class="code-head"><span class="file">code/event_pipeline.c (map_service and the start order)</span><span class="lang">C</span></div>
 <pre><code class="language-c">static void map_service(uint32_t id, const char *what)
@@ -807,11 +810,18 @@ tx:
 		return;
 	}
 	/* The step this program exists to teach. We only MAP here; the
-	 * runstate is switched on after the device is started, because EAL
-	 * already started the -S lcore (rte_service_start_with_defaults()):
-	 * an enabled + mapped service would run at once, on a device that
-	 * is not started yet. */
-	rte_service_map_lcore_set(id, SVC_LCORE, 1);
+	 * runstate is switched on after the device is started. A service
+	 * runs only when BOTH its app runstate and its component runstate
+	 * are on. event_sw and the Rx/timer adapters set the component
+	 * runstate at start, but the SW Tx adapter sets it at create, so
+	 * once enabled it would poll an unstarted eventdev. Enabling
+	 * services last is the simple rule that is always safe.
+	 * A failed map is the silent failure this chapter warns about,
+	 * so check it (e.g. -EINVAL if the lcore is not a service lcore). */
+	int ret = rte_service_map_lcore_set(id, SVC_LCORE, 1);
+	if (ret)
+		rte_exit(1, "map %s service to lcore %d: %s\n", what,
+			 SVC_LCORE, rte_strerror(-ret));
 	printf("  %-10s service %-28s id=%u -&gt; service lcore %d\n",
 	       what, rte_service_get_name(id), id, SVC_LCORE);
 }
@@ -827,9 +837,10 @@ static void enable_services(void)
 	 * service ever polls a device that is not started. */
 	if (rte_event_dev_start(evdev) &lt; 0)
 		rte_exit(1, "eventdev start\n");
-	if (!use_vector)
-		rte_event_eth_rx_adapter_start(RXA_ID);
-	rte_event_eth_tx_adapter_start(TXA_ID);
+	if (!use_vector &amp;&amp; rte_event_eth_rx_adapter_start(RXA_ID))
+		rte_exit(1, "rx adapter start\n");
+	if (rte_event_eth_tx_adapter_start(TXA_ID))
+		rte_exit(1, "tx adapter start\n");
 	enable_services();                       /* only now may they run */
 	ret = rte_service_lcore_start(SVC_LCORE);
 	printf("  rte_service_lcore_start(%d) = %d%s\n", SVC_LCORE, ret,
@@ -935,35 +946,35 @@ pipeline: 2 stages, 2 workers, vector=off
   event ports: 4 (2 workers + adapters)
 <span class="hl">  rte_service_lcore_start(3) = -114 (-EALREADY: EAL started it at init)</span>
 ran 400 ms
-Rx adapter: rx_packets=4096 rx_enq_count=4096 rx_enq_retry=0 rx_dropped=0 rx_poll_count=1259569
+Rx adapter: rx_packets=4096 rx_enq_count=4096 rx_enq_retry=0 rx_dropped=0 rx_poll_count=996421
 Tx adapter: tx_packets=4096 tx_dropped=0 tx_retry=0
 eventdev xstats (by name):
   dev_rx                                12288
   dev_tx                                12288
   dev_drop                                  0
-  dev_sched_calls                     1278750
+  dev_sched_calls                     1024250
   qid_0_rx                               4096
   qid_0_tx                               4096
   qid_1_rx                               4096
   qid_1_tx                               4096
-  port_0_rx                              4160
-  port_1_rx                              4032
-  port_0_dequeues_returning_0        13400064
-  port_1_dequeues_returning_0        16877734
+  port_0_rx                              3780
+  port_1_rx                              4412
+  port_0_dequeues_returning_0        21088272
+  port_1_dequeues_returning_0         9421849
 drain: rte_eth_dev_rx_queue_stop() = 0
 drain: Rx adapter buffer now holds 0 events
 <span class="hl">rte_service_lcore_stop() with services still enabled = -16 (-EBUSY)</span>
 rte_service_lcore_stop() after disabling the services = 0
 per-stage work (packets / events) by worker lcore:
-  stage 1:  lcore1 2048/2048  lcore2 2048/2048
-  stage 2:  lcore1 2112/2112  lcore2 1984/1984
-  idle polls:  lcore1 14460742  lcore2 18104760
+  stage 1:  lcore1 1747/1747  lcore2 2349/2349
+  stage 2:  lcore1 2033/2033  lcore2 2063/2063
+  idle polls:  lcore1 22281530  lcore2 10431216
 per-flow packets seen by ATOMIC stage 1: 512 512 512 512 512 512 512 512
 shutdown: quiesce flushed 0 events, stop-flush freed 0 events
 <span class="ok">mbuf pool: 8191 of 8191 mbufs back in the pool (no leak)</span>
 <span class="prompt">$ </span><span class="cmd">python3 -I verify_order.py out_2st.pcap</span>
 out_2st.pcap: 4096 packets, 8 flows, MAC swapped on 4096
-  out of per-flow order: 0   out of global order: 3069
+  out of per-flow order: 0   out of global order: 3135
 <span class="ok">  RESULT: PASS (per-flow order kept)</span></pre>
     </div>
     <p class="output-caption">All 4,096 packets in, 4,096 out with MACs swapped, per-flow order kept (packets of different flows did overtake each other: "out of global order" is allowed). The ATOMIC stage 1 saw exactly 512 packets per flow. Two details from the teardown: <code>rte_service_lcore_stop()</code> returns -EBUSY while enabled services depend on that lcore, and the mempool is full again at the end.</p>
@@ -987,15 +998,15 @@ eventdev xstats (by name):
   dev_rx                                    0
   dev_tx                                    0
   dev_drop                                  0
-  dev_sched_calls                     8747513
+  dev_sched_calls                     8554944
   qid_0_rx                                  0
   qid_0_tx                                  0
   qid_1_rx                                  0
   qid_1_tx                                  0
   port_0_rx                                 0
   port_1_rx                                 0
-  port_0_dequeues_returning_0        42528867
-  port_1_dequeues_returning_0        30310647
+  port_0_dequeues_returning_0        23254304
+  port_1_dequeues_returning_0        20165851
 drain: rte_eth_dev_rx_queue_stop() = 0
 drain: Rx adapter buffer now holds 0 events
 rte_service_lcore_stop() with services still enabled = -16 (-EBUSY)
@@ -1003,7 +1014,7 @@ rte_service_lcore_stop() after disabling the services = 0
 per-stage work (packets / events) by worker lcore:
   stage 1:  lcore1 0/0  lcore2 0/0
   stage 2:  lcore1 0/0  lcore2 0/0
-  idle polls:  lcore1 43422996  lcore2 30949884
+  idle polls:  lcore1 23701120  lcore2 20540601
 per-flow packets seen by ATOMIC stage 1: 0 0 0 0 0 0 0 0
 shutdown: quiesce flushed 0 events, stop-flush freed 0 events
 <span class="ok">mbuf pool: 8191 of 8191 mbufs back in the pool (no leak)</span>
@@ -1020,15 +1031,15 @@ out_nomap.pcap: 0 packets, 0 flows, MAC swapped on 0
       <div class="term-bar"><span class="title">code/expected_output.txt (section 5, --stages 3)</span></div>
 <pre><span class="prompt">$ </span><span class="cmd">./event_pipeline -l 0-3 -S 3 --no-pci --no-huge -m 256 --file-prefix=ch25-pipe --vdev=event_sw0 --vdev=net_pcap0,rx_pcap=in.pcap,tx_pcap=out_3ord.pcap -- --stages 3 --third ordered</span>
 pipeline: 3 stages (stage 3 ORDERED), 2 workers, vector=off
-  stage 3:  lcore1 2097/2097  lcore2 1999/1999
+  stage 3:  lcore1 2089/2089  lcore2 2007/2007
 <span class="prompt">$ </span><span class="cmd">python3 -I verify_order.py out_3ord.pcap</span>
-  out of per-flow order: 0   out of global order: 2841
+  out of per-flow order: 0   out of global order: 2967
 <span class="ok">  RESULT: PASS (per-flow order kept)</span>
 <span class="prompt">$ </span><span class="cmd">./event_pipeline -l 0-3 -S 3 --no-pci --no-huge -m 256 --file-prefix=ch25-pipe --vdev=event_sw0 --vdev=net_pcap0,rx_pcap=in.pcap,tx_pcap=out_3par.pcap -- --stages 3 --third parallel</span>
 pipeline: 3 stages (stage 3 PARALLEL), 2 workers, vector=off
-  stage 3:  lcore1 2160/2160  lcore2 1936/1936
+  stage 3:  lcore1 2080/2080  lcore2 2016/2016
 <span class="prompt">$ </span><span class="cmd">python3 -I verify_order.py out_3par.pcap</span>
-  out of per-flow order: 636   out of global order: 3202
+  out of per-flow order: 443   out of global order: 3117
 <span class="err">  RESULT: FAIL (per-flow order broken)</span></pre>
     </div>
     <p class="output-caption">Both runs move every packet; only ORDERED keeps each flow in sequence (0 versus a few hundred out of per-flow order). Stage 3 was split close to evenly between the two workers (about 51/49 with ORDERED and 53/47 with PARALLEL): the scheduler gave work to whichever port had room.</p>
@@ -1115,23 +1126,23 @@ armed 4 timers at t=0; state of 100 ms timer=1 (1=ARMED)
 <span class="hl">cancelled 1 timer (100 ms), state now=2 (2=CANCELED)</span>
   [cpu  ] CPU event u64=1 at    0.0 ms
   [cpu  ] CPU event u64=2 at   20.0 ms
-  [timer]  periodic tick #1   at   32.3 ms
-<span class="hl">  [timer]  one-shot  50 ms fired at   52.3 ms</span>
-  [timer]  periodic tick #2   at   62.3 ms
-  [timer]  periodic tick #3   at   92.3 ms
-  [timer]  periodic tick #4   at  122.3 ms
-  [timer]  periodic tick #5   at  152.3 ms
-<span class="hl">  [timer]  one-shot 150 ms fired at  152.3 ms</span>
-main: cancelled periodic timer at 152.3 ms (1)
+  [timer]  periodic tick #1   at   31.3 ms
+<span class="hl">  [timer]  one-shot  50 ms fired at   51.3 ms</span>
+  [timer]  periodic tick #2   at   61.3 ms
+  [timer]  periodic tick #3   at   91.3 ms
+  [timer]  periodic tick #4   at  121.3 ms
+<span class="hl">  [timer]  one-shot 150 ms fired at  151.3 ms</span>
+  [timer]  periodic tick #5   at  151.3 ms
+main: cancelled periodic timer at 151.3 ms (1)
 one-shot adapter: expired=2 ev_enq=2 ticks=42
 periodic adapter: expired=5 ev_enq=5 ticks=42
-dispatcher: polls=12823933 ev_batches=9 ev_dispatched=9 ev_drop=0
+dispatcher: polls=12838573 ev_batches=8 ev_dispatched=9 ev_drop=0
 totals: one-shot=2 periodic=5 cpu=2
 rte_service_lcore_stop(2) = 0</pre>
     </div>
     <figure class="diagram">
       <div class="scroll-x"><svg viewBox="0 0 760 186" role="img" aria-labelledby="f-tim-t" id="timer-plot"><title id="f-tim-t">Timeline of requested versus measured timer expiries from the run above.</title></svg></div>
-      <figcaption><span class="fig-num"></span>The measured run drawn on a time axis. Hollow markers: when a timer was due. Filled: when the expiry event reached the handler. The software adapter checks timers on its 10 ms tick, then the expiry event passes through the scheduler and the dispatcher. In this run that added about 2.3 ms; in an earlier capture on the busy VM the 50 ms timer fired at 67.8 ms. Expect up to a tick or two, never earlier than due. The cancelled 100 ms timer never fires.</figcaption>
+      <figcaption><span class="fig-num"></span>The measured run drawn on a time axis. Hollow markers: when a timer was due. Filled: when the expiry event reached the handler. The software adapter checks timers on its 10 ms tick, then the expiry event passes through the scheduler and the dispatcher. In this run that added about 1.3 ms. On a busy machine expect up to a tick or two late, never earlier than due. The cancelled 100 ms timer never fires.</figcaption>
     </figure>
 
     <!-- ============================================================ -->
@@ -1160,14 +1171,15 @@ rte_service_lcore_stop(2) = 0</pre>
     <p><code>rte_event_vector_adapter_create()</code> (<span class="src-path">lib/eventdev/rte_event_vector_adapter.h</span>) gives any lcore a way to enqueue mbuf pointers with <code>rte_event_vector_adapter_enqueue()</code>; the adapter packs them and its service flushes partial vectors on timeout. In <code>--vector</code> mode, the main lcore polls the port and feeds it:</p>
     <div class="code-block">
       <div class="code-head"><span class="file">code/event_pipeline.c (vector_adapter_init)</span><span class="lang">C</span></div>
-<pre data-lines data-start="329"><code class="language-c">static void vector_adapter_init(void)
+<pre data-lines data-start="337"><code class="language-c">static void vector_adapter_init(void)
 {
 	struct rte_event_vector_adapter_info vi;
 	struct rte_event_vector_adapter_conf vc;
 	uint32_t caps, id;
 
-	rte_event_vector_adapter_caps_get(evdev, &amp;caps);
-	rte_event_vector_adapter_info_get(evdev, &amp;vi);
+	if (rte_event_vector_adapter_caps_get(evdev, &amp;caps) ||
+	    rte_event_vector_adapter_info_get(evdev, &amp;vi))
+		rte_exit(1, "vector adapter caps/info get failed\n");
 	printf("  vector adapter: caps=0x%x size %u..%u timeout %" PRIu64 "..%" PRIu64
 	       " ns, max %u adapters/queue\n", caps, vi.min_vector_sz, vi.max_vector_sz,
 	       vi.min_vector_timeout_ns, vi.max_vector_timeout_ns,
@@ -1206,14 +1218,14 @@ Vector adapter: packets in=4096 vectorized=256 vectors_flushed=0 vectors_timedou
   qid_0_rx                                256
 drain: rte_eth_dev_rx_queue_stop() = 0
 per-stage work (packets / events) by worker lcore:
-  stage 1:  lcore1 2112/132  lcore2 1984/124
-  stage 2:  lcore1 2048/128  lcore2 2048/128
+  stage 1:  lcore1 1664/104  lcore2 2432/152
+  stage 2:  lcore1 2144/134  lcore2 1952/122
 per-flow packets seen by ATOMIC stage 1: 512 512 512 512 512 512 512 512
 <span class="ok">mbuf pool: 8191 of 8191 mbufs back in the pool (no leak)</span>
   out of per-flow order: 0   out of global order: 0
 <span class="ok">  RESULT: PASS (per-flow order kept)</span></pre>
     </div>
-    <p class="output-caption">4,096 packets became 256 vector events of 16: the scheduler made 768 decisions instead of 12,288 (<code>dev_rx</code>). Stage 1 shows "packets/events", e.g. 2112/132 (16 per event). Order is perfect even globally, because the vector adapter gave all vectors one <code>flow_id</code>, so ATOMIC serialised them.</p>
+    <p class="output-caption">4,096 packets became 256 vector events of 16: the scheduler made 768 decisions instead of 12,288 (<code>dev_rx</code>). Stage 1 shows "packets/events", e.g. 1664/104 (16 per event). Order is perfect even globally, because the vector adapter gave all vectors one <code>flow_id</code>, so ATOMIC serialised them. The first line prints <code>max 0 adapters/queue</code> although we just created an adapter on queue 0: the software vector adapter's info call does not fill <code>max_vector_adapters_per_event_queue</code>, so 0 means "not reported", the same trap as <code>max_event_port_links</code> in section 5.</p>
 
     <h3 id="rx-vector">Rx adapter vectors, and a 26.11.0 bug in the software adapter</h3>
     <p>The Rx adapter can build vectors itself: set <code>RTE_EVENT_ETH_RX_ADAPTER_QUEUE_EVENT_VECTOR</code> in <code>rx_queue_flags</code>, plus <code>vector_sz</code>, <code>vector_timeout_ns</code> and <code>vector_mp</code>, within the limits from <code>rte_event_eth_rx_adapter_vector_limits_get()</code>. This option dates from 21.05. On this 26.11.0 tree, with event_sw, the adapter runs as a software service, and its vector path is broken:</p>
@@ -1221,7 +1233,7 @@ per-flow packets seen by ATOMIC stage 1: 512 512 512 512 512 512 512 512
       <div class="term-bar"><span class="title">code/expected_output.txt (section 5, --rx-vector)</span></div>
 <pre><span class="prompt">$ </span><span class="cmd">./event_pipeline -l 0-3 -S 3 --no-pci --no-huge -m 256 --file-prefix=ch25-pipe --vdev=event_sw0 --vdev=net_pcap0,rx_pcap=in.pcap,tx_pcap=out_rxvec.pcap -- --rx-vector</span>
   vector limits: size 4..1024, timeout 100000..1000000000 ns
-Rx adapter: rx_packets=4096 rx_enq_count=256 rx_enq_retry=0 rx_dropped=0 rx_poll_count=8868787
+Rx adapter: rx_packets=4096 rx_enq_count=256 rx_enq_retry=0 rx_dropped=0 rx_poll_count=8133837
 Tx adapter: tx_packets=320 tx_dropped=0 tx_retry=0
 <span class="err">BROKEN events (no payload) received and released: 236</span>
 <span class="err">mbuf pool: 4415 of 8191 mbufs back in the pool (LEAK!)</span>
@@ -1270,7 +1282,7 @@ Tx adapter: tx_packets=320 tx_dropped=0 tx_retry=0
     </ul>
     <div class="code-block">
       <div class="code-head"><span class="file">code/event_pipeline.c (drain and teardown)</span><span class="lang">C</span></div>
-<pre data-lines data-start="609"><code class="language-c">	/* ---- drain: stop the SOURCE first and let the pipeline empty ----
+<pre data-lines data-start="621"><code class="language-c">	/* ---- drain: stop the SOURCE first and let the pipeline empty ----
 	 * The Rx adapter keeps an internal buffer of events it could not
 	 * enqueue yet (rx_packets - rx_enq_count). rte_event_eth_rx_adapter_free()
 	 * frees that buffer WITHOUT freeing the mbufs in it, so stop the
@@ -1320,15 +1332,15 @@ Tx adapter: tx_packets=320 tx_dropped=0 tx_retry=0
     <div class="terminal" data-copy>
       <div class="term-bar"><span class="title">code/expected_output.txt (section 5, stress)</span></div>
 <pre><span class="prompt">$ </span><span class="cmd">echo /eventdev/queue_xstats,0,0 | dpdk-telemetry.py -f ch25-stress</span>
-{"/eventdev/queue_xstats": {"qid_0_rx": 219008, "qid_0_tx": 214976, "qid_0_drop": 0, "qid_0_inflight": 32, "qid_0_iq_0_used": 0, "qid_0_iq_1_used": 0, "qid_0_iq_2_used": 4032, "qid_0_iq_3_used": 0, "qid_0_port_0_pinned_flows": 1, "qid_0_port_0_packets": 212576, "qid_0_port_1_pinned_flows": 0, "qid_0_port_1_packets": 2400, "qid_0_port_2_pinned_flows": 0, "qid_0_port_2_packets": 0, "qid_0_port_3_pinned_flows": 0, "qid_0_port_3_packets": 0}}
+{"/eventdev/queue_xstats": {"qid_0_rx": 216928, "qid_0_tx": 214592, "qid_0_drop": 0, "qid_0_inflight": 32, "qid_0_iq_0_used": 0, "qid_0_iq_1_used": 0, "qid_0_iq_2_used": 2320, "qid_0_iq_3_used": 0, "qid_0_port_0_pinned_flows": 1, "qid_0_port_0_packets": 135536, "qid_0_port_1_pinned_flows": 0, "qid_0_port_1_packets": 79072, "qid_0_port_2_pinned_flows": 0, "qid_0_port_2_packets": 0, "qid_0_port_3_pinned_flows": 0, "qid_0_port_3_packets": 0}}
 <span class="prompt">$ </span><span class="cmd">echo /eventdev/port_xstats,0,0 | dpdk-telemetry.py -f ch25-stress</span>
-{"/eventdev/port_xstats": {"port_0_rx": 221808, "port_0_tx": 221808, "port_0_drop": 0, "port_0_inflight": 0, "port_0_avg_pkt_cycles": 219, "port_0_credits": 0, "port_0_rx_ring_used": 0, "port_0_rx_ring_free": 4096, "port_0_cq_ring_used": 0, "port_0_cq_ring_free": 16, "port_0_dequeue_calls": 13600904, "port_0_dequeues_returning_0": 13587041}}
+{"/eventdev/port_xstats": {"port_0_rx": 223696, "port_0_tx": 223696, "port_0_drop": 0, "port_0_inflight": 0, "port_0_avg_pkt_cycles": 998, "port_0_credits": 0, "port_0_rx_ring_used": 0, "port_0_rx_ring_free": 4096, "port_0_cq_ring_used": 0, "port_0_cq_ring_free": 16, "port_0_dequeue_calls": 91606730, "port_0_dequeues_returning_0": 91592749}}
 <span class="prompt">$ </span><span class="cmd">./event_pipeline -l 0-3 -S 3 --no-pci --no-huge -m 256 --file-prefix=ch25-stress --vdev=event_sw0 --vdev=net_null0 -- --work 5 --duration 2000</span>
-Rx adapter: rx_packets=367808 rx_enq_count=367616 rx_enq_retry=4862796 rx_dropped=0 rx_poll_count=11494
+Rx adapter: rx_packets=377152 rx_enq_count=376960 rx_enq_retry=3873430 rx_dropped=0 rx_poll_count=11786
 drain: rte_eth_dev_rx_queue_stop() = -95 (-ENOTSUP: this PMD cannot stop Rx alone)
-  stage 1:  lcore1 295776/295776  lcore2 75648/75648
+  stage 1:  lcore1 217920/217920  lcore2 162880/162880
 per-flow packets seen by ATOMIC stage 1: 0 0 0 0 0 0 0 0
-shutdown: quiesce flushed 0 events, stop-flush freed 4048 events
+shutdown: quiesce flushed 0 events, stop-flush freed 4064 events
 <span class="err">mbuf pool: 7999 of 8191 mbufs back in the pool (LEAK!)</span>
   missing 192; still in the Rx adapter's buffer when it was freed: 192 (rx_packets - rx_enq_count)</pre>
     </div>
@@ -1375,9 +1387,9 @@ shutdown: quiesce flushed 0 events, stop-flush freed 4048 events
 <span class="dim">########## 7. dpdk-test-eventdev perf_queue: 1 producer, 1 worker, event_sw on lcore 3</span>
 <span class="dim"># 5 runs of 6 s per schedule type; per run: median of the 1 s samples 2..N</span>
 <span class="dim"># shared 4-vCPU VM: other jobs steal CPU, so expect a wide spread</span>
-stlist=a runs: 10.556 8.059 6.529 10.670 10.055  -&gt; median 10.055 (min 6.529 .. max 10.670) Mpps
-stlist=o runs: 9.548 9.558 5.433 6.939 6.800  -&gt; median 6.939 (min 5.433 .. max 9.558) Mpps
-stlist=p runs: 5.866 6.274 10.901 11.521 12.092  -&gt; median 10.901 (min 5.866 .. max 12.092) Mpps
+stlist=a runs: 10.393 9.497 13.122 12.974 13.474  -&gt; median 12.974 (min 9.497 .. max 13.474) Mpps
+stlist=o runs: 10.718 9.637 8.300 7.725 8.214  -&gt; median 8.300 (min 7.725 .. max 10.718) Mpps
+stlist=p runs: 9.116 8.000 10.187 9.933 7.713  -&gt; median 9.116 (min 7.713 .. max 10.187) Mpps
 <span class="dim"># one more run with its full output (2.5M events, 1 producer, 1 worker):</span></pre>
     </div>
     <div class="ev-measured" id="perf-table"></div>
@@ -1391,7 +1403,7 @@ Worker 0 packets: 262600 percentage: 100.00
 <span class="ok">Result: Success</span></pre>
     </div>
     <p class="output-caption">2.5 million events in, "262600" out? No events were lost: the tool prints the per-worker count with <code>PRIx64</code> (<span class="src-path">app/test-eventdev/test_perf_common.c</span>), so it is hexadecimal. 0x262600 = 2,500,096, slightly more than the 2,500,000 requested, and the 100.00 % says the single worker processed every one of them.</p>
-    <p class="output-caption">One producer, one worker and the event_sw scheduler on its own service lcore, on the shared course VM, where other jobs compete for the four vCPUs. Look at the spread, not only the medians (about 7 to 11 Mpps): runs vary by a factor of two, and in an earlier capture, while other jobs were busy, the same command gave 1 to 2 Mpps. When the scheduler's lcore is preempted, everything waits. That is the cost of a centralized software scheduler: it is one core, and every event crosses it. A hardware eventdev removes that core from the path.</p>
+    <p class="output-caption">One producer, one worker and the event_sw scheduler on its own service lcore, on the shared course VM, where other jobs compete for the four vCPUs. Look at the spread, not only the medians (about 8 to 13 Mpps): individual runs vary widely, and while other jobs keep the vCPUs busy the numbers can drop much further. When the scheduler's lcore is preempted, everything waits. That is the cost of a centralized software scheduler: it is one core, and every event crosses it. A hardware eventdev removes that core from the path.</p>
 
     <!-- ============================================================ -->
     <h2 id="pitfalls">Common pitfalls</h2>
@@ -1403,7 +1415,7 @@ Worker 0 packets: 262600 percentage: 100.00
       <li><strong>Dropping a dequeued event by just not enqueueing it.</strong> With implicit release that is legal (the next dequeue releases it). With explicit release it leaks a credit. Either way, free the mbuf.</li>
       <li><strong>Enqueue returns less than you asked and you ignore it.</strong> Loop on FORWARD (those events hold credits); for NEW, retry later or drop and free.</li>
       <li><strong>Mismatched <code>sched_type</code>.</strong> Without <code>QUEUE_ALL_TYPES</code> the type in the event must match the destination queue. Our Rx adapter, vector adapter and timers all set it explicitly.</li>
-      <li><strong>Enabling a service before the device starts.</strong> The <code>-S</code> lcore is already running: an enabled, mapped service runs against a half-configured device. Map early, enable last.</li>
+      <li><strong>Enabling a service before the device starts.</strong> A service runs once both its app runstate and its component runstate are on. event_sw and the Rx and timer adapters only set the component runstate at start, but the software Tx adapter sets it at create, so an early-enabled Tx adapter service polls an unstarted eventdev. Map early, enable last: that rule is always safe.</li>
       <li><strong>Leaks at shutdown.</strong> Free what <code>rte_event_port_quiesce()</code> and the stop-flush callback hand you, drain the Rx adapter before freeing it, and assert that the mempool is full at the end.</li>
       <li><strong>Trusting an untested path blindly.</strong> The software Rx adapter's vector path in 26.11.0 delivers empty events after the first flush (section 10). Validate payloads in the worker.</li>
     </ul>
@@ -1499,7 +1511,7 @@ Worker 0 packets: 262600 percentage: 100.00
 <footer class="site-footer">DPDK from Zero to Expert: Building Fast Packet Processing in User Space &middot; DPDK 26.11</footer>
 
 <script src="../../assets/course.js"></script>
-<script>window.CH25_DATA = {"sched":{"ATOMIC":{"matrix":[[2500,0],[0,2500],[2500,0],[0,2500],[2500,0],[0,2500],[2500,0],[0,2500]],"stats":{"collisions":[0.0,0.0,0.0],"migrations":[2.0,0.0,8.0],"reordered":[0.0,0.0,0.0],"time ms":[18.0,17.8,21.7]}},"ORDERED":{"matrix":[[1285,1215],[1220,1280],[1284,1216],[1220,1280],[1284,1216],[1220,1280],[1284,1216],[1220,1280]],"stats":{"collisions":[2223.0,2164.0,2368.0],"migrations":[15958.0,15839.0,16221.0],"reordered":[0.0,0.0,0.0],"time ms":[17.9,17.9,18.0]}},"PARALLEL":{"matrix":[[1272,1228],[1228,1272],[1272,1228],[1228,1272],[1272,1228],[1228,1272],[1272,1228],[1228,1272]],"stats":{"collisions":[2160.0,2093.0,2267.0],"migrations":[15647.0,15438.0,15815.0],"reordered":[2096.0,1942.0,2466.0],"time ms":[17.8,17.7,17.9]}}},"timer":[{"kind":"periodic","n":1,"at":32.3},{"kind":"oneshot","due":50,"at":52.3},{"kind":"periodic","n":2,"at":62.3},{"kind":"periodic","n":3,"at":92.3},{"kind":"periodic","n":4,"at":122.3},{"kind":"periodic","n":5,"at":152.3},{"kind":"oneshot","due":150,"at":152.3}],"perf":{"a":{"runs":[10.556,8.059,6.529,10.67,10.055],"median":10.055,"min":6.529,"max":10.67},"o":{"runs":[9.548,9.558,5.433,6.939,6.8],"median":6.939,"min":5.433,"max":9.558},"p":{"runs":[5.866,6.274,10.901,11.521,12.092],"median":10.901,"min":5.866,"max":12.092}},"caps":{"event_sw0":59379,"event_skeleton0":1555},"timer_cancel_periodic":152.3};</script>
+<script>window.CH25_DATA = {"sched":{"ATOMIC":{"matrix":[[2500,0],[0,2500],[2500,0],[0,2500],[2500,0],[0,2500],[2500,0],[0,2500]],"stats":{"collisions":[0.0,0.0,0.0],"migrations":[1.0,0.0,4.0],"reordered":[0.0,0.0,0.0],"time ms":[17.7,17.3,18.1]}},"ORDERED":{"matrix":[[1264,1236],[1236,1264],[1264,1236],[1236,1264],[1264,1236],[1237,1263],[1264,1236],[1237,1263]],"stats":{"collisions":[2297.0,2184.0,2393.0],"migrations":[16379.0,16092.0,16484.0],"reordered":[0.0,0.0,0.0],"time ms":[17.5,17.4,17.6]}},"PARALLEL":{"matrix":[[1233,1267],[1258,1242],[1233,1267],[1258,1242],[1233,1267],[1258,1242],[1233,1267],[1258,1242]],"stats":{"collisions":[2242.0,2216.0,2427.0],"migrations":[15781.0,15422.0,16224.0],"reordered":[2416.0,2288.0,2646.0],"time ms":[17.4,17.4,17.5]}}},"timer":[{"kind":"periodic","n":1,"at":31.3},{"kind":"oneshot","due":50,"at":51.3},{"kind":"periodic","n":2,"at":61.3},{"kind":"periodic","n":3,"at":91.3},{"kind":"periodic","n":4,"at":121.3},{"kind":"oneshot","due":150,"at":151.3},{"kind":"periodic","n":5,"at":151.3}],"perf":{"a":{"runs":[10.393,9.497,13.122,12.974,13.474],"median":12.974,"min":9.497,"max":13.474},"o":{"runs":[10.718,9.637,8.3,7.725,8.214],"median":8.3,"min":7.725,"max":10.718},"p":{"runs":[9.116,8.0,10.187,9.933,7.713],"median":9.116,"min":7.713,"max":10.187}},"caps":{"event_sw0":59379,"event_skeleton0":1555},"timer_cancel_periodic":151.3};</script>
 <script src="ch25.js"></script>
 </body>
 </html>

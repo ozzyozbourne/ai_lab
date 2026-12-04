@@ -18,7 +18,7 @@ Open `index.html` in a browser (works from `file://`, no network needed).
 | `code/replay_main.c` | Corpus replay + mutation driver with path coverage and crash saving (gcc ASan/UBSan) |
 | `code/golden_pcap_test.sh`, `pcap_summary.py`, `golden/` | Golden-pcap CI test (`UPDATE_GOLDEN=1`, `BUG=1`) |
 | `code/nonroot.sh`, `perms.sh` | Running as uid 29029 (5 cases); telemetry socket access for a monitoring group |
-| `code/dpdk-app.service`, `prestart.sh`, `service_lint.sh` | systemd unit, crash-safe pre-start cleanup, offline lint + SIGKILL test |
+| `code/dpdk-app.service`, `prestart.sh`, `telemetry_share.sh`, `service_lint.sh` | systemd unit, crash-safe pre-start cleanup, post-start telemetry-socket sharing, offline lint + SIGKILL test |
 | `code/container_unshare.sh`, `text/Dockerfile`, `text/pod.yaml` | Container-style isolation with `unshare`; reference container files (not run) |
 | `code/rates.py`, `rates_demo.sh`, `alerts.yaml` | Telemetry counters to rates + runbook rules; exporter scrape; Prometheus rules |
 | `code/restart_budget.sh` | Init and port set-up time vs memory mode and `-m`, plus strace of the TSC sleep |

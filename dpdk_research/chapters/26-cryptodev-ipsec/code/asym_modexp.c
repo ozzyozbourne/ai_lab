@@ -106,6 +106,8 @@ main(int argc, char **argv)
 
 	uint8_t result[sizeof(mod)] = { 0 };
 	struct rte_crypto_op *op = rte_crypto_op_alloc(opmp, RTE_CRYPTO_OP_TYPE_ASYMMETRIC);
+	if (op == NULL)
+		rte_exit(EXIT_FAILURE, "op alloc failed\n");
 	rte_crypto_op_attach_asym_session(op, sess);
 	op->asym->modex.base = (rte_crypto_uint){ .data = base, .length = sizeof(base) };
 	/* result.length is the buffer size going in, the real length coming out */
@@ -128,6 +130,8 @@ main(int argc, char **argv)
 		rte_exit(EXIT_FAILURE, "modinv session: %s\n", rte_strerror(-ret));
 	memset(result, 0, sizeof(result));
 	op = rte_crypto_op_alloc(opmp, RTE_CRYPTO_OP_TYPE_ASYMMETRIC);
+	if (op == NULL)
+		rte_exit(EXIT_FAILURE, "op alloc failed\n");
 	rte_crypto_op_attach_asym_session(op, sess);
 	op->asym->modinv.base = (rte_crypto_uint){ .data = base, .length = sizeof(base) };
 	op->asym->modinv.result = (rte_crypto_uint){ .data = result, .length = sizeof(result) };
@@ -154,6 +158,8 @@ main(int argc, char **argv)
 	if (ret == 0) {
 		memset(result, 0, sizeof(result));
 		op = rte_crypto_op_alloc(opmp, RTE_CRYPTO_OP_TYPE_ASYMMETRIC);
+		if (op == NULL)
+			rte_exit(EXIT_FAILURE, "op alloc failed\n");
 		rte_crypto_op_attach_asym_session(op, sess);
 		op->asym->modex.base = (rte_crypto_uint){ .data = base, .length = sizeof(base) };
 		op->asym->modex.result = (rte_crypto_uint){ .data = result, .length = sizeof(result) };

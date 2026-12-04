@@ -32,7 +32,10 @@ make                     # -Wall -Wextra, static link via pkg-config libdpdk
 ```
 
 Every run uses `--no-pci`, a unique `--file-prefix=ch04-*`, `timeout`, and
-16 to 64 MB of hugepages at most (or `--no-huge`). The trap removes
+at most about 100 MB of hugepages per run (or `--no-huge`): most runs pin
+16 to 64 MB with `-m`, while `solutions/no_cap` and the 2 MB `tlb_bench` run
+grow the heap past `-m` on purpose. Cleanup only signals the scripts' own
+child processes. The trap removes
 `/dev/hugepages/ch04-*map_*`, `/run/dpdk/ch04-*`, the vhost socket and the
 private hugetlbfs mount. `code/expected_output.txt` is the real output of
 `./run.sh` on the course VM (4 vCPU, 1 NUMA node, no IOMMU, root).

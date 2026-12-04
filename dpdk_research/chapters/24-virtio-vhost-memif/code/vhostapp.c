@@ -246,7 +246,11 @@ main(int argc, char **argv)
 		 * clears the vid then waits for busy == 0. */
 		rte_atomic_store_explicit(&dp_busy, 1, rte_memory_order_seq_cst);
 		int vid = rte_atomic_load_explicit(&cur_vid, rte_memory_order_seq_cst);
+		int report = now >= next;
+		uint16_t rx_avail = 0;  /* sampled INSIDE the busy window */
 		if (vid >= 0) {
+			if (report)
+				rx_avail = rte_vhost_avail_entries(vid, GUEST_RXQ);
 			/* guest -> host: allocates mbufs from mp, copies data */
 			uint16_t n = rte_vhost_dequeue_burst(vid, GUEST_TXQ, mp,
 							     pkts, BURST);
@@ -269,14 +273,16 @@ main(int argc, char **argv)
 		if (vid < 0)
 			usleep(1000);   /* no guest yet: do not burn the core */
 
-		if (now >= next) {
+		/* dp_busy is 0 now: the device may already be gone, so only
+		 * print values sampled above, never touch vid here */
+		if (report) {
 			printf("[data] dequeued %8" PRIu64 " (+%7" PRIu64 ")  "
 			       "echoed %8" PRIu64 " (+%7" PRIu64 ")  dropped %8"
 			       PRIu64 "  guest-RX avail=%u\n",
 			       st.deq_pkts, st.deq_pkts - prev_deq,
 			       st.enq_pkts, st.enq_pkts - prev_enq,
 			       st.enq_drops,
-			       vid >= 0 ? rte_vhost_avail_entries(vid, GUEST_RXQ) : 0);
+			       rx_avail);
 			fflush(stdout);
 			prev_deq = st.deq_pkts;
 			prev_enq = st.enq_pkts;

@@ -264,4 +264,16 @@ app_ports_close(void)
 	}
 }
 
+/*
+ * Check the return value of a call that arms something (rte_timer_reset(),
+ * rte_eal_alarm_set(), ...). A timer that silently fails to arm is a stats
+ * line that never prints or a stop timer that never fires, so fail loudly.
+ */
+static inline void
+app_check(int ret, const char *what)
+{
+	if (ret != 0)
+		rte_exit(EXIT_FAILURE, "%s failed (%d)\n", what, ret);
+}
+
 #endif /* CH11_APP_COMMON_H */

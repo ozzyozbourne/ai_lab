@@ -42,7 +42,7 @@ RTE_LOG_REGISTER_SUFFIX(rx_logtype, ch03app.rx, WARNING);
 #define RTE_LOGTYPE_RX  rx_logtype
 
 /* The usual app-wide wrappers. RTE_LOG_LINE adds the '\n' for you and
- * refuses (at compile time) a format string that already ends in '\n'. */
+ * refuses (at compile time, GCC builds only) a format string that contains '\n'. */
 #define APP_LOG(level, ...) RTE_LOG_LINE(level, APP, __VA_ARGS__)
 #define RX_LOG(level, ...)  RTE_LOG_LINE(level, RX, __VA_ARGS__)
 

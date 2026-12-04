@@ -157,7 +157,8 @@ run 10 "$E/dpdk-l2fwd-keepalive" -l 0-2 --no-pci --no-huge -m 256 --file-prefix=
 	--vdev=net_ring0 --vdev=net_ring1 -- -p 0x3 -K 100 -T 2
 run 3 "$E/dpdk-l2fwd-jobstats" -l 0-1 --no-pci --no-huge -m 256 --file-prefix=ch11-js \
 	--vdev=net_ring0 --vdev=net_ring1 -- -p 0x3 -q 2 -T 2
-run_fed 6 "sleep 0.5; echo 'add obj1 10.11.0.1'; echo 'show obj1'; echo 'del obj1'; echo quit" \
+# examples/cmdline has no "quit" command: it exits when stdin reaches EOF.
+run_fed 6 "sleep 0.5; echo 'add obj1 10.11.0.1'; echo 'show obj1'; echo 'del obj1'" \
 	"$E/dpdk-cmdline" -l 0 --no-pci --no-huge -m 64 --file-prefix=ch11-cmd
 
 echo

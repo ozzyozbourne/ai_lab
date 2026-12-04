@@ -91,6 +91,8 @@ part_a(void)
 	int d, f, r;
 	uint32_t i;
 
+	if (len == NULL)
+		rte_exit(EXIT_FAILURE, "part_a: out of memory\n");
 	printf("\n== Part A: branch hints (cycles per packet, median of 5 [min-max]) ==\n");
 	printf("%-26s %18s %18s %18s\n", "input", "no hint", "likely(small)",
 	       "unlikely(small)");

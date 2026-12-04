@@ -381,6 +381,7 @@ fwd_worker(void *arg)
 			while (atomic_load(&pause_req))
 				rte_pause();
 			atomic_store(&paused, 0);
+			continue;	/* re-check worker_run before the next burst */
 		}
 		p = atomic_load(&cur_port);
 		n = rte_eth_rx_burst(p, 0, b, 32);

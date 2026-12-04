@@ -154,6 +154,8 @@
       function note(svg, x, y, label, cls) {
         var g = S.group(svg, 'svg-fade');
         var w = Math.max(90, label.length * 6.3 + 12);
+        /* keep the box inside the 720-wide viewBox */
+        x = Math.min(Math.max(x, w / 2 + 4), 716 - w / 2);
         S.rect(g, x - w / 2, y - 11, w, 22, 'svg-box ' + (cls || 'c7'), { rx: 4 });
         S.text(g, x, y, label, 'svg-label small center');
         return g;
@@ -295,7 +297,8 @@
         cbTxtB.textContent = on ? 'BPF, copy dir=in' : '';
         cb2TxtB.textContent = on ? 'BPF, copy dir=out' : '';
       }
-      var cbSub = S.text(svg, 20, 172, '', 'svg-label small');
+      /* status caption sits below the ring, clear of the falling copies */
+      var cbSub = S.text(svg, 20, 268, '', 'svg-label small');
       /* ring in shared memory */
       S.text(svg, 330, 196, 'ring "dumpcap-<pid>" (shared hugepage memory)', 'svg-label small center');
       var slots = [];
@@ -353,13 +356,20 @@
       }
       function toggleAttach() {
         if (state.phase === 'off') {
+          /* every dumpcap run creates a NEW file: SHB + IDB first */
+          if (state.blocks.length) {
+            S.clear(fileG); state.blocks = []; fileMore.textContent = '';
+            state.c.acc = 0; state.c.filt = 0; state.c.full = 0; state.c.epb = 0;
+          }
           state.phase = 'enabling'; state.ipcT = 0; show(ipc, true);
           ipcTxt.textContent = 'enable {ring*, mp*, bpf*, snaplen}';
           bAttach.textContent = 'Detach (Ctrl-C)';
           if (!anim.running) anim.play();
         } else if (state.phase === 'on') {
+          /* Ctrl-C: dumpcap leaves its write loop at once, then sends disable */
           state.phase = 'disabling'; state.ipcT = 0; show(ipc, true);
           ipcTxt.textContent = 'disable';
+          cbSub.textContent = 'Ctrl-C: writer loop stopped; disable request sent';
         }
       }
       bAttach.addEventListener('click', toggleAttach);
@@ -385,7 +395,11 @@
               } else {
                 state.phase = 'off';
                 setCb(false);
-                cbSub.textContent = 'callbacks removed; ISB written, file closed';
+                /* nothing is written after the ISB: copies still in flight or
+                 * in the ring are discarded when dumpcap frees ring and pool */
+                state.copies.forEach(function (c) { c.remove(); });
+                state.copies = []; state.ring = 0; drawRing();
+                cbSub.textContent = 'callbacks removed; ISB written, file closed; ring freed';
                 addBlock('ISB');
                 bAttach.textContent = 'Attach dpdk-dumpcap';
               }
@@ -437,7 +451,8 @@
           /* writer drains the ring */
           var rate = parseFloat(rngWriter.value);
           state.drainT += dt;
-          if (state.ring > 0 && state.drainT >= 1 / rate) {
+          /* only the running write loop drains (it stops at Ctrl-C) */
+          if (state.phase === 'on' && state.ring > 0 && state.drainT >= 1 / rate) {
             state.drainT = 0;
             state.ring--; state.c.epb++; addBlock('EPB'); drawRing();
           }

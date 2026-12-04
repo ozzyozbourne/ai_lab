@@ -28,6 +28,7 @@
 
 static const char *row_name[NROWS];
 static char cell[NROWS][MAXP][40];
+static int setup_failed[MAXP];   /* column whose port never started */
 static int nrows;
 
 static const char *
@@ -81,14 +82,21 @@ probe_port(uint16_t p, int col, struct rte_mempool *mp)
 	rc = rte_eth_dev_configure(p, 1, 1, &conf);
 	put(r++, col, "configure(link_speeds=FIXED|25G)", rc, NULL);
 	if (rc != 0) {
+		/* fall back to autoneg so the remaining knobs can be probed */
 		conf.link_speeds = RTE_ETH_LINK_SPEED_AUTONEG;
 		rc = rte_eth_dev_configure(p, 1, 1, &conf);
+		if (rc != 0) {
+			printf("port %u: configure(AUTONEG) failed: %s\n",
+			       p, rte_strerror(-rc));
+			goto fail;
+		}
 	}
-	if (rte_eth_rx_queue_setup(p, 0, 512, rte_socket_id(), NULL, mp) ||
-	    rte_eth_tx_queue_setup(p, 0, 512, rte_socket_id(), NULL) ||
-	    rte_eth_dev_start(p)) {
-		printf("port %u: setup/start failed\n", p);
-		return;
+	if ((rc = rte_eth_rx_queue_setup(p, 0, 512, rte_socket_id(), NULL, mp)) ||
+	    (rc = rte_eth_tx_queue_setup(p, 0, 512, rte_socket_id(), NULL)) ||
+	    (rc = rte_eth_dev_start(p))) {
+		printf("port %u: queue setup/start failed: %s\n",
+		       p, rte_strerror(-rc));
+		goto fail;
 	}
 
 	struct rte_eth_conf got;
@@ -165,6 +173,12 @@ probe_port(uint16_t p, int col, struct rte_mempool *mp)
 
 	rte_eth_dev_stop(p);
 	rte_eth_dev_close(p);
+	return;
+
+fail:
+	/* the rest of this column is printed as "setup failed" */
+	setup_failed[col] = 1;
+	rte_eth_dev_close(p);
 }
 
 int
@@ -199,7 +213,8 @@ main(int argc, char **argv)
 	for (int r = 0; r < nrows; r++) {
 		printf("%-34s", row_name[r]);
 		for (int c = 0; c < np; c++)
-			printf("| %-22s", cell[r][c]);
+			printf("| %-22s", cell[r][c][0] == '\0' && setup_failed[c] ?
+			       "setup failed" : cell[r][c]);
 		printf("\n");
 	}
 	printf("\n-ENOTSUP = %d: the PMD leaves that eth_dev_ops callback NULL.\n"

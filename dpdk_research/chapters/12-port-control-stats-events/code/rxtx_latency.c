@@ -159,7 +159,7 @@ main(int argc, char **argv)
 	struct rte_mempool *mp;
 	double hz, r[TRIALS];
 	unsigned w, t;
-	int rc;
+	int rc, rc2;
 
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	if (rte_eal_init(argc, argv) < 0)
@@ -214,10 +214,17 @@ main(int argc, char **argv)
 	/* Remove the callbacks. We are the only thread polling these queues,
 	 * so no burst is in flight and the memory can be freed right away.
 	 * With other polling lcores you must wait (delay, or RCU: ch14). */
+	/* keep the first failure: OR-ing negative errno values garbles them */
 	rc = rte_eth_remove_rx_callback(0, 0, ca);
-	rc |= rte_eth_remove_rx_callback(0, 0, cbb);
-	rc |= rte_eth_remove_rx_callback(0, 0, cc);
-	rc |= rte_eth_remove_tx_callback(1, 0, ct);
+	rc2 = rte_eth_remove_rx_callback(0, 0, cbb);
+	if (rc == 0)
+		rc = rc2;
+	rc2 = rte_eth_remove_rx_callback(0, 0, cc);
+	if (rc == 0)
+		rc = rc2;
+	rc2 = rte_eth_remove_tx_callback(1, 0, ct);
+	if (rc == 0)
+		rc = rc2;
 	printf("remove callbacks -> %s\n", rcname(rc));
 	cb_bursts = 0;
 	trial(mp, 0);

@@ -146,6 +146,8 @@ main(int argc, char **argv)
 				       RTE_TCP_ACK_FLAG | RTE_TCP_PSH_FLAG);
 			n = rte_gso_segment(big, &gso, segs, MAXSEG);
 			rte_pktmbuf_free(big);
+			if (n <= 0)
+				rte_exit(EXIT_FAILURE, "gso failed: %d\n", n);
 		}
 		printf("burst order:");
 		for (int i = 0; i < n; i++) {

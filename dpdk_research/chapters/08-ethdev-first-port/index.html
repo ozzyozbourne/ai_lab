@@ -260,7 +260,7 @@ rte_eth_dev_count_avail() = 3
         <button class="btn small" type="button" id="w-state-reset">&#8634; Reset</button>
       </div>
     </div>
-    <p>Things to try: call <code>rx_burst()</code> before <code>start()</code>; call <code>configure()</code> on a started port; call <code>start()</code> straight after <code>configure()</code> without setting up queues; close a started port.</p>
+    <p>Things to try: call <code>rx_burst()</code> before <code>start()</code>; call <code>configure()</code> on a started port; call <code>start()</code> straight after <code>configure()</code> without setting up queues; stop a running port, call <code>configure()</code> again with the same queue counts and start it (the queues survive); close a started port.</p>
 
     <h3 id="rules">The rules, measured</h3>
     <p><code>code/lifecycle_rules.c</code> makes the wrong calls on purpose. Run with <code>--log-level=lib.ethdev:info</code>, ethdev explains each refusal in a log line just above the return value:</p>
@@ -298,15 +298,18 @@ state: started
 state: stopped
 <span class="hl">ETHDEV: Device with port_id=0 already stopped</span>
   rte_eth_dev_stop  [again]                -&gt;    0 
-  rte_eth_dev_configure(1, 1)              -&gt;    0 
-  rte_eth_rx_queue_setup(q0)               -&gt;    0 
+  rte_eth_dev_configure(1,1) [same counts] -&gt;    0 
+  rte_eth_dev_start  [queues kept]         -&gt;    0 
+  rte_eth_rx_burst  [queues kept]          -&gt;   32 (no crash: queue 0 survived)
+  rte_eth_dev_stop                         -&gt;    0 
+  rte_eth_rx_queue_setup(q0) [redo anyway] -&gt;    0 
   rte_eth_dev_close                        -&gt;    0 
 state: closed (port id released)
   rte_eth_dev_is_valid_port                -&gt;    0 
 <span class="hl">ETHDEV: Invalid port_id=0</span>
 <span class="err">  rte_eth_dev_configure                    -&gt;  -19 No such device</span></pre>
     </div>
-    <p class="output-caption">Read it as a rule table. Not configured: start is <code>-EINVAL</code>. Started: configure and queue setup are <code>-EBUSY</code> (queue setup would be allowed on a PMD with the <code>RUNTIME_RX_QUEUE_SETUP</code> capability, ch12), close is <code>-EINVAL</code>. A second start or stop is harmless and returns 0. Closed: the id is gone, so everything is <code>-ENODEV</code>.</p>
+    <p class="output-caption">Read it as a rule table. Not configured: start is <code>-EINVAL</code>. Started: configure and queue setup are <code>-EBUSY</code> (queue setup would be allowed on a PMD with the <code>RUNTIME_RX_QUEUE_SETUP</code> capability, ch12), close is <code>-EINVAL</code>. A second start or stop is harmless and returns 0. Stopped: <code>configure</code> with the <em>same</em> queue counts keeps the queues already set up, because ethdev only releases queues whose index is at or above the new <code>nb_rx_queues</code>/<code>nb_tx_queues</code> (<code>eth_dev_rx_queue_config()</code> in <span class="src-path">lib/ethdev/ethdev_private.c</span>); start and <code>rx_burst</code> then work without a new queue setup. Setting the queues up again is still the clean habit, since their settings came from the old configuration. Closed: the id is gone, so everything is <code>-ENODEV</code>.</p>
     <div class="callout pitfall"><div class="callout-title">Pitfall: ethdev does not check everything</div>
       <p>Two lines in that output deserve a second look. <strong><code>rte_eth_dev_start</code> with no queues set up returned 0.</strong> ethdev does not verify that you set up every queue you configured; <code>dev-&gt;data-&gt;rx_queues[0]</code> is still <code>NULL</code>, and <code>eth_dev_fp_ops_setup()</code> copies that <code>NULL</code> into <code>rte_eth_fp_ops[0].rxq.data</code>. The queue pointer is NULL, so the first burst call crashes: on net_null, <code>eth_null_rx(NULL, ...)</code> dereferences it and the process dies with SIGSEGV (<code>lifecycle_rules</code> makes that one call in a forked child, which is the <em>signal 11</em> line above). Other PMDs may crash elsewhere or misbehave. And the call order matters more than the return codes suggest: calling <code>rte_eth_rx_queue_setup()</code> <em>before</em> <code>rte_eth_dev_configure()</code> is answered differently by different PMDs:</p>
     </div>
@@ -664,17 +667,19 @@ rte_eth_rx_burst(uint16_t port_id, uint16_t queue_id,
       <div class="term-bar"><span class="title">code/expected_output.txt (burst_sweep: median of 5 runs, 2,097,152 packets each)</span></div>
 <pre>TSC 2.700 GHz, 2097152 packets per run, 5 runs per burst size, port 0 (net_null)
  burst  cyc/pkt med        min        max   Mpps (med)
-     1        47.30      47.14      47.37         57.1
-     2        33.67      33.64      33.92         80.2
-     4        21.32      21.28      21.45        126.6
-     8        17.83      17.57      18.09        151.4
-    16        23.53      23.15      23.57        114.8
-    32        23.65      23.60      23.78        114.2
-    64        28.80      28.73      28.88         93.7
-   128        29.67      29.65      29.76         91.0
-fit: cycles/pkt = 21.9 / burst + 22.8   (fixed cost per rx+tx call pair ~22 cycles, per-packet cost ~22.8 cycles)</pre>
+     1        46.82      46.75      46.93         57.7
+     2        34.09      33.12      39.56         79.2
+     4        21.42      21.26      26.95        126.0
+     8        18.37      18.08      18.61        147.0
+    16        23.12      22.95      23.38        116.8
+    32        27.18      27.10      27.45         99.3
+    64        28.58      28.51      29.12         94.5
+   128        30.06      29.62      35.97         89.8
+fit on B=1..8 (4 points, where the model holds): cycles/pkt = 33.3 / burst + 14.6
+    fixed cost per rx+tx call pair ~33 cycles, per-packet cost ~14.6 cycles
+fit on all 8 points (model does not hold above B=8; a and c not physical): 20.7 / burst + 23.6</pre>
     </div>
-    <div class="widget" id="w-burst" data-sweep="[[1, 47.3, 47.14, 47.37], [2, 33.67, 33.64, 33.92], [4, 21.32, 21.28, 21.45], [8, 17.83, 17.57, 18.09], [16, 23.53, 23.15, 23.57], [32, 23.65, 23.6, 23.78], [64, 28.8, 28.73, 28.88], [128, 29.67, 29.65, 29.76]]" data-fit="[21.9, 22.8]">
+    <div class="widget" id="w-burst" data-sweep="[[1, 46.82, 46.75, 46.93], [2, 34.09, 33.12, 39.56], [4, 21.42, 21.26, 26.95], [8, 18.37, 18.08, 18.61], [16, 23.12, 22.95, 23.38], [32, 27.18, 27.1, 27.45], [64, 28.58, 28.51, 29.12], [128, 30.06, 29.62, 35.97]]" data-fit="[33.3, 14.6]" data-fit-max="8">
       <div class="widget-head"><span class="widget-title">Burst amortisation: measured points and the a/B + c model</span><span class="badge">interactive</span></div>
       <div class="widget-body">
         <svg viewBox="0 0 640 300" role="img" aria-label="Cycles per packet versus burst size, measured medians with min-max bars and an adjustable model curve"></svg>
@@ -691,11 +696,11 @@ fit: cycles/pkt = 21.9 / burst + 22.8   (fixed cost per rx+tx call pair ~22 cycl
         <span class="grow"></span>
         <label>a (per call pair) <input type="range" id="b-a" min="0" max="60" step="0.1"> <output id="b-a-o"></output></label>
         <label>c (per packet) <input type="range" id="b-c" min="0" max="40" step="0.1"> <output id="b-c-o"></output></label>
-        <button class="btn small" type="button" id="b-fit">least-squares fit</button>
+        <button class="btn small" type="button" id="b-fit">least-squares fit (B &le; 8)</button>
       </div>
     </div>
-    <p>Orange dots are the measured medians with min&ndash;max bars; the purple curve is the model and the dashed line its floor <em>c</em>. The bar next to the cursor splits the model's cost at the chosen B into the fixed part (blue) and the per-packet part (green). Drag <em>a</em> and <em>c</em> to fit the points yourself, then compare with the least-squares fit.</p>
-    <p>What the measurement says. From B = 1 to 8 the cost per packet falls from about 47 to under 18 cycles: the fixed cost is being shared, exactly as the model predicts. Above 8 the measured cost rises again to 23&ndash;30 cycles, which the simple model cannot follow (look at the rms error). Larger bursts keep more mbufs in flight and touch more cache lines per call, and net_null's own allocate-and-free work grows with B; we have not profiled which effect dominates here, and ch22 reuses this data when it does. On real NICs the fixed cost is much larger (a doorbell write to the device) and vector Rx paths want at least 32, which is why 32 is the standard burst size in DPDK samples and in testpmd.</p>
+    <p>Orange dots are the measured medians with min&ndash;max bars; the purple curve is the model and the dashed line its floor <em>c</em>. The bar next to the cursor splits the model's cost at the chosen B into the fixed part (blue) and the per-packet part (green). Drag <em>a</em> and <em>c</em> to fit the points yourself, then compare with the least-squares fit. The button uses only B = 1..8, where the model holds, the same subset <code>burst_sweep</code> fits; its floor <em>c</em> therefore stays below every measured point.</p>
+    <p>What the measurement says. From B = 1 to 8 the cost per packet falls from about 47 to about 18 cycles: the fixed cost is being shared, exactly as the model predicts. Fitted on those four points only, the model gives a fixed cost of about 33 cycles per rx+tx call pair and about 15 cycles per packet. Above 8 the measured cost rises again to 23&ndash;30 cycles, which the simple model cannot follow (look at the rms error, which covers all eight points). <code>burst_sweep</code> also prints a fit over all eight points, but labels it as non-physical: forcing a/B + c through a curve that rises again gives a "per-packet cost" of about 23 cycles, higher than what B = 4 and B = 8 actually measured, so those two numbers describe nothing real. Treat the a/B + c split as valid only where the measured points actually fall with B; even there, a rerun on this shared VM moves a and c by a few cycles. Larger bursts keep more mbufs in flight and touch more cache lines per call, and net_null's own allocate-and-free work grows with B; we have not profiled which effect dominates here, and ch22 reuses this data when it does. On real NICs the fixed cost is much larger (a doorbell write to the device) and vector Rx paths want at least 32, which is why 32 is the standard burst size in DPDK samples and in testpmd.</p>
 
     <h3 id="tx-buffer">Batching single packets: <code>rte_eth_tx_buffer</code></h3>
     <p>Some code produces packets one at a time: a router deciding the output port per packet, for example (l2fwd in ch10 does this). Calling <code>tx_burst</code> with one packet each time pays the full fixed cost per packet. ethdev offers a tiny helper that collects packets per port and queue and sends them as one burst:</p>
@@ -1135,7 +1140,7 @@ port 0: app rx=244503008 tx=244503008 dropped=0 tx_burst calls=7640719
 port 1: app rx=244503008 tx=244503008 dropped=0 tx_burst calls=7640719
 <span class="ok">mbufs back in pool: 8191 of 8191 (no leak)</span></pre>
     </div>
-    <p class="output-caption">Two software ports forward about 43 million packets per second each on one lcore (single run; an earlier run on a quieter machine showed 52). The application counters and the PMD's <code>ipackets</code>/<code>opackets</code> agree because nothing is dropped. On exit every one of the 8191 mbufs is back in the pool. SIGINT came from <code>timeout</code>, which signals both the process and its process group; the handler reports it once.</p>
+    <p class="output-caption">Two software ports forward about 49&ndash;51 million packets per second each on one lcore (single run on a shared VM; expect your numbers to vary). The application counters and the PMD's <code>ipackets</code>/<code>opackets</code> agree because nothing is dropped. On exit every one of the 8191 mbufs is back in the pool. SIGINT came from <code>timeout</code>, which signals both the process and its process group; the handler reports it once.</p>
     <p>The shipped sample, for comparison:</p>
     <div class="terminal" data-copy>
       <div class="term-bar"><span class="title">code/expected_output.txt (dpdk-skeleton, prebuilt)</span></div>
@@ -1358,7 +1363,7 @@ pool avail after close: 8191 of 8191</pre></div>
     <div class="exercise">
       <div class="box-title">Exercise 3 <span class="tag medium">medium</span></div>
       <p>Run <code>my_skeleton</code> with <code>--burst 4</code>, with and without <code>--tx-buffer</code>, and compare packets per <code>tx_burst</code> call and throughput. Then change <code>DRAIN_US</code> to 1000 and to 10 and explain what changes and what does not on net_null.</p>
-      <details><summary>Hint</summary><p>With net_null the receive side always returns a full burst, so the buffer fills long before the drain timer fires. The timer matters only on a link that goes quiet; try <code>--vdev=net_null0,no-rx=1</code> on the receive side to see when it is the only thing that sends.</p></details>
+      <details><summary>Hint</summary><p>net_null cannot show the drain timer doing real work. Its rx returns either a full burst or nothing, so with <code>--burst 4</code> eight bursts fill the 32-slot buffer exactly and almost every flush is a size flush; the timer only sends whatever partial batch happens to be waiting once every <code>DRAIN_US</code>, a tiny share of the traffic. <code>no-rx=1</code> does not change that: a port that receives nothing leaves its peer's buffer empty, while the other direction still fills to 32 as before. To see the timer as the <em>only</em> thing that sends, you need a sparse source: for example run with <code>--vdev=net_tap0,iface=ch08t0 --vdev=net_tap1,iface=ch08t1 -- --tx-buffer</code>, bring <code>ch08t0</code> up and <code>ping -c 3</code> an address on it. Each packet arrives alone, sits in the buffer, and leaves only when the drain timer flushes it (&le; <code>DRAIN_US</code> later).</p></details>
     </div>
     <div class="exercise">
       <div class="box-title">Exercise 4 <span class="tag stretch">stretch</span></div>
@@ -1374,7 +1379,7 @@ pool avail after close: 8191 of 8191</pre></div>
         <li><code>rx_burst</code> hands you 0..n mbufs that you now own; <code>tx_burst</code> takes a prefix and leaves the rest with you. Free the unsent tail.</li>
         <li>A burst call is two loads and an indirect call through <code>rte_eth_fp_ops[port]</code>, with no validity checks. Start installs the PMD's functions; stop installs dummies that return 0.</li>
         <li>An Rx queue is a descriptor ring the NIC fills from the head and the PMD empties and refills from the tail. Polling too slowly shows up as <code>imissed</code>, an empty pool as <code>rx_nombuf</code>.</li>
-        <li>Batching shares the fixed cost of each call (measured here: about 47 cycles/packet at burst 1, under 18 at burst 8 on net_null). <code>rte_eth_tx_buffer</code> batches single packets but needs a drain timer.</li>
+        <li>Batching shares the fixed cost of each call (measured here: about 47 cycles/packet at burst 1, about 18 at burst 8 on net_null; beyond that the cost rises again, so the simple a/B + c model only fits small bursts). <code>rte_eth_tx_buffer</code> batches single packets but needs a drain timer.</li>
         <li>In 26.11 <code>rte_eth_stats</code> holds port totals only; per-queue counters are xstats.</li>
       </ul>
     </section>

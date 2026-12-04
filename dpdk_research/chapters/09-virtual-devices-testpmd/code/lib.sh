@@ -40,6 +40,19 @@ show() {
 	if [ $# -gt 0 ]; then grep -E -- "$1" "$log"; else cat "$log"; fi
 }
 
+# reprompt < log: put each "testpmd> " prompt back on its own command.
+# testpmd prints the prompt as soon as a command returns. If an asynchronous
+# line (a vhost/virtio log line, or a verbose "port 0/queue 0: received N
+# packets" line from the forwarding core) arrives before the next command,
+# it lands after that prompt, and the next command's echo then starts a line
+# with no prompt. This moves the prompt from the async line to the bare
+# command echo, so every command is shown with "testpmd> " and can be
+# grepped with "^testpmd> ". No text other than the prompt is moved.
+reprompt() {
+	sed -E -e 's#^testpmd> (VHOST_CONFIG|VIRTIO_DRIVER|port [0-9]+/queue [0-9]+: )#\1#' \
+		-e '\#^port [0-9]+/queue#!s#^(show|set|start|stop|quit|clear|port) .*$|^(start|stop|quit)$#testpmd> &#'
+}
+
 ch09_cleanup() {
 	local j
 	for j in $(jobs -p); do kill -INT "$j" 2>/dev/null; done

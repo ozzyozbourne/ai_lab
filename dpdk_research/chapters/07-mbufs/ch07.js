@@ -576,7 +576,7 @@ var BITS = (function () {
   set(52, 'TX_L4 (bit 0)', 'tx', '2-bit L4 checksum request (bits 52-53): TCP=1, SCTP=2, UDP=3.');
   set(53, 'TX_L4 (bit 1)', 'tx', '2-bit L4 checksum request, bit 1.');
   set(54, 'TX_IP_CKSUM', 'tx', 'Compute the IPv4 header checksum. Set the checksum field to 0 first; set TX_IPV4 too.');
-  set(55, 'TX_IPV4', 'tx', 'The (inner) packet is IPv4. Required with any TX offload.');
+  set(55, 'TX_IPV4', 'tx', 'The (inner) packet is IPv4. Required with L3/L4 checksum and TSO offloads.');
   set(56, 'TX_IPV6', 'tx', 'The (inner) packet is IPv6.');
   set(57, 'TX_VLAN', 'tx', 'Insert vlan_tci as a VLAN tag.');
   set(58, 'TX_OUTER_IP_CKSUM', 'tx', 'Compute the outer IPv4 checksum (needs outer_l2_len, outer_l3_len).');
@@ -594,7 +594,7 @@ var RECIPES = {
   tso: { title: 'TX: TCP segmentation (TSO)', bits: [50, 52, 54, 55], code: 'm->l2_len = 14; m->l3_len = 20; m->l4_len = 20;\nm->tso_segsz = 1448;            /* payload bytes per segment */\nm->ol_flags |= RTE_MBUF_F_TX_IPV4 | RTE_MBUF_F_TX_IP_CKSUM |\n               RTE_MBUF_F_TX_TCP_CKSUM | RTE_MBUF_F_TX_TCP_SEG;\n/* port needs RTE_ETH_TX_OFFLOAD_TCP_TSO */', lens: 'l2_len 14, l3_len 20, l4_len 20, tso_segsz 1448' },
   vxlan: { title: 'TX: VXLAN, outer IPv4 + inner IPv4/TCP checksums', bits: [45, 52, 54, 55, 58, 59], code: 'm->outer_l2_len = 14;           /* out_eth */\nm->outer_l3_len = 20;           /* out_ip */\nm->l2_len = 8 + 8 + 14;         /* out_udp + vxlan + in_eth */\nm->l3_len = 20;                 /* in_ip */\nm->ol_flags |= RTE_MBUF_F_TX_TUNNEL_VXLAN |\n               RTE_MBUF_F_TX_OUTER_IPV4 | RTE_MBUF_F_TX_OUTER_IP_CKSUM |\n               RTE_MBUF_F_TX_IPV4 | RTE_MBUF_F_TX_IP_CKSUM |\n               RTE_MBUF_F_TX_TCP_CKSUM;', lens: 'outer_l2_len 14, outer_l3_len 20, l2_len 30, l3_len 20' },
   vlan: { title: 'TX: insert a VLAN tag', bits: [57], code: 'm->vlan_tci = 100;              /* VID 100, PCP 0 */\nm->ol_flags |= RTE_MBUF_F_TX_VLAN;\n/* port needs RTE_ETH_TX_OFFLOAD_VLAN_INSERT; in software: rte_vlan_insert() (ch10) */', lens: 'vlan_tci 100' },
-  clone: { title: 'Internal: a clone of an external-buffer mbuf', bits: [61, 62], code: '/* set by the library, never by you */\nstruct rte_mbuf *c = rte_pktmbuf_clone(em, clone_pool);\n/* RTE_MBUF_CLONED(c) and RTE_MBUF_HAS_EXTBUF(c) are both true */', lens: 'no lengths' },
+  clone: { title: 'Internal: a clone of an external-buffer mbuf', bits: [61], code: '/* set by the library, never by you */\nstruct rte_mbuf *c = rte_pktmbuf_clone(em, clone_pool);\n/* attach() copies em->ol_flags: RTE_MBUF_HAS_EXTBUF(c) is true.\n * INDIRECT is NOT set (the count lives in shinfo), so\n * RTE_MBUF_CLONED(c) is false. A clone of a direct mbuf\n * gets bit 62 (INDIRECT) instead. See clone_extbuf.c output. */', lens: 'no lengths' },
   dyn: { title: 'Dynamic flags registered by dynfield_demo', bits: [23, 24, 25], code: 'int bit = rte_mbuf_dynflag_register(&amp;sampled_desc); /* 23 here */\nuint64_t sampled = RTE_BIT64(bit);\nm->ol_flags |= sampled;', lens: 'bit numbers are runtime values: look them up, never hard-code them' }
 };
 

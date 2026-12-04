@@ -6,11 +6,17 @@
  *   memseg list  = one big reserved VA window per (page size, NUMA node)
  *   memseg       = one page inside that window (va, iova, len, socket, flags)
  * and then asks for a 3 MB IOVA-contiguous memzone, which needs two 2 MB pages
- * that are next to each other in IOVA space. In PA mode the kernel rarely
- * hands out physically adjacent hugepages, so it usually fails; in VA mode
- * IOVA == VA and the request always succeeds.
+ * that are next to each other in IOVA space, in the same order.
+ *   PA mode, no -m: the heap grows page by page as it needs memory, the
+ *     pages it gets are rarely physically adjacent, and the reservation
+ *     fails (run 3b of run.sh: 5 of 5 tries).
+ *   PA mode, -m 32: the 16 pages are mapped in one batch and often contain
+ *     an ascending, physically adjacent pair, so it may succeed - by luck,
+ *     not by guarantee (run 3a).
+ *   VA mode: IOVA == VA, so the request always succeeds.
  *
- *   ./memseg_walk -l 0 --no-pci -m 32 --file-prefix=ch04-ms                  (PA)
+ *   ./memseg_walk -l 0 --no-pci --file-prefix=ch04-ms                        (PA, fails)
+ *   ./memseg_walk -l 0 --no-pci -m 32 --file-prefix=ch04-ms                  (PA, luck)
  *   ./memseg_walk -l 0 --no-pci -m 32 --iova-mode=va --file-prefix=ch04-ms   (VA)
  *   ./memseg_walk -l 0 --no-pci --no-huge -m 32 --file-prefix=ch04-ms        (4 KB pages)
  */

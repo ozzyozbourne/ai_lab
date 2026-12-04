@@ -113,10 +113,14 @@ static void map_service(uint32_t sid, const char *what)
 	svc_ids[nb_svc++] = sid;
 	/* The step that is easy to forget: map + enable, else nothing runs
 	 * and nothing reports an error. */
-	rte_service_map_lcore_set(sid, SVC_LCORE, 1);
-	/* runstate is switched on later, after the devices are started:
-	 * EAL already started the -S lcore, so an enabled service would
-	 * run immediately. */
+	int ret = rte_service_map_lcore_set(sid, SVC_LCORE, 1);
+	if (ret)
+		rte_exit(1, "map %s service to lcore %d: %s\n", what,
+			 SVC_LCORE, rte_strerror(-ret));
+	/* runstate is switched on later, after the devices are started.
+	 * The timer adapter only turns on its component runstate in
+	 * rte_event_timer_adapter_start(), but enabling services last is
+	 * the simple rule that is always safe. */
 	printf("%-9s service %-20s id=%u -> lcore %d\n", what,
 	       rte_service_get_name(sid), sid, SVC_LCORE);
 }
@@ -174,7 +178,8 @@ int main(int argc, char **argv)
 		rte_exit(1, "run with -l 0-2 -S 2\n");
 	hz = rte_get_timer_hz();
 
-	rte_event_dev_info_get(dev, &info);
+	if (rte_event_dev_info_get(dev, &info))
+		rte_exit(1, "event_dev_info_get failed\n");
 	struct rte_event_dev_config cfg = {
 		.nb_event_queues = 1, .nb_event_ports = 2,   /* dispatcher + injector */
 		.nb_events_limit = 1024, .nb_event_queue_flows = 1024,
@@ -197,7 +202,8 @@ int main(int argc, char **argv)
 	if (rte_event_port_link(dev, DISP_PORT, &q, NULL, 1) != 1)
 		rte_exit(1, "port link\n");
 
-	rte_event_timer_adapter_caps_get(dev, &caps);
+	if (rte_event_timer_adapter_caps_get(dev, &caps))
+		rte_exit(1, "timer adapter caps_get\n");
 	printf("timer adapter caps=0x%x: %s%s\n", caps,
 	       (caps & RTE_EVENT_TIMER_ADAPTER_CAP_INTERNAL_PORT) ?
 		 "internal port" : "software, runs as a service",
@@ -228,8 +234,9 @@ int main(int argc, char **argv)
 	/* Order matters: start devices/adapters BEFORE enabling services. */
 	if (rte_event_dev_start(dev))
 		rte_exit(1, "dev start\n");
-	rte_event_timer_adapter_start(oneshot);
-	rte_event_timer_adapter_start(periodic);
+	if (rte_event_timer_adapter_start(oneshot) ||
+	    rte_event_timer_adapter_start(periodic))
+		rte_exit(1, "timer adapter start\n");
 	rte_dispatcher_start(disp);
 	for (int i = 0; i < nb_svc; i++)
 		rte_service_runstate_set(svc_ids[i], 1);

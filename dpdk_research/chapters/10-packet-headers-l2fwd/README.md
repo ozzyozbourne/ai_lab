@@ -12,7 +12,7 @@ Page widgets live in `ch10.js`.
 
 | File | What it does |
 |---|---|
-| `gen_pcaps.py` | writes `mixed.pcap` (17 test frames incl. IPv4 and IPv6 fragments, 3 deliberately broken), `in.pcap` (100 UDP frames), `empty.pcap` |
+| `gen_pcaps.py` | writes `mixed.pcap` (18 test frames incl. IPv4 and IPv6 fragments, 4 deliberately broken), `in.pcap` (100 UDP frames), `empty.pcap` |
 | `parse_pcap.c` | bounds-checked parser over net_pcap; verifies checksums; compares with `rte_net_get_ptype()`; 2-segment `rte_pktmbuf_read()` demo |
 | `build_packets.c` | builds 8 frames (ARP, ICMP, IPv4/UDP, IPv6/UDP, VXLAN, packed toy header, 802.1Q, QinQ) into `built.pcap`, plus CRC32 into `built.crc` |
 | `verify.py` | independent Python check of every checksum and CRC in `built.pcap` |

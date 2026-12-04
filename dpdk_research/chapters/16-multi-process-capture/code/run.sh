@@ -181,7 +181,10 @@ rm -rf /run/dpdk/ch16-pi /dev/hugepages/ch16-pimap_*
 
 echo
 echo "=== 10. capture_cost.sh: forwarding rate while dumpcap is attached ==="
-./capture_cost.sh capture_cost.csv
+# capture_cost.csv is the snapshot the HTML page was built from. Fresh
+# numbers go to capture_cost.latest.csv so a re-run never overwrites it;
+# rates vary from run to run on a shared VM.
+./capture_cost.sh capture_cost.latest.csv
 
 echo
 echo "=== 11. mp_errors.sh: multi-process start-up errors ==="

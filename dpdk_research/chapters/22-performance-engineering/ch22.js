@@ -103,7 +103,7 @@
       lineChart(p, [
         { name: '4 KB pages (--no-huge)', cls: 's1', pts: pts(DATA.pf4k) },
         { name: '2 MB hugepages (-m 128)', cls: 's2', pts: pts(DATA.pfhuge) }
-      ], { logx: true, xlab: 'prefetch distance + 1 (log scale; 1 = no prefetch)', ylab: 'cycles per element',
+      ], { logx: true, xlab: 'prefetch distance (log scale, plotted at d+1; 0 = no prefetch)', ylab: 'cycles per element',
            xticks: [{ v: 1, l: '0' }, { v: 2, l: '1' }, { v: 5, l: '4' }, { v: 17, l: '16' }, { v: 65, l: '64' },
                     { v: 257, l: '256' }, { v: 1025, l: '1K' }, { v: 4097, l: '4K' }, { v: 16385, l: '16K' }, { v: 65537, l: '64K' }],
            yticks: pfTicks, ymax: pfTop });
@@ -122,7 +122,7 @@
     var rateSel = $('bud-rate'), clk = $('bud-clk'), clkOut = $('bud-clk-out'), sizeSel = $('bud-size');
     var pal = $('bud-palette');
     var used = [];                         /* indices into TOK */
-    var W = 640, X0 = 20, X1 = 620, BY = 70, BH = 46;
+    var BH = 46;
 
     TOK.forEach(function (t, i) {
       var b = document.createElement('button');
@@ -150,8 +150,25 @@
     rateSel.addEventListener('change', draw);
     sizeSel.addEventListener('change', draw);
 
+    /* split text into lines of at most n characters, at spaces */
+    function wrap(str, n) {
+      var out = [], line = '';
+      str.split(' ').forEach(function (w) {
+        if (line && (line + ' ' + w).length > n) { out.push(line); line = w; }
+        else line = line ? line + ' ' + w : w;
+      });
+      if (line) out.push(line);
+      return out;
+    }
+
     function draw() {
       S.clear(svg);
+      /* below ~600 px a 640-wide viewBox shrinks text to 5-6 px: use a
+       * 360-wide picture with wrapped text instead (like the prefetch and
+       * Rx-interrupt widgets) */
+      var narrow = root.clientWidth > 0 && root.clientWidth < 600;
+      var W = narrow ? 360 : 640, X0 = narrow ? 12 : 20, X1 = W - X0;
+      var wrapN = narrow ? 54 : 200;
       var gbps = +rateSel.value, size = +sizeSel.value, ghz = +clk.value;
       var pps = gbps * 1e9 / ((size + 20) * 8);          /* +20: preamble, SFD, IFG */
       var budget = ghz * 1e9 / pps;
@@ -159,9 +176,18 @@
       used.forEach(function (i) { total += TOK[i].cyc; });
       var scaleMax = Math.max(budget, total) * 1.05;
       function sx(c) { return X0 + c / scaleMax * (X1 - X0); }
-      S.text(svg, X0, 22, 'budget per packet on one core: ' + fmt(budget, 0) + ' cycles  (' +
-        fmt(pps / 1e6, 2) + ' Mpps at ' + gbps + ' Gb/s, ' + size + ' B frames)', 'svg-label bold');
-      S.text(svg, X0, 44, 'drop cost tokens here (or click them)', 'svg-label small muted');
+      var y = 22;
+      if (narrow) {
+        S.text(svg, X0, y, 'budget per packet on one core: ' + fmt(budget, 0) + ' cycles', 'svg-label bold');
+        y += 17;
+        S.text(svg, X0, y, '(' + fmt(pps / 1e6, 2) + ' Mpps at ' + gbps + ' Gb/s, ' + size + ' B frames)', 'svg-label small');
+      } else {
+        S.text(svg, X0, y, 'budget per packet on one core: ' + fmt(budget, 0) + ' cycles  (' +
+          fmt(pps / 1e6, 2) + ' Mpps at ' + gbps + ' Gb/s, ' + size + ' B frames)', 'svg-label bold');
+      }
+      y += 22;
+      S.text(svg, X0, y, narrow ? 'click cost tokens below to add them' : 'drop cost tokens here (or click them)', 'svg-label small muted');
+      var BY = y + 26;
       S.rect(svg, X0, BY, sx(budget) - X0, BH, 'svg-box c2', { rx: 4 });
       if (total > budget) S.rect(svg, sx(budget), BY, sx(total) - sx(budget), BH, 'svg-box c4 dashed', { rx: 4 });
       var x = X0;
@@ -169,7 +195,8 @@
         var t = TOK[i], w = Math.max(sx(t.cyc) - X0, 2);
         var g = S.group(svg, 'ch22-seg');
         var r = S.rect(g, x, BY + 6, w, BH - 12, 'svg-box ' + t.c, { rx: 3 });
-        if (w > 34) S.text(g, x + w / 2, BY + BH / 2, t.short || t.n, 'svg-label small center');
+        var lab = t.short || t.n;
+        if (w > lab.length * 6.2 + 6) S.text(g, x + w / 2, BY + BH / 2, lab, 'svg-label small center');
         S.el('title', { text: t.n + ': ' + t.cyc + ' cycles (click to remove)' }, g);
         g.style.cursor = 'pointer';
         g.addEventListener('click', function () { used.splice(k, 1); draw(); });
@@ -177,18 +204,29 @@
         void r;
       });
       S.line(svg, sx(budget), BY - 10, sx(budget), BY + BH + 10, 'svg-line', { 'stroke-width': 2 });
-      S.text(svg, sx(budget), BY + BH + 24, 'budget', 'svg-label small center');
+      S.text(svg, Math.min(sx(budget), X1 - 22), BY + BH + 24, 'budget', 'svg-label small center');
       var left = budget - total;
-      /* two lines: one 640-wide line cannot hold the over-budget message */
-      var msg = used.length === 0 ? ['Add the costs of one packet’s work.', ''] :
-        left >= 0 ? ['Used ' + fmt(total, 0) + ' of ' + fmt(budget, 0) + ' cycles: ' + fmt(left, 0) + ' to spare (' + fmt(100 * total / budget, 0) + '%).', ''] :
+      var msg = used.length === 0 ? ['Add the costs of one packet’s work.'] :
+        left >= 0 ? ['Used ' + fmt(total, 0) + ' of ' + fmt(budget, 0) + ' cycles: ' + fmt(left, 0) + ' to spare (' + fmt(100 * total / budget, 0) + '%).'] :
         ['Over budget by ' + fmt(-left, 0) + ' cycles: one core reaches only ' + fmt(ghz * 1e3 / total, 1) + ' Mpps.',
          'You need ' + Math.ceil(total / budget) + ' cores (if the work spreads perfectly), or less work per packet.'];
-      S.text(svg, X0, 160, msg[0], 'svg-label small ' + (left < 0 ? 'ch22-bad' : ''));
-      if (msg[1]) S.text(svg, X0, 177, msg[1], 'svg-label small ' + (left < 0 ? 'ch22-bad' : ''));
+      var lines = [];
+      msg.forEach(function (m) { lines = lines.concat(wrap(m, wrapN)); });
+      var my = BY + BH + 44;
+      lines.forEach(function (l, k) {
+        S.text(svg, X0, my + k * 16, l, 'svg-label small ' + (left < 0 ? 'ch22-bad' : ''));
+      });
+      /* height: enough for the longest (over-budget) message, so the
+       * widget does not jump when tokens are added */
+      var maxLines = narrow ? 4 : 2;
+      svg.setAttribute('viewBox', '0 0 ' + W + ' ' + (my + Math.max(maxLines, lines.length) * 16 - 4));
       txt($('bud-cores'), used.length ? Math.max(1, Math.ceil(total / budget)) : '-');
       txt($('bud-budget'), fmt(budget, 0));
       txt($('bud-used'), fmt(total, 0));
+    }
+    if (window.matchMedia) {
+      var mq = window.matchMedia('(max-width: 640px)');
+      if (mq.addEventListener) mq.addEventListener('change', draw); else if (mq.addListener) mq.addListener(draw);
     }
     draw();
   }
@@ -377,7 +415,10 @@
       cnt = S.text(svg, ccx, cy + 44, 'empty polls: 0 / ' + THR, 'svg-label small center mono');
       S.text(svg, codeX, codeY, 'loop', 'svg-label small bold');
       CODE.forEach(function (c, k) {
-        codeLines.push(S.text(svg, codeX, codeY + 18 + k * 15, c, 'svg-label small mono ch22-code'));
+        /* SVG <text> collapses leading spaces: indent nested lines with x */
+        var ind = c.length - c.replace(/^ +/, '').length;
+        codeLines.push(S.text(svg, codeX + ind * 7, codeY + 18 + k * 15, c.replace(/^ +/, ''),
+                              'svg-label small mono ch22-code'));
       });
       note = S.text(svg, 20, narrow ? 322 : 136, '', 'svg-label small');
       note2 = narrow ? S.text(svg, 20, 338, '', 'svg-label small') : null;

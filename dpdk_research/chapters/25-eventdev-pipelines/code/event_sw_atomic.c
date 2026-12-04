@@ -65,7 +65,8 @@ static uint32_t sink_last[NB_FLOWS];
 
 struct result { double ms; uint64_t coll, migr, reord; };
 
-/* Worker: dequeue from queue 0, do variable "work", forward to queue 1.
+/* Worker: dequeue from whichever of Q0..Q2 the test feeds, do variable
+ * "work", FORWARD to the ATOMIC sink queue 3 (SINK_Q).
  * Implicit release is ON (the default): the next dequeue releases the
  * atomic/ordered context of the events we forwarded. */
 static int worker(void *arg)
@@ -148,7 +149,8 @@ static void setup(void)
 	const uint8_t work_q[3] = { 0, 1, 2 }, sink_q = SINK_Q;
 	struct rte_event_port_conf pc;
 
-	rte_event_dev_info_get(dev, &info);
+	if (rte_event_dev_info_get(dev, &info))
+		rte_exit(1, "event_dev_info_get failed\n");
 	cfg = (struct rte_event_dev_config){
 		.nb_event_queues = 4,
 		.nb_event_ports = nw + 2,          /* producer + workers + sink */

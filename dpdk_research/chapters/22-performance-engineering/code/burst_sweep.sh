@@ -58,7 +58,8 @@ grep -E "Forward statistics for port|RX-bursts|TX-bursts" "$TMP/log" | tail -6 |
 CH8=../../08-ethdev-first-port/code/expected_output.txt
 if [ -f "$CH8" ]; then
 	echo
-	echo "Side by side with chapter 8's burst_sweep.c (cycles per packet, median of 5):"
+	echo "Side by side with chapter 8's burst_sweep.c (cycles per packet, median of 5;"
+	echo "read from 08-ethdev-first-port/code/expected_output.txt, so it follows that file):"
 	printf "%6s %18s %22s\n" burst "ch8 burst_sweep.c" "ch22 testpmd io"
 	sed -n 's/^CSV \([0-9]*\),\([0-9.]*\)$/\1 \2/p' "$CH8" | while read -r b c; do
 		t=$(awk -v b="$b" '$1==b {print $2}' "$TMP/testpmd.csv")

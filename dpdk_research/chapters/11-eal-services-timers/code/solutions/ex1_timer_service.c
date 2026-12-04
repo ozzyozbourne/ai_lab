@@ -64,7 +64,8 @@ main(int argc, char **argv)
 
 	rte_timer_subsystem_init();
 	rte_timer_init(&stats_tim);
-	rte_timer_reset(&stats_tim, rte_get_timer_hz(), PERIODICAL, svc_lcore, stats_cb, NULL);
+	app_check(rte_timer_reset(&stats_tim, rte_get_timer_hz(), PERIODICAL, svc_lcore,
+				  stats_cb, NULL), "rte_timer_reset(stats)");
 
 	spec.socket_id = rte_socket_id();
 	rte_service_component_register(&spec, &id);

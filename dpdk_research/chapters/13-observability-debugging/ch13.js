@@ -345,6 +345,7 @@
       [4, 'ELF headers'], [5, 'hugetlb private'], [6, 'hugetlb shared'], [7, 'DAX private'], [8, 'DAX shared']];
     function bitOf(cls) {
       if (/dd\)/.test(cls)) return -1;
+      if (/PROT_NONE/.test(cls)) return -2;
       if (/^anon private/.test(cls)) return 0;
       if (/^anon shared/.test(cls)) return 1;
       if (/^file private/.test(cls)) return 2;
@@ -398,7 +399,7 @@
         var inc = r.bit >= 0 && !!(f & (1 << r.bit));
         if ((md === 'huge' && r.bit === 6) || (md === 'nohuge' && r.bit === 1 && /memfd/.test(r.cls))) dpdkIn = inc;
         html += '<tr><td>' + esc(r.cls) + '</td><td class="' + (inc ? 'in' : 'out') + '">' + (inc ? 'written' : 'skipped') +
-          '</td><td class="num">' + r.mb.toFixed(1) + '</td><td class="c-need">' + (r.bit < 0 ? 'never (MADV_DONTDUMP)' : 'bit ' + r.bit) +
+          '</td><td class="num">' + r.mb.toFixed(1) + '</td><td class="c-need">' + (r.bit === -1 ? 'never (MADV_DONTDUMP)' : r.bit === -2 ? 'never (no pages: bit 0 skips untouched VMAs)' : 'bit ' + r.bit) +
           '</td><td class="num c-n">' + r.n + '</td></tr>';
       });
       $('core-table').innerHTML = html + '</tbody>';
@@ -484,7 +485,7 @@
       (d.diags || []).forEach(function (x, k) {
         var b = document.createElement('button');
         b.className = 'btn small'; b.type = 'button';
-        b.textContent = x[0].replace(/^python3 -I \.\.\/tq\.py \S+ /, 'telemetry ');
+        b.textContent = x[0].replace(/^python3 -I \.\.\/tq\.py \S+ /, 'telemetry ') + (x[2] ? ' ' + x[2] : '');
         b.title = x[0];
         b.addEventListener('click', function () {
           dg.querySelectorAll('.btn').forEach(function (bb) { bb.classList.remove('sel'); });
@@ -535,17 +536,46 @@
     }).join('');
     function norm(s) { return s.toLowerCase().replace(/0x[0-9a-f]+|\d+/g, '#').replace(/'[^']*'|"[^"]*"/g, '?').replace(/\s+/g, ' ').trim(); }
     function words(s) { return norm(s).split(/[^a-z#?_]+/).filter(function (w) { return w.length > 2; }); }
-    function decode(text) {
-      var tw = words(text);
-      if (!tw.length) { outEl.innerHTML = '<dt>Nothing to decode</dt><dd>Paste a line of output.</dd>'; return; }
-      var best = -1, score = 0;
+    /* Score = weighted hits. Each word is weighted by how rare it is in the
+       table (idf), so distinctive words such as "mkdir" or "trace" count more
+       than "failed" or "memory". The score blends the share of the INPUT that
+       the row explains with the share of the ROW that the input covers, so a
+       short generic row cannot win on a partial paste, plus a bonus when one
+       text contains the other (an exact or partial copy of the message). */
+    var DF = {};
+    rows.forEach(function (r) {
+      uniq(words(r.msg)).forEach(function (w) { DF[w] = (DF[w] || 0) + 1; });
+    });
+    function uniq(a) { return a.filter(function (w, i) { return a.indexOf(w) === i; }); }
+    function wt(w) { return Math.log(1 + (rows.length + 1) / ((DF[w] || 0) + 1)); }
+    function sum(a) { return a.reduce(function (t, w) { return t + wt(w); }, 0); }
+    function scoreRow(text, tw, r) {
+      var rw = uniq(words(r.msg)), hits = rw.filter(function (w) { return tw.indexOf(w) >= 0; });
+      var h = sum(hits);
+      var s = h / Math.max(sum(tw), 1e-9) + h / Math.max(sum(rw), 1e-9);
+      var nt = norm(text), nr = norm(r.msg);
+      if (nt === nr) s += 2;
+      else if (nt.length >= 12 && (nr.indexOf(nt) >= 0 || nt.indexOf(nr) >= 0)) s += 1;
+      return s;
+    }
+    function bestRow(text) {
+      var tw = uniq(words(text)), best = -1, score = 0;
       rows.forEach(function (r, i) {
-        var rw = words(r.msg), hit = 0;
-        rw.forEach(function (w) { if (tw.indexOf(w) >= 0) hit++; });
-        var s = hit / Math.max(rw.length, 1) + (norm(text).indexOf(norm(r.msg).slice(0, 25)) >= 0 ? 1 : 0);
+        var s = scoreRow(text, tw, r);
         if (s > score) { score = s; best = i; }
       });
-      if (best < 0 || score < 0.34) {
+      return { best: best, score: score, n: tw.length };
+    }
+    /* self-test (run it from the console): every row must decode to itself */
+    window.CH13_errSelfTest = function () {
+      return rows.map(function (r, i) { return bestRow(r.msg).best === i ? null : i + ': ' + r.msg; })
+        .filter(function (x) { return x; });
+    };
+    window.CH13_errDecode = function (t) { var b = bestRow(t); return b.best < 0 ? null : rows[b.best].msg; };
+    function decode(text) {
+      var res = bestRow(text), best = res.best, score = res.score;
+      if (!res.n) { outEl.innerHTML = '<dt>Nothing to decode</dt><dd>Paste a line of output.</dd>'; return; }
+      if (best < 0 || score < 0.5) {
         outEl.innerHTML = '<dt>No match</dt><dd>Not in the table. Re-run with <code>--log-level=lib.eal:debug</code> (or <code>pmd.net.*:debug</code>) to see the step that fails, and check ch16 for multi-process errors.</dd>';
         return;
       }

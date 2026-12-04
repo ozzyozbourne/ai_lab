@@ -7,7 +7,9 @@
  * packet; the POLICY TABLE turns the colour into an action:
  *
  *      green  -> pass, DSCP unchanged (AF11)
- *      yellow -> pass, re-mark DSCP to AF12 ("drop me first downstream")
+ *      yellow -> pass, re-mark DSCP to at least AF12 ("drop me first
+ *                downstream"); a packet that already carries AF13 keeps it,
+ *                because a policer may raise drop precedence, never lower it
  *      red    -> drop
  *
  * The clock: a meter needs "now" in TSC cycles. When we replay a trace, the
@@ -54,7 +56,7 @@ enum action { ACT_PASS, ACT_REMARK, ACT_DROP };
 struct policy { enum action act; uint8_t dscp; const char *text; };
 static const struct policy policy_table[RTE_COLORS] = {
 	[RTE_COLOR_GREEN]  = { ACT_PASS,   0,         "pass" },
-	[RTE_COLOR_YELLOW] = { ACT_REMARK, DSCP_AF12, "pass, re-mark DSCP AF12" },
+	[RTE_COLOR_YELLOW] = { ACT_REMARK, DSCP_AF12, "pass, re-mark DSCP >= AF12" },
 	[RTE_COLOR_RED]    = { ACT_DROP,   0,         "drop" },
 };
 
@@ -83,10 +85,18 @@ dscp_to_color(uint8_t dscp)
 }
 #endif
 
-/* Write a new DSCP, keep the 2 ECN bits, fix the header checksum. */
+/* Re-mark to at least 'dscp': within the AF1x class a larger code point
+ * means higher drop precedence (AF11=10 < AF12=12 < AF13=14). A DiffServ
+ * policer may make a packet MORE droppable, never less, so an AF13 packet
+ * that the meter colours yellow stays AF13. Keeps the 2 ECN bits and fixes
+ * the header checksum when the DSCP changes. */
 static void
 set_dscp(struct rte_ipv4_hdr *ip, uint8_t dscp)
 {
+	uint8_t cur = ip->type_of_service >> 2;
+
+	if (cur >= DSCP_AF11 && cur <= DSCP_AF13 && cur >= dscp)
+		return;                 /* already at least this droppable */
 	ip->type_of_service = (uint8_t)((dscp << 2) | (ip->type_of_service & 0x3));
 	ip->hdr_checksum = 0;
 	ip->hdr_checksum = rte_ipv4_cksum(ip);

@@ -143,12 +143,13 @@ make_bond(const char *name, uint8_t mode, int policy)
 }
 
 static void
-free_bond(const char *name, int bond)
+free_bond(const char *name, int bond, int stopped)
 {
 	uint16_t m[4];
 	int n, i;
 
-	rte_eth_dev_stop(bond);
+	if (!stopped)
+		rte_eth_dev_stop(bond);
 	rte_eth_dev_callback_unregister(bond, RTE_ETH_EVENT_INTR_LSC, on_lsc, NULL);
 	/* bond_free refuses (-EBUSY) while the bond still has members */
 	n = rte_eth_bond_members_get(bond, m, 4);
@@ -200,7 +201,7 @@ main(int argc, char **argv)
 		if (bond < 0)
 			continue;
 		count(modes[i].label, send_flows(bond));
-		free_bond(name, bond);
+		free_bond(name, bond, 0);
 	}
 
 	printf("\nmode 1 active-backup and failover:\n");
@@ -239,9 +240,17 @@ main(int argc, char **argv)
 	printf("  member0 %d, member1 %d, bond %d  (0 = not a HW-aggregated port)\n",
 	       rte_eth_dev_count_aggr_ports(mem[0]), rte_eth_dev_count_aggr_ports(mem[1]),
 	       rte_eth_dev_count_aggr_ports(bond));
-	printf("  rte_eth_dev_map_aggr_tx_affinity(bond, 0, 1) -> %s\n",
+	/*
+	 * Tx affinity must be mapped after rte_eth_dev_configure() and
+	 * rte_eth_tx_queue_setup() and BEFORE rte_eth_dev_start(): on a started
+	 * port ethdev returns -EBUSY. So stop the bond first, as a real
+	 * application would; here the call then fails with -ENOTSUP because
+	 * the bond PMD has no map_aggr_tx_affinity op (and 0 aggr ports).
+	 */
+	rte_eth_dev_stop(bond);
+	printf("  (bond stopped) rte_eth_dev_map_aggr_tx_affinity(bond, 0, 1) -> %s\n",
 	       rcname(rte_eth_dev_map_aggr_tx_affinity(bond, 0, 1)));
-	free_bond("net_bonding_ab", bond);
+	free_bond("net_bonding_ab", bond, 1);
 
 	for (i = 0; i < 2; i++) {
 		rte_eth_dev_stop(mem[i]);

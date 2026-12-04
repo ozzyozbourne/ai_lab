@@ -108,7 +108,7 @@ CourseJS.ready(function () {
         { caption: 'Bit 1: <code>classify</code> looks at each packet and calls <code>rte_node_enqueue_x1()</code>: 24 plain packets to ip4 (edge 1), 8 tunnel packets to decap (edge 0). That is 32 pointer stores, and both bits 2 and 3 are now set.',
           predict: { question: 'Both decap (bit 2) and ip4 (bit 3) are pending, and ip4 received the first packet. Which runs next?', options: ['ip4, it was enqueued first', 'decap, its bit is lower'], answer: 1,
             explain: 'The walk always takes the lowest set bit. ip4 has depth 3 because the longest path to it runs through decap, so its bit is higher.' },
-          run: step(function (d) { take(d, 'classify'); d.objs.classify = 0; d.objs.ip4 = 24; d.objs.decap = 8; d.pend[2] = 1; d.pend[3] = 1; d.copies += 32; d.notes.classify = '24 -> ip4, 8 -> decap'; }) },
+          run: step(function (d) { take(d, 'classify'); d.objs.classify = 0; d.objs.ip4 = 24; d.objs.decap = 8; d.pend[2] = 1; d.pend[3] = 1; d.copies += 32; d.notes.classify = '24 ip4 / 8 dec'; }) },
         { caption: 'Bit 2: <code>decap</code> hands its whole stream on with <code>rte_node_next_stream_move()</code>. ip4 already holds 24 pointers, so the arrays cannot be swapped: the 8 pointers are copied behind them.',
           predict: { question: 'Does stream_move swap the arrays here, or copy?', options: ['swap: zero copies', 'copy: 8 pointers'], answer: 1,
             explain: 'A swap is only possible when the destination stream is empty (dst->idx == 0).' },

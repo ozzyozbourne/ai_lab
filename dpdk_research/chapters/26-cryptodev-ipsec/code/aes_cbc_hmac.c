@@ -115,6 +115,8 @@ main(int argc, char **argv)
 	unsigned sess_sz = rte_cryptodev_sym_get_private_session_size(dev);
 	struct rte_mempool *sess_mp = rte_cryptodev_sym_session_pool_create(
 		"ch26_sess", 16, sess_sz, 0, 0, rte_socket_id());
+	if (sess_mp == NULL)
+		rte_exit(EXIT_FAILURE, "session pool: %s\n", rte_strerror(rte_errno));
 	printf("session private size for %s: %u bytes\n",
 	       rte_cryptodev_name_get(dev), sess_sz);
 
@@ -127,9 +129,11 @@ main(int argc, char **argv)
 	if (rte_cryptodev_queue_pair_setup(dev, 0, &qp_conf, rte_socket_id()) < 0)
 		rte_exit(EXIT_FAILURE, "queue pair setup failed\n");
 
-	/* enqueue callbacks must be added after configure */
-	if (rte_cryptodev_add_enq_callback(dev, 0, count_ops,
-					   &ops_seen_by_callback) == NULL)
+	/* enqueue callbacks must be added after configure; keep the handle so
+	 * the callback can be removed again before the device is stopped */
+	struct rte_cryptodev_cb *enq_cb = rte_cryptodev_add_enq_callback(dev, 0,
+					count_ops, &ops_seen_by_callback);
+	if (enq_cb == NULL)
 		printf("enq callback not available: %s\n", rte_strerror(rte_errno));
 
 	if (rte_cryptodev_start(dev) < 0)
@@ -169,13 +173,19 @@ main(int argc, char **argv)
 
 	/* 6. the packet: 64 bytes of data plus room for the digest */
 	struct rte_mbuf *m = rte_pktmbuf_alloc(mbuf_mp);
+	if (m == NULL)
+		rte_exit(EXIT_FAILURE, "mbuf alloc failed\n");
 	uint8_t *data = (uint8_t *)rte_pktmbuf_append(m, DATA_LEN + DIGEST_LEN);
+	if (data == NULL)
+		rte_exit(EXIT_FAILURE, "mbuf append failed\n");
 	memcpy(data, plaintext, DATA_LEN);
 	memset(data + DATA_LEN, 0, DIGEST_LEN);
 	printf("plaintext:  \"%.*s\"\n", DATA_LEN, plaintext);
 
 	/* 7. the op: everything that changes per packet */
 	struct rte_crypto_op *op = rte_crypto_op_alloc(op_mp, RTE_CRYPTO_OP_TYPE_SYMMETRIC);
+	if (op == NULL)
+		rte_exit(EXIT_FAILURE, "op alloc failed\n");
 	memcpy(rte_crypto_op_ctod_offset(op, uint8_t *, IV_OFFSET), iv, 16);
 	rte_crypto_op_attach_sym_session(op, enc_sess);
 	op->sym->m_src = m;
@@ -206,12 +216,18 @@ main(int argc, char **argv)
 	for (int tamper = 0; tamper <= 1; tamper++) {
 		/* out-of-place: plaintext goes to a fresh mbuf, m_src is untouched */
 		struct rte_mbuf *dst = rte_pktmbuf_alloc(mbuf_mp);
+		if (dst == NULL)
+			rte_exit(EXIT_FAILURE, "mbuf alloc failed\n");
 		uint8_t *out = (uint8_t *)rte_pktmbuf_append(dst, DATA_LEN);
+		if (out == NULL)
+			rte_exit(EXIT_FAILURE, "mbuf append failed\n");
 		memset(out, 0, DATA_LEN);
 		if (tamper)
 			data[5] ^= 0x01;	/* one flipped bit "on the wire" */
 
 		op = rte_crypto_op_alloc(op_mp, RTE_CRYPTO_OP_TYPE_SYMMETRIC);
+		if (op == NULL)
+			rte_exit(EXIT_FAILURE, "op alloc failed\n");
 		memcpy(rte_crypto_op_ctod_offset(op, uint8_t *, IV_OFFSET), iv, 16);
 		rte_crypto_op_attach_sym_session(op, dec_sess);
 		op->sym->m_src = m;
@@ -246,6 +262,8 @@ main(int argc, char **argv)
 	rte_pktmbuf_free(m);
 	rte_cryptodev_sym_session_free(dev, enc_sess);
 	rte_cryptodev_sym_session_free(dev, dec_sess);
+	if (enq_cb != NULL && rte_cryptodev_remove_enq_callback(dev, 0, enq_cb) < 0)
+		printf("enq callback remove failed\n");
 	rte_cryptodev_stop(dev);
 	rte_cryptodev_close(dev);
 	rte_eal_cleanup();

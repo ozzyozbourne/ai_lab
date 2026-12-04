@@ -130,10 +130,12 @@ d1() {
 		--vdev=net_virtio_user0,path=/tmp/ch09-d1.sock -- -i $MB --port-topology=loop
 	wait $vpid
 	rm -f /tmp/ch09-d1.sock
+	# reprompt (lib.sh): async vhost/virtio log lines take the "testpmd> "
+	# prompt of the next command; put it back on the command echo.
 	echo "--- virtio_user side:"
-	show "$WORK/r$tag.log" "^testpmd> .|Driver name|Link status|Number of RXDs|Number of TXDs|Burst mode|Invalid|RX-bursts|TX-bursts|RX-packets:.*RX-dropped" | awk '!(/RX-packets/ && s++)'
+	reprompt < "$WORK/r$tag.log" | grep -E "^testpmd> .|Driver name|Link status|Number of RXDs|Number of TXDs|Burst mode|Invalid|RX-bursts|TX-bursts|RX-packets:.*RX-dropped" | awk '!(/RX-packets/ && s++)'
 	echo "--- vhost side:"
-	show "$WORK/r${tag}v.log" "^testpmd> .|VHOST_CONFIG.*(new device,|negotiated Virtio)|link state|used desc count|Number of RXDs|RX-packets:.*RX-dropped" | awk '!(/RX-packets/ && s++)'
+	reprompt < "$WORK/r${tag}v.log" | grep -E "^testpmd> .|VHOST_CONFIG.*(new device,|negotiated Virtio)|link state|used desc count|Number of RXDs|RX-packets:.*RX-dropped" | awk '!(/RX-packets/ && s++)'
 }
 echo; echo "=== D1a: debugger on vhost-user + virtio_user (two processes), default flags ==="
 d1 d1a

@@ -18,7 +18,7 @@ Open `index.html` in a browser (it works from `file://`). The widgets are in `ch
 | `mp_pipeline.c` | The primary produces into a ring and a pool that a secondary looks up, with seq-gap checks and primary-alive polling. The `leak` option shows mbufs leaked when a consumer dies. |
 | `pcapng_write.c` | Uses `rte_pcapng` directly: SHB, IDB, EPBs carrying options, and an ISB. Also times `rte_pcapng_copy`. |
 | `pcapng_dump.py`, `mkpcap.py` | `pcapng_dump.py` is a block and option parser. `mkpcap.py` writes test traffic with source ports 1000-1007. |
-| `capture_cost.sh` | Measures testpmd forwarding rate with and without dumpcap, for each filter and snaplen (5 runs each), and writes `capture_cost.csv`. |
+| `capture_cost.sh` | Measures testpmd forwarding rate with and without dumpcap, for each filter and snaplen (5 runs each). `capture_cost.csv` is the snapshot the HTML page uses; `run.sh` writes new results to `capture_cost.latest.csv` (git-ignored) so the snapshot is never overwritten. |
 | `mp_errors.sh` | Error cases: no primary, a `--no-huge` primary, an `--in-memory` primary, overlapping `-l`, the lock bug, and two primaries. |
 | `solutions/restart_check.sh` | Exercise 1. |
 | `solutions/mp_ipc_async.c` | Exercise 2. |
@@ -40,3 +40,5 @@ Traps remove `/run/dpdk/ch16-*` and `/dev/hugepages/ch16-*map_*`, because the 32
 behind even after a clean exit.
 
 The numbers come from a shared 4-vCPU VM, so treat them as relative costs, not NIC line rate.
+Rates and timings (capture cost, `rte_pcapng_copy` ns/packet) vary noticeably from run to run
+there; `expected_output.txt` is the run the page was built from.

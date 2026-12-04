@@ -27,7 +27,8 @@
 #include <rte_cryptodev.h>
 #include <rte_crypto_asym.h>
 
-/* "16..32 step 8", "16", or "any" (the 0/0 convention means "no limit"). */
+/* Symmetric sizes: "16..32 step 8", "16", or "0 (none)" for a {0,0} range
+ * (for example an IV size of 0 means "no IV"). */
 static const char *
 range(const struct rte_crypto_param_range *r, char *buf, size_t len)
 {
@@ -37,6 +38,29 @@ range(const struct rte_crypto_param_range *r, char *buf, size_t len)
 		snprintf(buf, len, "%u", r->min);
 	else
 		snprintf(buf, len, "%u..%u step %u", r->min, r->max, r->increment);
+	return buf;
+}
+
+/* Asymmetric modulus lengths: here 0 means "no limit" (see the PMD
+ * capability tables: "value 0 symbolizes no limit"), per field. */
+static const char *
+asym_range(const struct rte_crypto_param_range *r, char *buf, size_t len)
+{
+	char lo[16], hi[16];
+
+	if (r->min == 0 && r->max == 0) {
+		snprintf(buf, len, "no limit");
+		return buf;
+	}
+	if (r->min == 0)
+		snprintf(lo, sizeof(lo), "no min");
+	else
+		snprintf(lo, sizeof(lo), "%u", r->min);
+	if (r->max == 0)
+		snprintf(hi, sizeof(hi), "no max");
+	else
+		snprintf(hi, sizeof(hi), "%u", r->max);
+	snprintf(buf, len, "%s..%s step %u bytes", lo, hi, r->increment);
 	return buf;
 }
 
@@ -97,7 +121,7 @@ static const char *rsa_pad_names[] = { "NONE", "PKCS1_5", "OAEP", "PSS" };
 static void
 print_asym_cap(const struct rte_cryptodev_asymmetric_xform_capability *x)
 {
-	char a[48];
+	char a[64];
 	const char *name = rte_cryptodev_asym_get_xform_string(x->xform_type);
 
 	printf("    asym   %-8s op_types 0x%02x", name ? name : "?", x->op_types);
@@ -107,7 +131,7 @@ print_asym_cap(const struct rte_cryptodev_asymmetric_xform_capability *x)
 	case RTE_CRYPTO_ASYM_XFORM_DH:
 	case RTE_CRYPTO_ASYM_XFORM_DSA:
 		/* the union member for "modulus based" transforms */
-		printf("  modlen %s bytes\n", range(&x->modlen, a, sizeof(a)));
+		printf("  modlen %s\n", asym_range(&x->modlen, a, sizeof(a)));
 		break;
 	case RTE_CRYPTO_ASYM_XFORM_RSA: {
 		/* 26.11: RSA has its own capability struct in the same union */

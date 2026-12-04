@@ -184,6 +184,28 @@ def iova_pair():
 
 
 IPAIR, IOK, INADJ, IWHERE = iova_pair()
+
+
+def iova_break():
+    """Exercise 4 hint: the first VA-neighbouring pair of run 3a that is NOT IOVA-adjacent"""
+    segs = [(int(s['va'], 16), int(s['iova'], 16)) for s in json.loads(segdata())]
+    for i in range(len(segs) - 1):
+        a, b = segs[i][1], segs[i + 1][1]
+        if b == a + (2 << 20):
+            continue
+        d = (b - a) / (1 << 20)
+        rel = '%g MB %s it' % (abs(d), 'above' if d > 0 else 'below')
+        nxt = a + (2 << 20)
+        own = [k for k, s in enumerate(segs) if s[1] == nxt]
+        what = ('our own VA page %d, so the NIC would silently overwrite unrelated DPDK data' % own[0]) if own \
+            else 'not one of our pages at all, so the NIC would write into memory owned by another process or the kernel'
+        return ('In the capture of run 3a, VA page %d is at IOVA 0x%x and VA page %d at 0x%x, %s. '
+                'A ring that starts in page %d and runs past its end makes the NIC write at 0x%x, which is %s.'
+                % (i, a, i + 1, b, rel, i, nxt, what))
+    sys.exit('run 3a: all 16 pages are IOVA-adjacent; recapture')
+
+
+src = src.replace('{{IOVA_BREAK}}', iova_break())
 MS_BREAKS = re.search(r'(\d+) of 15 neighbours are NOT adjacent',
                       '\n'.join(until(find('$ ./memseg_walk -l 0 --no-pci -m 32'), r'^\[exit code'))).group(1)
 src = src.replace('{{MS_BREAKS}}', MS_BREAKS)

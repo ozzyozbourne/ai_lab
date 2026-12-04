@@ -97,7 +97,7 @@
     <section class="tools-box">
       <div class="box-title">Tools for this chapter</div>
       <ul>
-        <li><code>code/gen_pcaps.py</code>: writes the test traffic (<code>mixed.pcap</code>: 17 hand-made frames including IPv4 and IPv6 fragments and three broken ones; <code>in.pcap</code>: 100 UDP frames; <code>empty.pcap</code>). Pure Python, no scapy.</li>
+        <li><code>code/gen_pcaps.py</code>: writes the test traffic (<code>mixed.pcap</code>: 18 hand-made frames including IPv4 and IPv6 fragments and four broken ones; <code>in.pcap</code>: 100 UDP frames; <code>empty.pcap</code>). Pure Python, no scapy.</li>
         <li><code>net_pcap</code> (<code>rx_pcap=</code>, <code>tx_pcap=</code>) and <code>net_ring</code> virtual ports from ch9. Nothing touches a real NIC.</li>
         <li><code>code/verify.py</code> and <code>code/l2check.py</code>: independent Python checkers for checksums, CRCs and MAC rewriting.</li>
         <li><code>$DPDK_SRC/build/examples/dpdk-l2fwd</code>: the prebuilt sample.</li>
@@ -648,8 +648,15 @@ parse_l4(const struct rte_mbuf *m, uint32_t off, uint32_t l4_len, uint8_t proto,
 		return;
 	}
 	if (proto == IPPROTO_UDP &amp;&amp; ((const struct rte_udp_hdr *)l4)-&gt;dgram_cksum == 0) {
-		/* UDP over IPv4 may omit the checksum (0 means "none"). */
-		out(" l4csum=none");
+		/*
+		 * UDP over IPv4 may omit the checksum (0 means "none"). Over
+		 * IPv6 it may not: RFC 8200 8.1 says a receiver must discard a
+		 * UDP packet whose checksum is zero.
+		 */
+		if (ip4 != NULL)
+			out(" l4csum=none");
+		else
+			out(" l4csum=BAD(zero not allowed in IPv6)");
 	} else if (proto == IPPROTO_ICMP) {
 		/* ICMP has no pseudo-header: plain sum over the message. */
 		out(" l4csum=%s", rte_raw_cksum(l4, l4_len) == 0xffff ? "ok" : "BAD");
@@ -1073,10 +1080,10 @@ main(int argc, char **argv)
 
     python3 -I gen_pcaps.py            # writes mixed.pcap, in.pcap, empty.pcap
 
-mixed.pcap : 17 hand-made frames that exercise every branch of parse_pcap.c
+mixed.pcap : 18 hand-made frames that exercise every branch of parse_pcap.c
              (IPv4/UDP, TCP, ICMP, ARP, IPv6 with an extension header, VLAN,
-             QinQ, VXLAN, IP options, IPv4 and IPv6 fragments and three
-             broken frames).
+             QinQ, VXLAN, IP options, IPv4 and IPv6 fragments, three
+             broken frames and an IPv6/UDP frame with a zero checksum).
 in.pcap    : 100 IPv4/UDP frames for the l2fwd run.
 empty.pcap : a pcap header with no packets (an RX source that is always empty).
 All checksums are correct unless a frame is deliberately broken.
@@ -1194,6 +1201,10 @@ def mixed():
         return struct.pack('!BBHI', 17, 0, off | m, 0x1234) + data
     f.append(eth(0x86dd) + ip6(S6, D6, 44, frag6(0, 1, full6[:48])))
     f.append(eth(0x86dd) + ip6(S6, D6, 44, frag6(48, 0, full6[48:])))
+    # 18 IPv6/UDP with checksum 0: legal over IPv4, forbidden over IPv6
+    u = bytearray(udp6(S6, D6, 1007, 2007, P))
+    u[6:8] = b'\x00\x00'
+    f.append(eth(0x86dd) + ip6(S6, D6, 17, bytes(u)))
     return f
 
 def bulk(n):
@@ -1307,7 +1318,10 @@ ch10_port_init(uint16_t port, struct rte_mempool *pool)
 #17 len=86  IPv6 fd00:0010:0000:0000:0000:0000:0000:0001 -&gt; fd00:0010:0000:0000:0000:0000:0000:0002 tc=0x00 flow=0x00000 hlim=64 frag(id=4660 off=48 M=0) proto=17, no L4 header in this fragment
       ptype=0x000003c1 L2_ETHER L3_IPV6_EXT L4_FRAG 
       hdr_lens l2=14 l3=48 l4=0
-parsed 17 frames
+<span class="err">#18 len=74  IPv6 fd00:0010:0000:0000:0000:0000:0000:0001 -&gt; fd00:0010:0000:0000:0000:0000:0000:0002 tc=0x00 flow=0x00000 hlim=64 :1007 -&gt; :2007 UDP l4csum=BAD(zero not allowed in IPv6)</span>
+      ptype=0x00000241 L2_ETHER L3_IPV6 L4_UDP 
+      hdr_lens l2=14 l3=40 l4=8
+parsed 18 frames
 
 == a 2-segment packet: seg0 20 bytes + seg1 34 bytes (pkt_len 54)
    IPv4 header needs bytes [14,34) but seg0 ends at 20:
@@ -1321,13 +1335,13 @@ parsed 17 frames
 
     <!-- ================================================================== -->
     <h2 id="ptype"><span class="sec-num">8</span>Packet types: rte_net_get_ptype()</h2>
-    <p>Many NICs classify packets in hardware and report the result in <code>m-&gt;packet_type</code> (ch7), so your code can branch on "IPv4/UDP" without parsing. The value is a 32-bit word of seven 4-bit fields: L2, L3, L4, tunnel, inner L2, inner L3, inner L4, with names <code>RTE_PTYPE_*</code> in <span class="src-path">lib/mbuf/rte_mbuf_ptype.h</span>. Virtual devices like <code>net_pcap</code>, <code>net_ring</code> and <code>net_null</code> report nothing, so DPDK has a software classifier: <code>rte_net_get_ptype(m, &amp;hdr_lens, layers)</code> in <span class="src-path">lib/net/rte_net.h</span>. It returns the ptype and fills <code>struct rte_net_hdr_lens</code> (<code>l2_len</code>, <code>l3_len</code>, <code>l4_len</code>, <code>tunnel_len</code>, <code>inner_l2_len</code>...). <code>layers</code> says how deep to go (<code>RTE_PTYPE_ALL_MASK</code>, or e.g. <code>RTE_PTYPE_L2_MASK | RTE_PTYPE_L3_MASK</code>); <code>rte_get_ptype_name()</code> turns the value into text. l3fwd's <code>--parse-ptype</code> option (ch18) and GRO (ch19) depend on it.</p>
+    <p>Many NICs classify packets in hardware and report the result in <code>m-&gt;packet_type</code> (ch7), so your code can branch on "IPv4/UDP" without parsing. The value is a 32-bit word of seven 4-bit fields: L2, L3, L4, tunnel, inner L2, inner L3, inner L4, with names <code>RTE_PTYPE_*</code> in <span class="src-path">lib/mbuf/rte_mbuf_ptype.h</span>. Virtual devices like <code>net_pcap</code>, <code>net_ring</code> and <code>net_null</code> report nothing, so DPDK has a software classifier: <code>rte_net_get_ptype(m, &amp;hdr_lens, layers)</code> in <span class="src-path">lib/net/rte_net.h</span>. It returns the ptype and fills <code>struct rte_net_hdr_lens</code> (<code>l2_len</code>, <code>l3_len</code>, <code>l4_len</code>, <code>tunnel_len</code>, <code>inner_l2_len</code>...). <code>layers</code> says how deep to go (<code>RTE_PTYPE_ALL_MASK</code>, or e.g. <code>RTE_PTYPE_L2_MASK | RTE_PTYPE_L3_MASK</code>); <code>rte_get_ptype_name()</code> turns the value into text. Who fills <code>m-&gt;packet_type</code> when the NIC does not? l3fwd's <code>--parse-ptype</code> option (ch18) does it in software with its own small parser (<code>em_parse_ptype()</code> in <span class="src-path">examples/l3fwd/l3fwd_em.c</span>), not with this function. GRO (ch19) only reads <code>m-&gt;packet_type</code>, so on a vdev you must set it first, and <code>rte_net_get_ptype()</code> is the easy way (testpmd's csum engine, <span class="src-path">app/test-pmd/csumonly.c</span>, does exactly this).</p>
 
     <div class="widget" id="w-ptype">
       <div class="widget-head"><span class="widget-title">ptype decoder</span><span class="badge">interactive</span></div>
       <div class="pt-in"><label for="pt-hex" class="small">packet_type:</label> <input id="pt-hex" type="text" spellcheck="false" autocomplete="off"> <span id="pt-presets" style="display:flex;flex-wrap:wrap;gap:.3rem"></span></div>
       <div class="widget-body">
-        <svg viewBox="0 0 660 70" role="img" aria-label="the recognised layers drawn as a header stack"></svg>
+        <div class="scroll-x"><svg viewBox="0 0 660 70" role="img" aria-label="the recognised layers drawn as a header stack"></svg></div>
         <div class="table-wrap"><table class="pt compact"><thead><tr><th>field</th><th class="num">mask</th><th class="num">nibble</th><th>value</th></tr></thead><tbody></tbody></table></div>
       </div>
       <div class="pt-name" id="pt-name"></div>
@@ -1335,7 +1349,7 @@ parsed 17 frames
     </div>
     <p>The presets are values <code>parse_pcap</code> actually printed. Two lessons come out of comparing the library with the hand parser:</p>
     <ul>
-      <li><b>rte_net_get_ptype() classifies; it does not validate.</b> For the IHL-3 frame (#14) it returned <code>L2_ETHER L4_UDP</code> with <code>l3_len=12</code>: it used the bogus IHL to find "UDP" inside the IP header. For the corrupted-checksum frame (#15) it returned a clean <code>L2_ETHER L3_IPV4 L4_UDP</code>. Checksums and lengths are your job (or the NIC's, via the <code>RTE_MBUF_F_RX_*_CKSUM_*</code> flags of ch19).</li>
+      <li><b>rte_net_get_ptype() classifies; it does not validate.</b> For the IHL-3 frame (#14) it returned <code>L2_ETHER L4_UDP</code> with <code>l3_len=12</code>: it dropped the L3 bit (<code>ptype_l3_ip()</code> in <span class="src-path">lib/net/rte_net.c</span> only accepts <code>version_ihl</code> 0x45-0x4f), but still reported <code>L4_UDP</code> from <code>next_proto_id</code> (byte 9, which it reads whatever the IHL says), and <code>l3_len=12</code> puts the "UDP header" inside the IP header. An L4 type without an L3 type is another value you should sanity-check. For the corrupted-checksum frame (#15) it returned a clean <code>L2_ETHER L3_IPV4 L4_UDP</code>. Checksums and lengths are your job (or the NIC's, via the <code>RTE_MBUF_F_RX_*_CKSUM_*</code> flags of ch19).</li>
       <li><b>It has bugs too.</b> For plain IPv4/ICMP (#3) DPDK 26.11 returns 0x03000011, <code>L2_ETHER L3_IPV4 INNER_L4_FRAG</code>: "inner" bits without any tunnel. Reading <span class="src-path">lib/net/rte_net.c</span> explains it: ICMP is not in its L4 table, so the code falls through to the tunnel/inner section with <code>proto = 1</code>, which happens to equal <code>RTE_VXLAN_GPE_TYPE_IPV4</code>; it then decodes the ICMP message as an inner IPv4 header. <code>parse_pcap</code> detects the inconsistency and re-asks for the outer layers only, which gives the sane <code>L2_ETHER L3_IPV4</code>. Treat library output as data to sanity-check, especially for protocols it does not list (it handles Ether/VLAN/QinQ/MPLS, IPv4/IPv6, TCP/UDP/SCTP and GRE, NVGRE, VXLAN, VXLAN-GPE, GENEVE, GTP-C/GTP-U and IP-in-IP tunnels).</li>
     </ul>
 
@@ -1396,7 +1410,7 @@ fill_udp4(const struct rte_ipv4_hdr *ip, struct rte_udp_hdr *udp, uint16_t sport
     </div>
 
     <h3 id="vlan-insert">VLAN and QinQ insertion</h3>
-    <p>To add a tag to an existing frame you need 4 more bytes in front of it. Thanks to the mbuf <span class="key-term">headroom</span> (128 bytes by default, ch7) that does not require copying the frame: <code>rte_vlan_insert(&amp;m)</code> prepends 4 bytes, moves the two MAC addresses 4 bytes to the front, writes TPID 0x8100 and the TCI it takes from <code>m-&gt;vlan_tci</code>, and adds 4 to <code>m-&gt;l2_len</code>. It refuses (-EINVAL) on a shared or indirect mbuf and returns -ENOSPC without headroom. New in 26.11, <code>rte_vlan_insert_tpid(&amp;m, tpid)</code> does the same with any TPID, so QinQ is two calls: insert the inner C-tag first, then the outer S-tag with 0x88a8. It is marked <code>__rte_experimental</code>, so you need <code>-DALLOW_EXPERIMENTAL_API</code> (section 10 shows the warning you get otherwise). <code>rte_vlan_strip(m)</code> is the inverse: it moves the tag into <code>m-&gt;vlan_tci</code> and sets <code>RTE_MBUF_F_RX_VLAN_STRIPPED</code>, what a NIC with VLAN-strip offload does on receive.</p>
+    <p>To add a tag to an existing frame you need 4 more bytes in front of it. Thanks to the mbuf <span class="key-term">headroom</span> (128 bytes by default, ch7) that does not require copying the frame: <code>rte_vlan_insert(&amp;m)</code> prepends 4 bytes, moves the two MAC addresses 4 bytes to the front, writes TPID 0x8100 and the TCI it takes from <code>m-&gt;vlan_tci</code>, and adds 4 to <code>m-&gt;l2_len</code> (or to <code>m-&gt;outer_l2_len</code> when a TX tunnel flag, <code>RTE_MBUF_F_TX_TUNNEL_MASK</code>, is set in <code>ol_flags</code>, matching the tunnel length convention used for the VXLAN frame 5 of <code>build_packets</code>). It refuses (-EINVAL) on a shared or indirect mbuf and returns -ENOSPC without headroom. New in 26.11, <code>rte_vlan_insert_tpid(&amp;m, tpid)</code> does the same with any TPID, so QinQ is two calls: insert the inner C-tag first, then the outer S-tag with 0x88a8. It is marked <code>__rte_experimental</code>, so you need <code>-DALLOW_EXPERIMENTAL_API</code> (section 10 shows the warning you get otherwise). <code>rte_vlan_strip(m)</code> is the inverse: it moves the tag into <code>m-&gt;vlan_tci</code> and sets <code>RTE_MBUF_F_RX_VLAN_STRIPPED</code>, what a NIC with VLAN-strip offload does on receive.</p>
     <figure class="diagram">
       <div class="scroll-x">
       <svg viewBox="0 0 720 190" role="img" aria-labelledby="f-vlan-t">
@@ -1414,7 +1428,7 @@ fill_udp4(const struct rte_ipv4_hdr *ip, struct rte_udp_hdr *udp, uint16_t sport
         <rect class="svg-box c1" x="310" y="110" width="60" height="36"/><text class="svg-label center small" x="340" y="132">0x0800</text>
         <rect class="svg-box c2" x="370" y="110" width="330" height="36"/><text class="svg-label center small" x="535" y="132">IPv4 / UDP / payload</text>
         <path class="svg-arrow accent" d="M175,68 L135,108"/>
-        <text class="svg-label small mono" x="20" y="176">prepend(m, 4); memmove(new, old, 12); TPID; TCI = m-&gt;vlan_tci; l2_len += 4</text>
+        <text class="svg-label small mono" x="20" y="176">prepend(m, 4); memmove(new, old, 12); TPID; TCI = m-&gt;vlan_tci; l2_len (or outer_l2_len) += 4</text>
       </svg>
       </div>
       <figcaption><span class="fig-num"></span>What <code>__rte_vlan_insert()</code> in <span class="src-path">lib/net/rte_ether.h</span> does. Only 12 bytes move; the original ether_type stays where it was and becomes the tag's <code>eth_proto</code>.</figcaption>
@@ -1650,7 +1664,7 @@ sent 8 of 8 frames to port 0
 		/* &gt;8 End of read packet from RX queues. */
 	}</code></pre>
     </div>
-    <p>The <span class="key-term">TX buffer</span> (<code>struct rte_eth_dev_tx_buffer</code>, <span class="src-path">lib/ethdev/rte_ethdev.h</span>) exists because <code>rte_eth_tx_burst()</code> is expensive per call (ch8): a frame-at-a-time forwarder would pay that cost 32 times per received burst. <code>rte_eth_tx_buffer(port, queue, buf, m)</code> just stores the pointer and, when the buffer reaches its size, calls <code>rte_eth_tx_burst()</code> for all of them and returns how many it sent. Frames the NIC does not accept go to the error callback: by default they are freed; <code>rte_eth_tx_buffer_count_callback</code> also counts them. The <span class="key-term">drain timer</span> covers the other case: with light traffic a buffer might never fill, so every <code>BURST_TX_DRAIN_US</code> (100 &micro;s) the loop calls <code>rte_eth_tx_buffer_flush()</code> on every port. The timer is just a TSC comparison (<code>rte_rdtsc()</code>, ch3), no system call.</p>
+    <p>The <span class="key-term">TX buffer</span> (<code>struct rte_eth_dev_tx_buffer</code>, <span class="src-path">lib/ethdev/rte_ethdev.h</span>) exists because <code>rte_eth_tx_burst()</code> is expensive per call (ch8): a frame-at-a-time forwarder would pay that cost 32 times per received burst. <code>rte_eth_tx_buffer(port, queue, buf, m)</code> just stores the pointer and, when the buffer reaches its size, calls <code>rte_eth_tx_burst()</code> for all of them and returns how many it sent. Frames the NIC does not accept go to the error callback: by default they are freed; <code>rte_eth_tx_buffer_count_callback</code> also counts them. The <span class="key-term">drain timer</span> covers the other case: with light traffic a buffer might never fill, so every <code>BURST_TX_DRAIN_US</code> (100 &micro;s) the loop calls <code>rte_eth_tx_buffer_flush()</code> on the TX buffer of every port this lcore forwards to (<code>l2fwd_dst_ports[]</code> of its own RX ports). With several lcores, each one drains only its own buffers, so nothing is shared. The timer is just a TSC comparison (<code>rte_rdtsc()</code>, ch3), no system call.</p>
 
     <h3 id="l2fwd-anim">Watch the buffer and the timer</h3>
     <p>The animation runs a slowed-down l2fwd: time is stretched so 100 simulated &micro;s take one real second. Change the arrival rate, the buffer size and the drain period, and watch which mechanism sends the frames, and how long a frame waits in the buffer.</p>
@@ -2112,12 +2126,12 @@ port 1 has MAC 00:00:00:00:00:00; default_mac_addr_set -&gt; -95 (Operation not 
 port 1 MAC 02:00:00:00:10:01
 TSC 2.70 GHz, drain period 100 us = 270000 cycles
 injected 20 frames into port 0
-t=1s   port 0: rx=99960     tx=99940     dropped=0   full-flushes=0        timer-flushes=4997     buffered=20
-t=1s   port 1: rx=99960     tx=99960     dropped=0   full-flushes=0        timer-flushes=4998     buffered=0
-t=2s   port 0: rx=199920    tx=199900    dropped=0   full-flushes=0        timer-flushes=9995     buffered=0
-t=2s   port 1: rx=199900    tx=199900    dropped=0   full-flushes=0        timer-flushes=9995     buffered=20
-final  port 0: rx=199920    tx=199900    dropped=0   full-flushes=0        timer-flushes=9995     buffered=0
-final  port 1: rx=199900    tx=199900    dropped=0   full-flushes=0        timer-flushes=9995     buffered=20
+t=1s   port 0: rx=99700     tx=99680     dropped=0   full-flushes=0        timer-flushes=4984     buffered=20
+t=1s   port 1: rx=99700     tx=99700     dropped=0   full-flushes=0        timer-flushes=4985     buffered=0
+t=2s   port 0: rx=199180    tx=199160    dropped=0   full-flushes=0        timer-flushes=9958     buffered=20
+t=2s   port 1: rx=199180    tx=199180    dropped=0   full-flushes=0        timer-flushes=9959     buffered=0
+final  port 0: rx=199180    tx=199160    dropped=0   full-flushes=0        timer-flushes=9958     buffered=20
+final  port 1: rx=199180    tx=199180    dropped=0   full-flushes=0        timer-flushes=9959     buffered=0
 frame waiting on port 0: none
 frame waiting on port 1: none
 drained and freed 0 queued frames; pool has 4095 of 4095 mbufs back
@@ -2129,10 +2143,10 @@ port 1 has MAC 00:00:00:00:00:00; default_mac_addr_set -&gt; -95 (Operation not 
 port 1 MAC 02:00:00:00:10:01
 TSC 2.70 GHz, drain period 0 us = 0 cycles (drain timer OFF)
 injected 100 frames into port 0
-t=1s   port 0: rx=56456384  tx=56456384  dropped=0   full-flushes=1764262  timer-flushes=0        buffered=0
-t=1s   port 1: rx=56456384  tx=56456384  dropped=0   full-flushes=1764262  timer-flushes=0        buffered=0
-final  port 0: rx=56456384  tx=56456384  dropped=0   full-flushes=1764262  timer-flushes=0        buffered=0
-final  port 1: rx=56456384  tx=56456384  dropped=0   full-flushes=1764262  timer-flushes=0        buffered=0
+t=1s   port 0: rx=56823520  tx=56823520  dropped=0   full-flushes=1775735  timer-flushes=0        buffered=0
+t=1s   port 1: rx=56823520  tx=56823520  dropped=0   full-flushes=1775735  timer-flushes=0        buffered=0
+final  port 0: rx=56823520  tx=56823520  dropped=0   full-flushes=1775735  timer-flushes=0        buffered=0
+final  port 1: rx=56823520  tx=56823520  dropped=0   full-flushes=1775735  timer-flushes=0        buffered=0
 frame waiting on port 0: src 02:00:00:00:10:00 dst 02:00:00:00:00:00
 frame waiting on port 1: none
 drained and freed 99 queued frames; pool has 4095 of 4095 mbufs back</pre>
@@ -2149,7 +2163,7 @@ drained and freed 99 queued frames; pool has 4095 of 4095 mbufs back</pre>
       <li><strong>UDP checksum wrong after rewriting an IP address</strong>: the pseudo-header includes both addresses; update the L4 checksum too.</li>
       <li><strong>IPv6 L4 checksum fails only for some packets</strong>: those carry extension headers, and <code>rte_ipv6_udptcp_cksum*()</code> assumed there were none.</li>
       <li><strong>Crash or garbage on short frames</strong>: a header was dereferenced before checking the length. Use <code>rte_pktmbuf_read()</code> or compare against <code>rte_pktmbuf_data_len()</code> first, and never use <code>pkt_len</code> to justify a pointer into the first segment.</li>
-      <li><strong>Trusting <code>rte_net_get_ptype()</code> as a validator</strong>: it does not check checksums or IHL, and in 26.11 it misclassifies IPv4/ICMP. Use it to dispatch, then validate.</li>
+      <li><strong>Trusting <code>rte_net_get_ptype()</code> as a validator</strong>: it does not check checksums or lengths (a bad IHL only drops the L3 bit, the L4 bit can stay), and in 26.11 it misclassifies IPv4/ICMP. Use it to dispatch, then validate.</li>
       <li><strong>UDP offset computed with <code>sizeof(struct rte_ipv4_hdr)</code></strong>: breaks on packets with IP options (frame #10). Use <code>rte_ipv4_hdr_len()</code>.</li>
       <li><strong>Old code compiles but the header is 12 bytes</strong>: <code>} __rte_packed;</code> after 26.11 declares a variable. Switch to <code>__rte_packed_begin</code>/<code>__rte_packed_end</code> and add <code>RTE_BUILD_BUG_ON(sizeof(...) != N)</code>.</li>
       <li><strong>"'rte_vlan_insert_tpid' is deprecated: Symbol is not yet part of stable ABI"</strong>: experimental API; build with <code>-DALLOW_EXPERIMENTAL_API</code>.</li>

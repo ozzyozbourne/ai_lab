@@ -45,6 +45,8 @@ static struct rte_mbuf *
 build(int tcp, uint16_t paylen, uint64_t ol_flags)
 {
 	struct rte_mbuf *m = rte_pktmbuf_alloc(mp);
+	if (m == NULL)
+		rte_exit(EXIT_FAILURE, "mbuf pool exhausted\n");
 	uint16_t l4 = tcp ? sizeof(struct rte_tcp_hdr) : sizeof(struct rte_udp_hdr);
 	char *p = rte_pktmbuf_append(m, RTE_ETHER_HDR_LEN + 20 + l4 + paylen);
 	if (p == NULL)

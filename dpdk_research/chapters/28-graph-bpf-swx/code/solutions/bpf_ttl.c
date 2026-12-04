@@ -13,11 +13,12 @@
  * out:
  *   exit
  *
- * The highest byte read is 23, so a 64-byte promise satisfies the verifier
- * (every Ethernet frame is at least 60 bytes without FCS).
+ * The highest byte read is 22 (needs 23 bytes), so a 64-byte promise
+ * satisfies the verifier (every Ethernet frame is at least 60 bytes
+ * without FCS).
  *
- * Run: ./bpf_ttl -l 0 --no-pci --no-huge -m 128 --file-prefix=ch28-ex2 \
- *        --vdev=net_pcap0,rx_pcap=../bpf_in.pcap,tx_pcap=/dev/null
+ * Run (from code/, as run.sh does): ./solutions/bpf_ttl -l 0 --no-pci --no-huge -m 128 --file-prefix=ch28-ex2 \
+ *        --vdev=net_pcap0,rx_pcap=bpf_in.pcap,tx_pcap=/dev/null
  */
 #include <stdio.h>
 #include <rte_eal.h>
@@ -86,15 +87,26 @@ main(int argc, char **argv)
 		/* plain C reference for the same rule */
 		ref_drop += p[12] == 0x08 && p[13] == 0x00 && p[22] < 5;
 	}
+	/* JIT only if rte_bpf_get_jit_ex() says there is JIT code: it returns
+	 * -ENOENT (struct untouched) otherwise, and the JIT exec path does no
+	 * NULL check. */
+	struct rte_bpf_jit_ex jit = {0};
+	int have_jit = rte_bpf_get_jit_ex(bpf, &jit) == 0 && jit.raw != NULL;
 	rte_bpf_exec_burst_ex(bpf, ctx, rc_vm, n, 0);
-	rte_bpf_exec_burst_ex(bpf, ctx, rc_jit, n, RTE_BPF_EXEC_FLAG_JIT);
+	if (have_jit)
+		rte_bpf_exec_burst_ex(bpf, ctx, rc_jit, n, RTE_BPF_EXEC_FLAG_JIT);
 	for (uint32_t i = 0; i < n; i++) {
 		vm_drop += rc_vm[i] == 0;
-		jit_drop += rc_jit[i] == 0;
+		if (have_jit)
+			jit_drop += rc_jit[i] == 0;
 	}
-	printf("%u packets: TTL<5 drops: C reference %u, interpreter %u, JIT %u -> %s\n",
-	       n, ref_drop, vm_drop, jit_drop,
-	       ref_drop == vm_drop && vm_drop == jit_drop ? "PASS" : "FAIL");
+	if (have_jit)
+		printf("%u packets: TTL<5 drops: C reference %u, interpreter %u, JIT %u -> %s\n",
+		       n, ref_drop, vm_drop, jit_drop,
+		       ref_drop == vm_drop && vm_drop == jit_drop ? "PASS" : "FAIL");
+	else
+		printf("%u packets: TTL<5 drops: C reference %u, interpreter %u, JIT n/a -> %s\n",
+		       n, ref_drop, vm_drop, ref_drop == vm_drop ? "PASS" : "FAIL");
 
 	rte_pktmbuf_free_bulk(pkts, n);
 	rte_bpf_destroy(bpf);

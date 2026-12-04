@@ -108,8 +108,12 @@ static void run_primary(void)
 	snprintf(sh->text, sizeof(sh->text), "written by primary pid %d", getpid());
 	sh->self = sh;
 	sh->dpdk_buf = rte_malloc("ch16_buf", 64, 0);
+	if (sh->dpdk_buf == NULL)
+		rte_exit(EXIT_FAILURE, "rte_malloc failed\n");
 	snprintf(sh->dpdk_buf, 64, "rte_malloc buffer of the primary");
 	sh->heap_buf = malloc(64);
+	if (sh->heap_buf == NULL)
+		rte_exit(EXIT_FAILURE, "malloc failed\n");
 	snprintf(sh->heap_buf, 64, "malloc buffer of the primary");
 	sh->func = (void *)on_ping;
 
@@ -168,7 +172,7 @@ static void run_secondary(void)
 	struct rte_mp_reply rep;
 	struct timespec ts = { .tv_sec = 1 };
 	struct timespec short_ts = { .tv_nsec = 300 * 1000 * 1000 };
-	int i;
+	int i, ret;
 
 	mz = rte_memzone_lookup(MZ_NAME);
 	if (mz == NULL)
@@ -199,14 +203,20 @@ static void run_secondary(void)
 		snprintf(req.name, sizeof(req.name), "%s", ACT_PING);
 		req.len_param = snprintf((char *)req.param, sizeof(req.param),
 				"ping %d", i) + 1;
-		if (rte_mp_request_sync(&req, &rep, &ts) == 0 && rep.nb_received == 1) {
+		ret = rte_mp_request_sync(&req, &rep, &ts);
+		if (ret < 0) {
+			/* rte_errno is only meaningful when the call failed */
+			printf("[S] request failed: %s\n", rte_strerror(rte_errno));
+		} else if (rep.nb_received != 1) {
+			/* call succeeded but the reply is missing */
+			printf("[S] request '%s': nb_sent=%d nb_received=%d (no reply)\n",
+			       ACT_PING, rep.nb_sent, rep.nb_received);
+		} else {
 			printf("[S] request '%s': nb_sent=%d nb_received=%d reply='%s'\n",
 			       ACT_PING, rep.nb_sent, rep.nb_received,
 			       (char *)rep.msgs[0].param);
-			free(rep.msgs);
-		} else {
-			printf("[S] request failed: %s\n", rte_strerror(rte_errno));
 		}
+		free(rep.msgs);   /* the caller always owns reply.msgs (may be NULL) */
 	}
 
 	/* 2) a request nobody answers: the primary logs "Cannot find action"
@@ -220,7 +230,9 @@ static void run_secondary(void)
 	free(rep.msgs);   /* NULL here, free(NULL) is fine */
 
 	/* 3) get ready for the primary's broadcast, then signal "done" */
-	rte_mp_action_register(ACT_BYE, on_bye);
+	if (rte_mp_action_register(ACT_BYE, on_bye) < 0)
+		rte_exit(EXIT_FAILURE, "register %s: %s\n", ACT_BYE,
+			 rte_strerror(rte_errno));
 	rte_atomic_store_explicit(&sh->done, 1, rte_memory_order_release);
 	for (i = 0; i < 500 && !bye_seen; i++)
 		usleep(10 * 1000);

@@ -194,7 +194,10 @@ static void runtime_probes(uint8_t dev, const struct rte_event_dev_info *info)
 	rte_event_queue_default_conf_get(dev, 0, &qc);
 	qc.nb_atomic_flows = cfg.nb_event_queue_flows;
 	qc.nb_atomic_order_sequences = cfg.nb_event_queue_flows;
-	rte_event_queue_setup(dev, 0, &qc);
+	if (rte_event_queue_setup(dev, 0, &qc) < 0) {
+		printf("  queue 0 setup failed\n");
+		return;
+	}
 	rte_event_port_default_conf_get(dev, 0, &pc);
 	printf("  default port conf: new_event_threshold=%" PRId32
 	       " dequeue_depth=%u enqueue_depth=%u\n",

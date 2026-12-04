@@ -58,9 +58,17 @@ main(int argc, char **argv)
 		.cons_synt = RTE_RING_SYNC_ST,
 	};
 	ssize_t sz = rte_soring_get_memsize(&prm);
+	if (sz < 0)	/* check BEFORE using sz as a size_t */
+		rte_exit(EXIT_FAILURE, "rte_soring_get_memsize: %s\n",
+			 rte_strerror((int)-sz));
 	struct rte_soring *so = rte_zmalloc("soring", sz, RTE_CACHE_LINE_SIZE);
-	if (sz < 0 || so == NULL || rte_soring_init(so, &prm) != 0)
-		rte_exit(EXIT_FAILURE, "soring init failed\n");
+	if (so == NULL)
+		rte_exit(EXIT_FAILURE, "rte_zmalloc(%zd): %s\n", sz,
+			 rte_strerror(rte_errno));
+	int rc = rte_soring_init(so, &prm);
+	if (rc != 0)
+		rte_exit(EXIT_FAILURE, "rte_soring_init: %d (%s)\n", rc,
+			 rte_strerror(-rc));
 	printf("soring: 16 elems x 4 bytes, 2 stages, memsize=%zd bytes\n", sz);
 
 	for (i = 0; i < 8; i++)

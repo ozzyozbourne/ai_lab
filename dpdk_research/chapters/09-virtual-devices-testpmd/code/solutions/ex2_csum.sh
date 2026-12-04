@@ -18,5 +18,8 @@ say "dpdk-testpmd -l 0-1 --no-pci --no-huge -m 256 --file-prefix=ch09-ex2 --vdev
 	tp 15 "$WORK/ex2.log" -l 0-1 --no-pci --no-huge -m 256 --file-prefix=ch09-ex2 \
 	--vdev=net_pcap0,rx_pcap="$WORK/in.pcap",tx_pcap="$WORK/out.pcap" -- -i \
 	--total-num-mbufs=8192 --forward-mode=csum --port-topology=loop --no-flush-rx
-grep -E "^testpmd> .|^port=|^rx:|^tx:|ol_flags|flags=|Bad-|-csum|RX-packets:.*RX-dropped" "$WORK/ex2.log" | head -40
+# The verbose RX line is printed by the forwarding core and can land on the
+# prompt line after "start"; reprompt (lib.sh) puts the prompt back on the
+# command echo so the commands always show the same way.
+reprompt < "$WORK/ex2.log" | grep -E "^testpmd> .|^port [0-9]+/queue|^port=|^rx:|^tx:|ol_flags|flags=|Bad-|-csum|RX-packets:.*RX-dropped" | head -40
 echo "output:"; python3 -I count_flows.py "$WORK/out.pcap"

@@ -370,7 +370,7 @@ CourseJS.ready(function () {
         '': ['', 'Add transforms with the buttons. Order matters: the list order is the processing order.'],
         'CE': ['meh', 'Confidentiality only. CBC and CTR ciphertext is malleable: without a MAC an attacker can flip bits undetected.'],
         'CD': ['meh', 'Decrypt only: you cannot tell a forged packet from a real one.'],
-        'AG': ['meh', 'Integrity only (like ESP with NULL encryption, or AH): everyone can read the data.'],
+        'AG': ['meh', 'Integrity only (like ESP with NULL encryption, or AH): everyone can read the data. lib/ipsec accepts a single AUTH transform only for AES-GMAC (RFC 4543).'],
         'AV': ['meh', 'Verify only: checks integrity of clear data.'],
         'EE': ['good', 'AEAD encrypt: one transform does both jobs (AES-GCM, AES-CCM, ChaCha20-Poly1305). This is what aes_gcm.c and ipsec_esp.c use.'],
         'ED': ['good', 'AEAD decrypt: the tag is checked and the op returns AUTH_FAILED on mismatch.'],

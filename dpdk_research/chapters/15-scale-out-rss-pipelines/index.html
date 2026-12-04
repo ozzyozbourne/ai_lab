@@ -183,7 +183,7 @@
 
     <figure class="diagram">
       <div class="scroll-x">
-      <svg viewBox="0 0 760 200" role="img" aria-labelledby="f2t" style="min-width:600px">
+      <svg viewBox="0 0 760 218" role="img" aria-labelledby="f2t" style="min-width:600px">
         <title id="f2t">RSS data path: header fields selected by rss_hf, hashed with the key, low bits index the RETA, the entry is the queue</title>
         <rect class="svg-box c3" x="10" y="60" width="120" height="70"/>
         <text class="svg-label center bold" x="70" y="80">packet</text>
@@ -212,8 +212,8 @@
         <path class="svg-arrow c5" d="M610,114 L650,114"/>
         <rect class="svg-box c1" x="652" y="94" width="100" height="40"/>
         <text class="svg-label center small" x="702" y="114">RX queue 0</text>
-        <path class="svg-arrow dashed c7" d="M395,120 L395,180 L700,180 L700,136"/>
-        <text class="svg-label small muted" x="420" y="175">also stored in mbuf-&gt;hash.rss (RTE_ETH_RX_OFFLOAD_RSS_HASH)</text>
+        <path class="svg-arrow dashed c7" d="M395,120 L395,182 L702,182 L702,136"/>
+        <text class="svg-label small muted" x="300" y="204">also stored in mbuf-&gt;hash.rss (RTE_ETH_RX_OFFLOAD_RSS_HASH)</text>
       </svg>
       </div>
       <figcaption><span class="fig-num"></span>The RSS pipeline for the first verification vector of section 3: hash <code>0x51ccc178</code>, index <code>0x78 = 120</code>, and with the usual <code>i % 4</code> fill <code>RETA[120] = 0</code>.</figcaption>
@@ -333,7 +333,8 @@ static void part_a(void)
     <p>A firewall, a NAT or a TCP proxy keeps state per connection. The two directions of a connection are two different tuples: the reply has source and destination swapped. With an ordinary key they hash to unrelated values and usually land on different queues, so the state would have to be shared between lcores (locks or RCU, chapter 14). <span class="key-term">Symmetric RSS</span> makes <code>H(a, b, pa, pb) = H(b, a, pb, pa)</code>, so both directions reach the same lcore. There are two ways to get it.</p>
     <h3 id="sym-key">The key trick: 0x6d5a repeated</h3>
     <p>Fill the 40-byte key with the 16-bit pattern <code>0x6d 0x5a</code> repeated 20 times. Every 32-bit window of the key now repeats every 16 bits. The source address (input bits 0-31) and the destination address (bits 32-63) start 32 bits apart, a multiple of 16, so bit <em>k</em> of the source and bit <em>k</em> of the destination are multiplied by the same window. Swapping them cannot change the XOR sum. The same holds for the two ports (bits 64-79 and 80-95, 16 bits apart). The key works on any NIC that lets you set the key, which is nearly all of them.</p>
-    <p>The price: with a 16-bit periodic key, the hash only depends on <code>src ^ dst</code> and <code>sport ^ dport</code> (that is exactly why it is symmetric). Flows with the same XOR collide. For ordinary traffic the spread is still even, as Part C below shows, but traffic between addresses that differ in the same bits (for example many hosts talking to their "mirror" address) all hashes alike.</p>
+    <p>The price is bigger than it first looks. With a key of period 16 bits, every 32-bit window is the same 16-bit pattern written twice, and two input bits that are 16 positions apart always meet the same window. So the hash depends on only one 16-bit value: the XOR-fold of all four fields, <code>src_hi ^ src_lo ^ dst_hi ^ dst_lo ^ sport ^ dport</code> (each a 16-bit half). The result has at most 65536 distinct values, and its two 16-bit halves are always equal, as the output <code>0x07f307f3</code> below shows. Symmetry falls out of this (swapping src/dst or sport/dport does not change the fold), but so do many other collisions: any two flows with the same fold hash alike, for example flows that swap bits between the high and low halves of an address, or between an address half and a port.</p>
+    <p>For queue selection this is fine: the RETA index uses only the low 7 bits, and Part C below shows an even spread. It hurts anything that uses the full 32-bit <code>mbuf-&gt;hash.rss</code> as a flow identifier, such as a flow table keyed on it or distributor tags: with only 16 bits of entropy, they see far more collisions than a 32-bit hash would.</p>
     <h3 id="sym-func">The hash function: SYMMETRIC_TOEPLITZ and SYMMETRIC_TOEPLITZ_SORT</h3>
     <p>Newer NICs offer symmetry in the hash function instead, through <code>rss_conf.algorithm</code>:</p>
     <ul>
@@ -431,8 +432,10 @@ ret = rte_eth_dev_configure(port, NB_Q, NB_Q, &amp;conf);
 /* ... queue setup, rte_eth_dev_start() ... */
 
 /* read back what the PMD really uses, then install the key portably */
-rte_eth_dev_rss_hash_conf_get(port, &amp;rc);
+if (rte_eth_dev_rss_hash_conf_get(port, &amp;rc) != 0)   /* check it: on error */
+	printf("conf_get failed\n");                   /* rc.rss_key is untouched */
 ret = rte_eth_dev_rss_hash_update(port, &amp;rc);
+/* ... every exit path: goto out;  out: stop (if started), close, rte_mempool_free(mp) */
 
 /* RETA: i % 4 for all 128 entries */
 struct rte_eth_rss_reta_entry64 reta[RETA_SIZE / RTE_ETH_RETA_GROUP_SIZE];
@@ -601,7 +604,8 @@ for (q = 0; q &lt; NB_Q; q++) {
         <text class="svg-label center small" x="660" y="155">lcore 2</text>
         <path class="svg-arrow c5" d="M580,65 L607,65"/>
         <path class="svg-arrow c5" d="M580,155 L607,155"/>
-        <text class="svg-label center small muted" x="590" y="210">net_af_packet0,iface=ch15va,qpairs=2,fanout_mode=hash</text>
+        <text class="svg-label center small mono muted" x="590" y="203">net_af_packet0,iface=ch15va,</text>
+        <text class="svg-label center small mono muted" x="590" y="219">qpairs=2,fanout_mode=hash</text>
       </svg>
       </div>
       <figcaption><span class="fig-num"></span>Real flow steering without an RSS NIC. The kernel's packet fanout plays the role of RSS: one flow always reaches the same socket, and each socket is one DPDK RX queue.</figcaption>
@@ -702,11 +706,11 @@ lcore 2 queue 1: rx 500 (test frames 500) tx 500 flows 20 out-of-order <span cla
 <span class="prompt">$ </span><span class="cmd">./rtc_multiqueue -l 0-2 --no-pci --no-huge -m 256 --file-prefix=ch15-rtcn --vdev=net_null0,size=64 -- --null --seconds 2 --work 200</span>
 port 0 (net_null): 2 RX/TX queue pairs, mq_mode RSS
 ready: 2 workers polling for 2 s
-lcore 1 queue 0: rx 17876768 (8.94 Mpps)  busy 94%
-lcore 2 queue 1: rx 17725888 (8.86 Mpps)  busy 93%
-RESULT model=rtc work=200 mpps=17.801</pre>
+lcore 1 queue 0: rx 17749280 (8.87 Mpps)  busy 94%
+lcore 2 queue 1: rx 18064224 (9.03 Mpps)  busy 94%
+RESULT model=rtc work=200 mpps=17.907</pre>
     </div>
-    <p class="output-caption">On real packets each lcore saw whole flows (20 + 20 = 40, none on both lcores) and no flow was reordered. The second run swaps in <code>net_null</code> to measure CPU cost: with 200 cycles of work per packet each lcore moves about 8.9 Mpps, and the two scale almost perfectly because they share nothing. <code>net_null</code> runs in RSS mode here because it reports RSS offloads, while <code>af_packet</code> must run with <code>mq_mode</code> NONE.</p>
+    <p class="output-caption">On real packets each lcore saw whole flows (20 + 20 = 40, none on both lcores) and no flow was reordered. The second run swaps in <code>net_null</code> to measure CPU cost: with 200 cycles of work per packet each lcore moves about 8.9 to 9.0 Mpps, and the two scale almost perfectly because they share nothing. <code>net_null</code> runs in RSS mode here because it reports RSS offloads, while <code>af_packet</code> must run with <code>mq_mode</code> NONE.</p>
     <p>RTC is the default choice and the fastest design per core. It has two weaknesses. First, a core can only handle what RSS gives it: an elephant flow or a skewed RETA overloads one lcore while others idle (section 7). Second, every lcore runs every piece of code, so a big lookup table or a crypto context is touched by all cores and competes for each core's cache. The pipeline model addresses both, at a price.</p>
 
     <!-- ===================================================== 9 -->
@@ -749,7 +753,7 @@ RESULT model=rtc work=200 mpps=17.801</pre>
         <rect class="svg-box c1" x="672" y="121" width="78" height="38"/><text class="svg-label center small" x="711" y="140">worker 1</text>
         <rect class="svg-box c1" x="672" y="197" width="78" height="38"/><text class="svg-label center small" x="711" y="216">worker 2</text>
         <path class="svg-arrow c3" d="M552,140 L560,140"/>
-        <path class="svg-arrow c3 both" d="M624,130 L670,66"/><path class="svg-arrow c3 both" d="M624,140 L670,140"/><path class="svg-arrow c3 both" d="M624,150 L670,214"/>
+        <path class="svg-arrow c3" d="M624,130 L670,66"/><path class="svg-arrow c3" d="M624,140 L670,140"/><path class="svg-arrow c3" d="M624,150 L670,214"/>
         <text class="svg-label center small muted" x="635" y="258">tags keep flows on a worker</text>
       </svg>
       </div>
@@ -801,7 +805,8 @@ RESULT model=rtc work=200 mpps=17.801</pre>
       </div>
       <div class="controls"></div>
     </div>
-    <p class="w-note">A fluid model at 2.4 GHz with 1024-count rings (1023 usable slots) and bursts of 32: each slider is the stage's cost in cycles per packet. RX deals bursts round-robin to the two workers, like <code>pipeline_rings.c</code>. Try the presets: in "worker 0 slow, drop" ring w0 is red and full while RX keeps dropping; switch the policy to "wait" and the RX ring and finally the NIC descriptors fill, and the drops move to the NIC. Under "wait" every hop waits, workers included: make TX slow and the workers stall instead of dropping. Note how RX round-robin makes the fast worker wait for the slow one under back-pressure.</p>
+    <p class="w-note">A fluid model at 2.4 GHz with 1024-count rings (1023 usable slots) and bursts of 32: each slider is the stage's cost in cycles per packet. RX deals bursts round-robin to the two workers, like <code>pipeline_rings.c</code>. Try the presets: in "worker 0 slow, drop" the input is so heavy that both worker rings are red and full and both workers are saturated, as in run 4b below, while RX keeps dropping; the BOTTLENECK tile names worker 0 because, of the saturated stages, it has the highest cost per packet (a stage that is "busy" only because it spins on a full ring is not counted). Switch the policy to "wait" and the RX ring and finally the NIC descriptors fill, and the drops move to the NIC. Under "wait" every hop waits, workers included: make TX slow and the workers stall instead of dropping. Note how RX round-robin makes the fast worker wait for the slow one under back-pressure.</p>
+    <p class="w-note"><strong>"Busy" includes waiting.</strong> As in <code>pipeline_rings.c</code>, a stage that is retrying a full ring under "wait" counts as 100% busy, although it does no useful work. That is why RX shows about 98% busy in run 4c while it forwards only 5.8 Mpps. To find the real bottleneck, look for the saturated stage whose <em>input</em> ring is full and whose cycles per packet are high, not just for the highest busy figure.</p>
 
     <h3 id="pipeline-code">The program: pipeline_rings.c</h3>
     <div class="code-block">
@@ -866,38 +871,38 @@ txring = rte_ring_create_elem("ch15_tx", esize, ring_size, rte_socket_id(),
       <div class="term-bar"><span class="title">code/expected_output.txt (section 4a-4c)</span></div>
 <pre><span class="prompt">$ </span><span class="cmd">./pipeline_rings -l 0-3 --no-pci --no-huge -m 256 --file-prefix=ch15-pipe --vdev=net_null0,size=64 -- --work 200</span>
 pipeline: RX(lcore 0) -&gt; 2 workers -&gt; TX, work 200 cyc/pkt, slow-worker +0, policy drop, ring 1024 x 8-byte pointer
-  rx          89307296 pkts  44.65 Mpps  busy  91.9%    55.6 cyc/pkt  in-ring fill   0.0%  full  1749984  drops  55997938
-  worker0     16658920 pkts   8.33 Mpps  busy  <span class="hl">98.4%</span>   319.0 cyc/pkt  in-ring fill  <span class="hl">96.3%</span>  full     3124  drops     99409
-  worker1     16648392 pkts   8.32 Mpps  busy  <span class="hl">98.5%</span>   319.6 cyc/pkt  in-ring fill  <span class="hl">96.3%</span>  full     3019  drops     95709
-  tx          33112130 pkts  16.56 Mpps  busy  60.3%    98.3 cyc/pkt  in-ring fill   0.5%  full        0  drops         0
-bottleneck (busiest stage after RX): worker1 (busy 98.5%)
-RESULT model=pipeline work=200 compress=0 mpps=16.556
+  rx         149089216 pkts  74.54 Mpps  busy  92.3%    33.4 cyc/pkt  in-ring fill      -  full  3579286  drops 114535447
+  worker0     17594566 pkts   8.80 Mpps  busy  <span class="hl">98.1%</span>   301.1 cyc/pkt  in-ring fill  <span class="hl">96.4%</span>  full    20679  drops    660176
+  worker1     16957157 pkts   8.48 Mpps  busy  <span class="hl">98.1%</span>   312.5 cyc/pkt  in-ring fill  <span class="hl">96.4%</span>  full    19884  drops    634890
+  tx          33256625 pkts  16.63 Mpps  busy  43.7%    70.9 cyc/pkt  in-ring fill   0.3%  full        0  drops         0
+bottleneck (busiest stage after RX): worker1 (busy 98.1%)
+RESULT model=pipeline work=200 compress=0 mpps=16.628
 
 <span class="prompt">$ </span><span class="cmd">./pipeline_rings ... -- --work 200 --slow-worker 600</span>
 pipeline: RX(lcore 0) -&gt; 2 workers -&gt; TX, work 200 cyc/pkt, slow-worker +600, policy drop, ring 1024 x 8-byte pointer
-  rx         119138016 pkts  59.57 Mpps  busy  93.8%    42.5 cyc/pkt  in-ring fill   0.0%  full  3034501  drops  97103102
-  worker0      5789400 pkts   <span class="hl">2.89 Mpps</span>  busy  99.3%   926.5 cyc/pkt  in-ring fill  96.6%  full      233  drops      7425
-  worker1     16243468 pkts   8.12 Mpps  busy  98.8%   328.5 cyc/pkt  in-ring fill  96.4%  full      519  drops     16174
-  tx          22009205 pkts  11.00 Mpps  busy  43.6%   107.0 cyc/pkt  in-ring fill   0.3%  full        0  drops         0
-bottleneck (busiest stage after RX): worker0 (busy 99.3%)
-RESULT model=pipeline work=200 compress=0 mpps=11.005
+  rx         163390400 pkts  81.70 Mpps  busy  91.2%    30.1 cyc/pkt  in-ring fill      -  full  4332951  drops 138653037
+  worker0      6014076 pkts   <span class="hl">3.01 Mpps</span>  busy  99.7%   895.3 cyc/pkt  in-ring fill  96.6%  full       48  drops      1474
+  worker1     18721273 pkts   9.36 Mpps  busy  99.3%   286.5 cyc/pkt  in-ring fill  96.4%  full      139  drops      4324
+  tx          24729487 pkts  12.36 Mpps  busy  35.3%    77.1 cyc/pkt  in-ring fill   0.2%  full        0  drops         0
+bottleneck (busiest stage after RX): worker0 (busy 99.7%)
+RESULT model=pipeline work=200 compress=0 mpps=12.365
 
 <span class="prompt">$ </span><span class="cmd">./pipeline_rings ... -- --work 200 --slow-worker 600 --policy wait</span>
 pipeline: RX(lcore 0) -&gt; 2 workers -&gt; TX, work 200 cyc/pkt, slow-worker +600, policy wait, ring 1024 x 8-byte pointer
-  rx          11598816 pkts   5.80 Mpps  busy  97.9%   455.6 cyc/pkt  in-ring fill   0.0%  full   180168  drops         <span class="ok">0</span>
-  worker0      5798432 pkts   2.90 Mpps  busy  98.8%   920.5 cyc/pkt  in-ring fill  96.5%  full        4  drops         <span class="ok">0</span>
-  worker1      5799392 pkts   2.90 Mpps  busy  <span class="hl">35.8%</span>   333.5 cyc/pkt  in-ring fill   0.5%  full        7  drops         <span class="ok">0</span>
-  tx          11597792 pkts   5.80 Mpps  busy  29.4%   136.7 cyc/pkt  in-ring fill   0.0%  full        0  drops         0
-bottleneck (busiest stage after RX): worker0 (busy 98.8%)
-RESULT model=pipeline work=200 compress=0 mpps=5.799</pre>
+  rx          11928096 pkts   5.96 Mpps  busy  99.1%   448.7 cyc/pkt  in-ring fill      -  full   185499  drops         <span class="ok">0</span>
+  worker0      5963072 pkts   2.98 Mpps  busy  99.8%   903.9 cyc/pkt  in-ring fill  96.7%  full        2  drops         <span class="ok">0</span>
+  worker1      5964032 pkts   2.98 Mpps  busy  <span class="hl">32.7%</span>   295.9 cyc/pkt  in-ring fill   0.1%  full        2  drops         <span class="ok">0</span>
+  tx          11927072 pkts   5.96 Mpps  busy  19.9%    90.1 cyc/pkt  in-ring fill   0.0%  full        0  drops         0
+bottleneck (busiest stage after RX): worker0 (busy 99.8%)
+RESULT model=pipeline work=200 compress=0 mpps=5.964</pre>
     </div>
     <p class="output-caption">How to read the table:</p>
     <ul>
-      <li><strong>Balanced</strong>: both workers are 98% busy at ~320 cycles per packet (200 of work plus ring and loop overhead) and their input rings are 96% full: they are the bottleneck. The TX lcore is 40% idle. The output, 16.6 Mpps, is two workers' worth. RX "drops" 56 million packets because <code>net_null</code> offers far more than the workers can take; on a real NIC these would be <code>imissed</code>.</li>
-      <li><strong>Slow worker, drop</strong>: worker 0 now costs 927 cycles per packet and moves only 2.89 Mpps; worker 1 still does 8.12 Mpps because RX simply drops what worker 0's full ring cannot take. Output 11.0 Mpps.</li>
-      <li><strong>Slow worker, wait</strong>: nothing is dropped inside the pipeline any more. In this mode every stage waits: the workers retry their enqueue to the TX ring instead of freeing packets they have already processed, and RX retries its enqueue to the worker rings. RX blocks on worker 0's full ring, and because it deals bursts round-robin, it cannot feed worker 1 either: worker 1 falls to 36% busy and the output to 5.8 Mpps, twice the slow worker's rate. Every packet RX accepted reached TX (11598816 in, 11597792 out; the difference is what was still in the rings at shutdown). Back-pressure with a fixed round-robin turns one slow worker into a slow pipeline. Hashing flows to workers (exercise 5) or letting RX skip a full ring avoids this.</li>
+      <li><strong>Balanced</strong>: both workers are 98% busy at ~300 to 310 cycles per packet (200 of work plus ring and loop overhead) and their input rings are 96% full: they are the bottleneck. The TX lcore is more than half idle. The output, 16.6 Mpps, is two workers' worth. RX has no input ring (its source is the NIC), so its fill column shows "-". RX "drops" 115 million packets because <code>net_null</code> offers far more than the workers can take. Under <code>--policy drop</code>, RX has already received these packets with <code>rte_eth_rx_burst()</code> and frees them when the worker ring is full, so on a real NIC they would still be application drops after RX (wasted RX work). Only with <code>--policy wait</code> would the drops move into the NIC as <code>imissed</code>.</li>
+      <li><strong>Slow worker, drop</strong>: worker 0 now costs 895 cycles per packet and moves only 3.01 Mpps; worker 1 still does 9.36 Mpps because RX simply drops what worker 0's full ring cannot take. Output 12.4 Mpps. Both worker rings are full here, because <code>net_null</code> overloads both workers; the program names worker 0 as the bottleneck because it is the busiest (99.7%).</li>
+      <li><strong>Slow worker, wait</strong>: nothing is dropped inside the pipeline any more. In this mode every stage waits: the workers retry their enqueue to the TX ring instead of freeing packets they have already processed, and RX retries its enqueue to the worker rings. RX blocks on worker 0's full ring, and because it deals bursts round-robin, it cannot feed worker 1 either: worker 1 falls to 33% busy and the output to 6.0 Mpps, twice the slow worker's rate. RX shows 99% busy and 449 cycles per packet although it does almost nothing: the program counts its retry spin as busy time. Every packet RX accepted reached TX (11928096 in, 11927072 out; the difference is what was still in the rings at shutdown). Back-pressure with a fixed round-robin turns one slow worker into a slow pipeline. Hashing flows to workers (exercise 5) or letting RX skip a full ring avoids this.</li>
     </ul>
-    <div class="callout note"><div class="callout-title">Why do the workers report "full" on the TX ring when TX is half idle?</div><p>A 1023-slot ring between two workers producing 18 Mpps and a TX lcore fills in about 57 &micro;s. Nothing on this VM isolates the lcores from the Linux scheduler (no <code>isolcpus</code>, see chapters 22 and 29), so the kernel occasionally runs something else on the TX lcore's CPU. Reading <code>nonvoluntary_ctxt_switches</code> in <code>/proc/&lt;pid&gt;/task/*/status</code> during a 3-second run of this program showed each lcore thread being preempted between 38 and 112 times in 2 seconds. Each preemption fills the TX ring for a moment; those are the roughly 3000 "full" events per worker in the balanced run. With policy drop the worker frees that burst; with policy wait (run 4c) it waits a moment for TX instead, which is why run 4c shows a few "full" events but no worker drops. On a tuned server they disappear.</p></div>
+    <div class="callout note"><div class="callout-title">Why do the workers report "full" on the TX ring when TX is half idle?</div><p>A 1023-slot ring between two workers producing 18 Mpps and a TX lcore fills in about 57 &micro;s. Nothing on this VM isolates the lcores from the Linux scheduler (no <code>isolcpus</code>, see chapters 22 and 29), so the kernel occasionally runs something else on the TX lcore's CPU. Reading <code>nonvoluntary_ctxt_switches</code> in <code>/proc/&lt;pid&gt;/task/*/status</code> during a 3-second run of this program showed each lcore thread being preempted between 38 and 112 times in 2 seconds. Each preemption fills the TX ring for a moment; those are the roughly 20000 "full" events per worker in the balanced run (the count varies a lot between captures: about 3000 in an earlier one). With policy drop the worker frees that burst; with policy wait (run 4c) it waits a moment for TX instead, which is why run 4c shows a few "full" events but no worker drops. On a tuned server they disappear.</p></div>
 
     <!-- ===================================================== 10 -->
     <h2 id="ptr-compress"><span class="sec-num">10</span>Pointer compression: 4-byte mbuf handles on the rings</h2>
@@ -965,15 +970,15 @@ static inline unsigned int ring_put(struct rte_ring *r, struct rte_mbuf **m, uns
 compress: pool memory 67105408 bytes -&gt; <span class="hl">26 offset bits</span>, objects aligned to 64 bytes -&gt; <span class="hl">shift 6</span>, fits in 32 bits: <span class="ok">yes</span>
 pipeline: RX(lcore 0) -&gt; 2 workers -&gt; TX, work 200 cyc/pkt, slow-worker +0, policy drop, ring 1024 x 4-byte compressed
   ...
-  tx          34005465 pkts  17.00 Mpps  busy  52.8%    83.9 cyc/pkt  in-ring fill   0.5%  full        0  drops         0
-RESULT model=pipeline work=200 compress=1 mpps=17.003
+  tx          37045318 pkts  18.52 Mpps  busy  45.2%    65.9 cyc/pkt  in-ring fill   0.1%  full        0  drops         0
+RESULT model=pipeline work=200 compress=1 mpps=18.523
 
 Pointer compression on the pipeline rings, WORK=0, 7 interleaved pairs:   (compare.sh)
 model (lcores busy)                  median      min      max
-pipeline, 8-byte pointers             41.64    27.52    42.59   runs: 42.239 41.660 42.594 31.001 27.515 41.581 41.637
-pipeline, 4-byte compressed           40.16    29.91    53.02   runs: 48.879 51.217 37.029 29.910 40.162 53.017 38.458</pre>
+pipeline, 8-byte pointers             38.98    24.45    42.67   runs: 42.180 41.712 42.666 38.975 25.042 24.748 24.451
+pipeline, 4-byte compressed           28.95    22.73    49.15   runs: 49.152 49.026 44.108 28.951 22.978 22.728 24.920</pre>
     </div>
-    <p class="output-caption">The 64 MB pool spans 26 address bits; with a shift of 6 only 20 bits are needed, far below 32 (even a 16-bit handle would not fit, which <code>RTE_PTR_COMPRESS_CAN_COMPRESS_16_SHIFT</code> would tell you). With 200 cycles of work the compressed pipeline delivers the same as the pointer version (17.00 vs 16.56 Mpps in these two runs): the workers are the bottleneck either way. With zero work, where ring traffic is all there is, <code>compare.sh</code> runs the two variants as interleaved pairs so that background load on the VM hits both alike. The medians (41.64 vs 40.16 Mpps) are close, while single runs of the <em>same</em> variant range from 27.5 to 42.6 and from 29.9 to 53.0 Mpps. <strong>No difference is measurable within the noise of this shared VM.</strong> An earlier capture had the compressed variant ahead, another had it behind; neither result means anything at this spread.</p>
+    <p class="output-caption">The 64 MB pool spans 26 address bits; with a shift of 6 only 20 bits are needed, far below 32 (even a 16-bit handle would not fit, which <code>RTE_PTR_COMPRESS_CAN_COMPRESS_16_SHIFT</code> would tell you). With 200 cycles of work the compressed pipeline delivers about the same as the pointer version (18.52 vs 16.63 Mpps in these two single runs): the workers are the bottleneck either way. With zero work, where ring traffic is all there is, <code>compare.sh</code> runs the two variants as interleaved pairs so that background load on the VM hits both alike. The medians (38.98 vs 28.95 Mpps) look far apart, but single runs of the <em>same</em> variant range from 24.5 to 42.7 and from 22.7 to 49.2 Mpps, and the slow runs of both variants bunch together at the end of the series, when other load hit the VM. <strong>No difference is measurable within the noise of this shared VM.</strong> An earlier capture had the compressed variant ahead, another had it behind; neither result means anything at this spread.</p>
     <p>That null result is worth understanding. Compression saves memory traffic and cache space (half the bytes per ring slot), and it costs a subtract, shift and store per pointer on each side (vectorised in the library, but not free). In this pipeline both effects are small next to everything else a packet goes through (the <code>net_null</code> RX and TX calls, the mbuf alloc and free), and the scheduling noise of four shared vCPUs is much larger than either. Isolating the cost would need a ring-only microbenchmark (one producer and one consumer moving pointers, no ethdev) on pinned, isolated cores. The trade is most likely to pay off when ring traffic is the expensive part: many stages, deep rings that spill out of L2, cores on different dies or sockets, or event and DMA paths that carry millions of handles. Measure on your target, with interleaved repeated runs, before switching.</p>
 
     <!-- ===================================================== 11 -->
@@ -1085,15 +1090,15 @@ while (out &lt; total) {
 reorder seqn dynfield at mbuf offset 92
 ...
 == Part 2: distributor -&gt; 2 workers -&gt; rte_reorder (200000 packets, 64 flows) ==
-  returned out of order (before reorder): <span class="hl">3410</span> of 200000
+  returned out of order (before reorder): <span class="hl">7304</span> of 200000
   drained out of order  (after reorder) : <span class="ok">0</span> of 200000
   worker 0: 100000 packets, 32 distinct flows, tag conflicts <span class="ok">0</span>
   worker 1: 100000 packets, 32 distinct flows, tag conflicts <span class="ok">0</span>
   flows that ran on more than one worker over the run: 0 of 64
   (affinity holds only while a tag is in flight; idle flows may move)
-  5.94 Mpps through distributor + reorder</pre>
+  9.08 Mpps through distributor + reorder</pre>
     </div>
-    <p class="output-caption">Each worker claims a flow with a compare-and-swap before processing and releases it after; "tag conflicts 0" means the distributor never let two workers hold packets of one flow at the same time. Workers take a random 150 to 450 cycles per packet, so 3410 packets came back out of arrival order; after <code>rte_reorder</code> none are. With this steady traffic no flow ever moved, but the program states the honest guarantee in its last line.</p>
+    <p class="output-caption">Each worker claims a flow with a compare-and-swap before processing and releases it after; "tag conflicts 0" means the distributor never let two workers hold packets of one flow at the same time. Workers take a random 150 to 450 cycles per packet, so 7304 packets came back out of arrival order; after <code>rte_reorder</code> none are. With this steady traffic no flow ever moved, but the program states the honest guarantee in its last line.</p>
     <div class="callout pitfall"><div class="callout-title">Pitfall: tags are 16 bits with bit 0 forced to 1</div><p><code>rte_distributor_process()</code> uses <code>(uint16_t)mbuf-&gt;hash.usr | 1</code> as the tag (see <code>lib/distributor/rte_distributor.c</code>). Tags that differ only above bit 15, or only in bit 0, are the same flow to the distributor. In the program above flow ids 0 and 1 share tag 1, 2 and 3 share tag 3, and so on. That only makes affinity stricter, but if you put a small counter in <code>hash.usr</code>, half your "flows" are merged. Use a well-mixed hash such as the RSS hash.</p></div>
 
     <!-- ===================================================== 12 -->
@@ -1110,10 +1115,10 @@ reorder seqn dynfield at mbuf offset 92
     <div class="widget" id="w-reorder">
       <div class="widget-head"><span class="widget-title">Reorder buffer, step by step (the same script as distributor_reorder Part 1)</span><span class="badge">predict, then step</span></div>
       <div class="widget-body">
-        <svg viewBox="0 0 650 210" role="img" aria-label="Order buffer of 8 slots, ready buffer, last result and drained packets"></svg>
+        <div class="scroll-x"><svg viewBox="0 0 650 210" role="img" aria-label="Order buffer of 8 slots, ready buffer, last result and drained packets" style="min-width:540px"></svg></div>
       </div>
     </div>
-    <p class="w-note">The model in the widget is a port of <code>lib/reorder/rte_reorder.c</code>. Step through and predict the three interesting moments: 20 is too far ahead, 16 forces the window to skip 7 and 8, and 7 then arrives too late.</p>
+    <p class="w-note">The model in the widget is a port of <code>lib/reorder/rte_reorder.c</code>. It starts without <code>rte_reorder_min_seqn_set()</code>, as the program does, then re-creates the buffer with it. Step through and predict the interesting moments: 0 is rejected because 1 came first, 20 is too far ahead, 16 forces the window to skip 7 and 8, and 7 then arrives too late.</p>
 
     <div class="terminal">
       <div class="term-bar"><span class="title">code/expected_output.txt (section 5, Part 1)</span></div>
@@ -1129,7 +1134,7 @@ reorder seqn dynfield at mbuf offset 92
   insert: 13:ok 14:ok 15:ok
   drain -&gt; 4 packets: 13 14 15 16</pre>
     </div>
-    <p class="output-caption">The first two lines are the <code>min_seqn_set</code> pitfall: 1 arrived first and became the start of the stream, so 0 was rejected. After 16 slid the window to start at 9, the drain returned nothing because 9 was missing (12 and 16 waited); once 9-11 arrived, 9 to 12 left together. The widget reproduces this sequence exactly.</p>
+    <p class="output-caption">The first two lines are the <code>min_seqn_set</code> pitfall: 1 arrived first and became the start of the stream, so 0 was rejected. After 16 slid the window to start at 9, the drain returned nothing because 9 was missing (12 and 16 waited); once 9-11 arrived, 9 to 12 left together. The widget above reproduces this whole sequence, including the two opening lines.</p>
 
     <div class="widget" id="w-reorder-sb">
       <div class="widget-head"><span class="widget-title">Reorder sandbox</span><span class="badge">interactive</span></div>
@@ -1143,7 +1148,7 @@ reorder seqn dynfield at mbuf offset 92
           <button class="btn small" type="button" id="rs-rand">insert next 8, shuffled</button>
           <button class="btn small" type="button" id="rs-reset">reset</button>
         </div>
-        <svg viewBox="0 0 650 210" role="img" aria-label="Reorder sandbox"></svg>
+        <div class="scroll-x"><svg viewBox="0 0 650 210" role="img" aria-label="Reorder sandbox" style="min-width:540px"></svg></div>
       </div>
     </div>
     <p class="w-note">Try: uncheck <code>min_seqn_set</code>, insert 5 then 3 (3 is late); insert far ahead (2 &times; size or more); with size 4, insert enough early packets that the ready buffer (size - 1 slots) fills, and you get <code>ENOSPC</code>. "Insert next 8, shuffled" swaps neighbours and sometimes loses one packet, like a real worker pool.</p>
@@ -1167,28 +1172,45 @@ rte_soring_init(r, &amp;prm);
 
     <!-- ===================================================== 14 -->
     <h2 id="samples"><span class="sec-num">14</span>The shipped samples: distributor and packet_ordering</h2>
-    <p>DPDK ships both libraries in full applications. They need more memory than this chapter's programs: <code>dpdk-distributor</code> creates a large pool per port and needs 5 lcores (main, RX, distributor, TX and at least one worker), so on 4 vCPUs it uses <code>--lcores='(0-4)@(0-3)'</code> to map 5 lcores onto 4 CPUs. <code>dpdk-packet_ordering</code> numbers packets on RX, spreads them over workers through a ring, and reorders them on TX.</p>
+    <p>DPDK ships both libraries in full applications. They need more memory than this chapter's programs: <code>dpdk-distributor</code> creates a large pool per port. By default it needs 5 lcores (main, RX, distributor, TX and at least one worker). Its <code>-c</code> option runs RX and the distributor on one lcore (<code>examples/distributor/main.c</code>, <code>enable_lcore_rx_distributor</code>), so 4 lcores are enough: <code>-l 0-3 ... -- -c -p 0x3</code> fits this 4-vCPU VM without oversubscription. For comparison, <code>run.sh</code> also runs the default mode with <code>--lcores='(0-4)@(0-3)'</code>, which maps 5 lcores onto 4 CPUs so that two of them time-share one CPU. <code>dpdk-packet_ordering</code> numbers packets on RX, spreads them over workers through a ring, and reorders them on TX.</p>
     <div class="terminal">
       <div class="term-bar"><span class="title">code/expected_output.txt (section 7, abridged)</span></div>
-<pre><span class="prompt">$ </span><span class="cmd">$DPDK_SRC/build/examples/dpdk-distributor --lcores='(0-4)@(0-3)' --no-pci --no-huge -m 640 --file-prefix=ch15-sdist --vdev=net_null0 --vdev=net_null1 -- -p 0x3</span>
+<pre><span class="prompt">$ </span><span class="cmd">$DPDK_SRC/build/examples/dpdk-distributor -l 0-3 --no-pci --no-huge -m 640 --file-prefix=ch15-sdistc --vdev=net_null0 --vdev=net_null1 -- <span class="hl">-c</span> -p 0x3</span>
 <span class="dim">POWER: Env isn't set yet!
 POWER: Unable to set Power Management Environment for lcore 1
 Library initialization failed on core 1</span>
+Rx on core 1
+Tx on core 2
+Core 3 acting as worker core.
+Core 1 doing packet RX and Distributor.
+RX Thread:
+ - Received:     9.05
+ - Returned:     9.05
+ - Enqueued:     9.05
+ - Dropped:      <span class="ok">0.00</span>
+TX thread:
+ - Transmitted:  9.05
+Worker 00 Pkts:  9.05. Bursts(1-8): 0 0 0 0 0 0 0 1130809
+Core 1 exiting rx task.
+Core 2 exiting tx task.
+<span class="err">[exit status 137]</span>
+
+<span class="prompt">$ </span><span class="cmd">$DPDK_SRC/build/examples/dpdk-distributor --lcores='(0-4)@(0-3)' --no-pci --no-huge -m 640 --file-prefix=ch15-sdist --vdev=net_null0 --vdev=net_null1 -- -p 0x3</span>
 Distributor on core 1
 Rx on core 2
 Tx on core 3
 Core 4 acting as worker core.
 RX Thread:
- - Received:    43.31
- - Enqueued:     3.46
- - Dropped:     39.85
+ - Received:    46.05
+ - Enqueued:     6.12
+ - Dropped:     <span class="hl">39.93</span>
 Distributor thread:
- - In:           3.46
- - Returned:     3.46
- - Sent:         3.46
+ - In:           6.12
+ - Returned:     6.12
+ - Sent:         6.12
 TX thread:
- - Transmitted:  3.46
-Worker 00 Pkts:  3.46. Bursts(1-8): 0 0 0 0 0 0 0 432453
+ - Transmitted:  6.12
+Worker 00 Pkts:  6.12. Bursts(1-8): 0 0 0 0 0 0 0 765126
 
 <span class="prompt">$ </span><span class="cmd">$DPDK_SRC/build/examples/dpdk-packet_ordering -l 0-3 --no-pci --no-huge -m 384 --file-prefix=ch15-po --vdev=net_null0 --vdev=net_null1 -- -p 0x3</span>
 REORDERAPP: worker_thread() started on lcore 1
@@ -1196,19 +1218,19 @@ REORDERAPP: worker_thread() started on lcore 2
 REORDERAPP: send_thread() started on lcore 3
 REORDERAPP: rx_thread() started on lcore 0
 RX thread stats:
- - Pkts rxd:				28093760
+ - Pkts rxd:				34240160
 Worker thread stats:
- - Pkts enqd to tx ring:		12938009
- - Pkts enq to tx failed:		15155751
+ - Pkts enqd to tx ring:		13798203
+ - Pkts enq to tx failed:		20441957
 TX stats:
- - Ro Pkts transmitted:			12873056
- - Pkts transmitted w/o reorder:	60768
+ - Ro Pkts transmitted:			13733152
+ - Pkts transmitted w/o reorder:	61536
 
 <span class="prompt">$ </span><span class="cmd">$DPDK_SRC/build/examples/dpdk-packet_ordering ... -m 256 ...</span>
 <span class="err">EAL: Error - exiting with code: 1
 Cannot allocate memory</span></pre>
     </div>
-    <p class="output-caption">The distributor sample's power-management messages are harmless on a VM (no cpufreq). Its counters are millions of packets since the previous report, not averages over the run: <code>examples/distributor/main.c</code> prints the difference from the last report divided by 10<sup>6</sup> once per second (and once more at exit, which is the report shown), so they read as Mpps for that last interval. The burst histogram is reset at each report too. In that last interval the single worker took 3.46 million packets and every handover was a full burst of 8 (432453 bursts of size 8). With 5 lcores time-sharing 4 CPUs, RX drops most of what <code>net_null</code> offers. <code>packet_ordering</code> runs with 384 MB and fails with 256 MB, as the plan for this chapter recorded. Its "w/o reorder" counter is packets that <code>rte_reorder</code> refused (late or out of window) and that were sent unordered instead of being dropped.</p>
+    <p class="output-caption">The distributor sample's power-management messages are harmless on a VM (no cpufreq). Its counters are millions of packets since the previous report, not averages over the run: <code>examples/distributor/main.c</code> prints the difference from the last report divided by 10<sup>6</sup> once per second (and once more at a clean exit, which is the report shown for the second run), so they read as Mpps for that last interval. The burst histogram is reset at each report too. With <code>-c</code> (first run) the single worker took 9.05 million packets in the last interval, every handover a full burst of 8, and RX dropped nothing: the combined lcore polls the ports only as fast as the distributor can hand packets out (on a real NIC the excess would stay in the NIC and show up as <code>imissed</code>). In <code>-c</code> mode the sample did not exit after SIGINT here: the RX and TX lcores report "exiting", but the main lcore keeps waiting for an lcore that never returns, so it never prints a final report and <code>timeout -k 5</code> kills it (exit status 137); <code>run.sh</code> therefore shows the last periodic report. The default 5-lcore mode on 4 CPUs (second run) exits cleanly, but delivers only 6.12 million packets per second and its RX lcore counts 39.93 million drops: RX receives packets it cannot push into the distributor's ring in time, partly because it shares a CPU with another lcore. Those drops are mostly an artefact of oversubscribing the CPUs, not a property of the distributor. <code>packet_ordering</code> runs with 384 MB and fails with 256 MB, as the plan for this chapter recorded. Its "w/o reorder" counter is packets that <code>rte_reorder</code> refused (late or out of window) and that were sent unordered instead of being dropped.</p>
 
     <!-- ===================================================== 15 -->
     <h2 id="compare"><span class="sec-num">15</span>Measured comparison and how to choose</h2>
@@ -1218,19 +1240,19 @@ Cannot allocate memory</span></pre>
 <pre><span class="prompt">$ </span><span class="cmd">./compare.sh</span>
 WORK=200 cycles/packet, 5 runs x 2s each, Mpps delivered to TX
 model (lcores busy)                  median      min      max
-RTC queue-per-lcore (2)               17.36    17.18    17.53   runs: 17.358 17.179 17.225 17.487 17.530
-pipeline RX/2W/TX (4)                 17.35    16.83    17.43   runs: 16.830 17.347 17.433 17.360 17.010
-distributor + 2 workers (3)           13.49    11.18    16.34   runs: 11.177 14.160 12.448 13.490 16.335
+RTC queue-per-lcore (2)               17.78    17.75    17.81   runs: 17.781 17.764 17.779 17.806 17.755
+pipeline RX/2W/TX (4)                 18.26    17.55    18.32   runs: 17.546 18.324 18.312 18.256 17.651
+distributor + 2 workers (3)           14.62    13.07    14.82   runs: 14.622 14.689 13.070 14.824 14.563
 
 Pointer compression on the pipeline rings, WORK=0, 7 interleaved pairs:
-pipeline, 8-byte pointers             41.64    27.52    42.59   runs: 42.239 41.660 42.594 31.001 27.515 41.581 41.637
-pipeline, 4-byte compressed           40.16    29.91    53.02   runs: 48.879 51.217 37.029 29.910 40.162 53.017 38.458</pre>
+pipeline, 8-byte pointers             38.98    24.45    42.67   runs: 42.180 41.712 42.666 38.975 25.042 24.748 24.451
+pipeline, 4-byte compressed           28.95    22.73    49.15   runs: 49.152 49.026 44.108 28.951 22.978 22.728 24.920</pre>
     </div>
     <figure class="diagram" id="cmp-chart">
       <div class="scroll-x"><svg viewBox="0 0 700 230" role="img" aria-label="Bar chart of median Mpps with min-max whiskers for each model" style="min-width:560px"></svg></div>
       <figcaption><span class="fig-num"></span>Median Mpps (5 runs per model, 7 per compression variant) with min/max whiskers, from <code>code/expected_output.txt</code>. Shared 4-vCPU VM, software PMD, synthetic work: compare the shapes, not the absolute numbers.</figcaption>
     </figure>
-    <p>Per lcore the picture is clearer than in total. RTC delivers 17.4 Mpps with <strong>2</strong> busy lcores (8.7 Mpps each), the pipeline 17.4 Mpps with <strong>4</strong> (4.3 each: RX and TX do no "work"), and the distributor 13.5 Mpps with <strong>3</strong>, its single distributor core being the limit and the variance (11.2 to 16.3) showing how sensitive it is to scheduling. The work stage itself costs the same everywhere; what differs is how many cores are spent on moving packets around.</p>
+    <p>Per lcore the picture is clearer than in total. RTC delivers 17.8 Mpps with <strong>2</strong> busy lcores (8.9 Mpps each), the pipeline 18.3 Mpps with <strong>4</strong> (4.6 each: RX and TX do no "work"), and the distributor 14.6 Mpps with <strong>3</strong>, its single distributor core being the limit (in an earlier capture its runs spread from 11.2 to 16.3 Mpps, showing how sensitive it is to scheduling). The work stage itself costs the same everywhere; what differs is how many cores are spent on moving packets around.</p>
 
     <div class="table-wrap">
       <table class="compact model-grid">
@@ -1250,7 +1272,8 @@ pipeline, 4-byte compressed           40.16    29.91    53.02   runs: 48.879 51.
     <ul>
       <li><strong>Two lcores poll the same RX queue</strong> (or transmit on one TX queue): random crashes, lost or duplicated mbufs. PMD burst functions have no locks; give each lcore its own queues.</li>
       <li><strong><code>rte_eth_dev_configure()</code> returns -22 with RSS</strong>: <code>rss_hf</code> contains bits the port does not support. Always AND it with <code>dev_info.flow_type_rss_offloads</code>; check <code>rss_key_len == hash_key_size</code> and the algorithm against <code>rss_algo_capa</code>. The ETHDEV log line names the bad field.</li>
-      <li><strong>RSS requested on a port that cannot hash</strong> (<code>net_af_packet</code>, <code>net_tap</code>, many vdevs): with more than one RX queue configure fails. Use <code>RTE_ETH_MQ_RX_NONE</code> when <code>flow_type_rss_offloads == 0</code>.</li>
+      <li><strong>RSS requested on a port that cannot hash</strong> (<code>net_af_packet</code> and many other vdevs): when <code>flow_type_rss_offloads == 0</code> and you ask for RSS with more than one RX queue, configure fails. Use <code>RTE_ETH_MQ_RX_NONE</code> on such ports.</li>
+      <li><strong>Configure succeeding does not mean packets are spread.</strong> <code>net_tap</code> advertises <code>RTE_ETH_RSS_IP | UDP | TCP</code> in <code>flow_type_rss_offloads</code> (<code>drivers/net/tap/rte_eth_tap.c</code>, <code>tap_dev_info()</code>), so multi-queue RSS configure succeeds. But without the tap eBPF RSS program (an <code>rte_flow</code> RSS action, needs tap RSS support built in) it does not steer flows across queues. Count packets per queue before trusting any RSS setup.</li>
       <li><strong>"All my traffic goes to queue 0"</strong>: the RETA was left at all zeros (as <code>net_null</code> starts), the test traffic is one flow (or one tunnel without inner RSS), or <code>rss_hf</code> does not cover the packet type (for example only IPv4 bits set and the traffic is IPv6).</li>
       <li><strong>Testing distribution on <code>net_null</code></strong>: its per-queue counters follow polling, not the RETA. Use <code>net_af_packet</code> fanout or a real NIC.</li>
       <li><strong>The key passed to configure is silently ignored</strong> by some drivers. Read it back with <code>rte_eth_dev_rss_hash_conf_get()</code> and use <code>rte_eth_dev_rss_hash_update()</code>.</li>
@@ -1305,15 +1328,23 @@ one burst per queue: ipackets 128 (= 4 x 32, the RETA is not consulted)</pre>
     </div>
     <div class="exercise">
       <div class="box-title">Exercise 2 <span class="tag medium">medium</span> adjust_tuple to 4 queues</div>
-      <p>For connections from 10.15.2.1 to 203.0.113.9:80, use <code>rte_thash_adjust_tuple()</code> to find four source ports near 40000 that land on four different queues of a 4-queue port (128-entry RETA filled <code>i % 4</code>). Use the check callback to refuse ports you have already handed out, and verify each result with <code>rte_softrss()</code>.</p>
+      <p>For connections from 10.15.2.1 to 203.0.113.9:80, use <code>rte_thash_adjust_tuple()</code> to hand out eight source ports near 40000, two for each queue of a 4-queue port (128-entry RETA filled <code>i % 4</code>). Start every request from port 40000. Use the check callback to refuse ports you have already handed out, print each refusal and the number of attempts, and verify each result with <code>rte_softrss()</code>.</p>
       <details><summary>Hint</summary><p>The callback has the type <code>int (*)(void *userdata, uint8_t *tuple)</code> and returns 1 when the tuple may be used. Pass a few <code>attempts</code> so the library can retry after a refusal.</p></details>
       <details><summary>Solution</summary><p><code>code/solutions/adjust4.c</code>. Its real output:</p>
-<pre>queue 0: source port 39947  hash 0x707ef680  -&gt; RETA[  0] = queue 0
-queue 1: source port 39976  hash 0xee569601  -&gt; RETA[  1] = queue 1
-queue 2: source port 40056  hash 0xd2065702  -&gt; RETA[  2] = queue 2
-queue 3: source port 40027  hash 0x4c2e3783  -&gt; RETA[  3] = queue 3
+<pre>conn 0, queue 0: source port 39947  hash 0x707ef680  -&gt; RETA[  0] = queue 0  (1 attempt)
+conn 1, queue 1: source port 39976  hash 0xee569601  -&gt; RETA[  1] = queue 1  (1 attempt)
+conn 2, queue 2: source port 40056  hash 0xd2065702  -&gt; RETA[  2] = queue 2  (1 attempt)
+conn 3, queue 3: source port 40027  hash 0x4c2e3783  -&gt; RETA[  3] = queue 3  (1 attempt)
+    callback: port 39947 already handed out -&gt; refuse
+conn 4, queue 0: source port 40072  hash 0x707ef680  -&gt; RETA[  0] = queue 0  (2 attempts)
+    callback: port 39976 already handed out -&gt; refuse
+conn 5, queue 1: source port 40107  hash 0xee569601  -&gt; RETA[  1] = queue 1  (2 attempts)
+    callback: port 40056 already handed out -&gt; refuse
+conn 6, queue 2: source port 40187  hash 0xd2065702  -&gt; RETA[  2] = queue 2  (2 attempts)
+    callback: port 40027 already handed out -&gt; refuse
+conn 7, queue 3: source port 40152  hash 0x4c2e3783  -&gt; RETA[  3] = queue 3  (2 attempts)
 program this key into the NIC (rte_eth_dev_rss_hash_update), first bytes: 6d 5a 56 da</pre>
-      <p>The RETA index is always the one asked for. The ports themselves depend on <code>rte_rand()</code>: <code>rte_thash_add_helper()</code> rewrites the key bits under the helper with a randomly chosen LFSR, even when you start from a fixed key. The solution calls <code>rte_srand(1515)</code> first so its output is repeatable; remove that call and the ports (and the hashes) change on every run.</p></details>
+      <p>The RETA index is always the one asked for. The first request for each queue is accepted at once. The second request for the same queue starts from the same tuple, so the library first lands on the port already handed out: the callback refuses it, <code>rte_thash_adjust_tuple()</code> increments the free bits of the sub-tuple and adjusts again, and the second attempt gives a new port with the same hash low bits (same RETA index; in this run even the full 32-bit hash comes out identical). <code>attempts</code> is capped by the library at <code>1 &lt;&lt; (16 - 7) = 512</code> here. The ports themselves depend on <code>rte_rand()</code>: <code>rte_thash_add_helper()</code> rewrites the key bits under the helper with a randomly chosen LFSR, even when you start from a fixed key. The solution calls <code>rte_srand(1515)</code> first so its output is repeatable; remove that call and the ports (and the hashes) change on every run.</p></details>
     </div>
     <div class="exercise">
       <div class="box-title">Exercise 3 <span class="tag easy">easy</span> two vs three queues</div>
@@ -1378,11 +1409,11 @@ program this key into the NIC (rte_eth_dev_rss_hash_update), first bytes: 6d 5a 
 <script>
 /* measured by compare.sh, see code/expected_output.txt section 8 */
 window.CH15_CMP = [
-  { label: 'RTC queue-per-lcore (2 lcores)', med: 17.36, min: 17.18, max: 17.53, c: 'c1' },
-  { label: 'pipeline RX/2W/TX (4 lcores)', med: 17.35, min: 16.83, max: 17.43, c: 'c5' },
-  { label: 'distributor + 2 workers (3)', med: 13.49, min: 11.18, max: 16.34, c: 'c2' },
-  { label: 'pipeline, WORK=0, 8-byte', med: 41.64, min: 27.52, max: 42.59, c: 'c3' },
-  { label: 'pipeline, WORK=0, compressed', med: 40.16, min: 29.91, max: 53.02, c: 'c6' }
+  { label: 'RTC queue-per-lcore (2 lcores)', med: 17.78, min: 17.75, max: 17.81, c: 'c1' },
+  { label: 'pipeline RX/2W/TX (4 lcores)', med: 18.26, min: 17.55, max: 18.32, c: 'c5' },
+  { label: 'distributor + 2 workers (3)', med: 14.62, min: 13.07, max: 14.82, c: 'c2' },
+  { label: 'pipeline, WORK=0, 8-byte', med: 38.98, min: 24.45, max: 42.67, c: 'c3' },
+  { label: 'pipeline, WORK=0, compressed', med: 28.95, min: 22.73, max: 49.15, c: 'c6' }
 ];
 </script>
 <script src="chapter15.js"></script>

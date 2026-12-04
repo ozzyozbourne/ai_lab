@@ -385,21 +385,32 @@
       nameEl.textContent = 'rte_get_ptype_name(): "' + (names.length ? names.join(' ') + ' ' : 'UNKNOWN') + '"';
       var inner = v & 0x0fff0000, tun = v & 0xf000;
       warn.textContent = (inner && !tun) ? 'Inconsistent: INNER_* bits without a TUNNEL_* bit. This is the 26.11 IPv4/ICMP case: protocol 1 equals RTE_VXLAN_GPE_TYPE_IPV4, so the ICMP message was decoded as an "inner" IPv4 header. Treat such a value as untrustworthy.' : '';
-      // layered drawing
+      // layered drawing: each box is sized from its own label, so long
+      // names (TUNNEL VXLAN, L3 IPV6 EXT UNKNOWN, reserved values) never
+      // spill into the neighbouring box. The viewBox grows if needed.
       S.clear(svg);
-      var x = 8;
-      var W = { l2: 92, l3: 92, l4: 80, tun: 86, il2: 92, il3: 92, il4: 80 };
+      var x = 8, GAP = 4, PAD = 14;
+      var MINW = { l2: 88, l3: 88, l4: 76, tun: 82, il2: 88, il3: 88, il4: 76 };
+      var outerEnd = 8;
       if (!layers.length) S.text(svg, 330, 40, 'no layer recognised (RTE_PTYPE_UNKNOWN)', 'svg-label center muted');
       layers.forEach(function (l) {
-        var w = W[l[0]], inn = l[0].charAt(0) === 'i';
-        S.rect(svg, x, inn ? 24 : 14, w - 4, inn ? 34 : 54, 'svg-box ' + PT_CLASS[l[0]] + (inn ? ' dashed' : ''));
-        S.text(svg, x + (w - 4) / 2, inn ? 42 : 42, l[1].replace(/^INNER_/, 'in ').replace(/_/g, ' '), 'svg-label center small');
-        x += w;
+        var inn = l[0].charAt(0) === 'i';
+        var label = l[1].replace(/^INNER_/, 'in ').replace(/_/g, ' ');
+        var rect = S.rect(svg, x, inn ? 24 : 14, MINW[l[0]], inn ? 34 : 54, 'svg-box ' + PT_CLASS[l[0]] + (inn ? ' dashed' : ''));
+        var txt = S.text(svg, 0, 42, label, 'svg-label center small');
+        var tw = 0;
+        try { tw = txt.getComputedTextLength(); } catch (e) { tw = 0; }
+        if (!tw) tw = label.length * 6.8; // not rendered yet: 11px font estimate
+        var w = Math.max(MINW[l[0]], Math.ceil(tw) + PAD);
+        rect.setAttribute('width', w);
+        txt.setAttribute('x', x + w / 2);
+        x += w + GAP;
+        if (!inn) outerEnd = x;
       });
-      if (inner) {
-        var start = 8; layers.forEach(function (l) { if (l[0].charAt(0) !== 'i') start += W[l[0]]; });
-        if (start < x) S.text(svg, (start + x) / 2, 10, 'inner (encapsulated) headers', 'svg-label center small muted');
-      }
+      var vbW = Math.max(660, x + 4);
+      svg.setAttribute('viewBox', '0 0 ' + vbW + ' 70');
+      svg.style.minWidth = Math.round(vbW * 0.85) + 'px';
+      if (inner && outerEnd < x) S.text(svg, (outerEnd + x - GAP) / 2, 10, 'inner (encapsulated) headers', 'svg-label center small muted');
     }
     inp.addEventListener('input', draw);
     inp.value = '0x01113211';

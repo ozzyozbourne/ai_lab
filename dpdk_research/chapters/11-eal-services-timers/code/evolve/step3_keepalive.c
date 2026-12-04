@@ -222,8 +222,10 @@ main(int argc, char **argv)
 	rte_timer_subsystem_init();
 	rte_timer_init(&ka_tim);
 	rte_timer_init(&stop_tim);
-	rte_timer_reset(&ka_tim, hz / 1000 * ka_ms, PERIODICAL, rte_lcore_id(), ka_ping, ka);
-	rte_timer_reset(&stop_tim, seconds * hz + hz / 10, SINGLE, rte_lcore_id(), stop_cb, NULL);
+	app_check(rte_timer_reset(&ka_tim, hz / 1000 * ka_ms, PERIODICAL, rte_lcore_id(),
+				  ka_ping, ka), "rte_timer_reset(ka)");
+	app_check(rte_timer_reset(&stop_tim, seconds * hz + hz / 10, SINGLE, rte_lcore_id(),
+				  stop_cb, NULL), "rte_timer_reset(stop)");
 	printf("keepalive: ping every %u ms; a core is declared dead after 3 pings without a mark\n",
 	       ka_ms);
 

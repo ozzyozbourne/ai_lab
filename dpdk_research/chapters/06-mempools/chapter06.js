@@ -229,7 +229,8 @@
       steps.forEach(function (st, k) { if (predicts[k]) { if (a === 'new') st.predict = predicts[k]; else delete st.predict; } });
       thrL.style.display = thrT.style.display = a === 'old' ? '' : 'none';
       CJ.$$('[data-alg]', root).forEach(function (b) { b.setAttribute('aria-pressed', b.getAttribute('data-alg') === a ? 'true' : 'false'); });
-      stepper.go(stepper.index);
+      /* restart the trace so the new mode can be stepped from the beginning */
+      stepper.go(0);
     }
     CJ.$$('[data-alg]', root).forEach(function (b) { b.addEventListener('click', function () { setAlg(b.getAttribute('data-alg')); }); });
     setAlg('new');
@@ -284,8 +285,10 @@
     }
     function spawn(i, up, n) {
       var x = cols[i].x + 45;
+      /* keep at most one labelled ring-call block per lcore so labels never stack */
+      tokens = tokens.filter(function (t) { if (t.i === i) { t.p.remove(); return false; } return true; });
       var p = S.packet(tokG, x, up ? 64 : CY, 30, 14, 'c5', String(n));
-      tokens.push({ p: p, x: x, y0: up ? 64 : CY, y1: up ? CY : 64, t: 0 });
+      tokens.push({ i: i, p: p, x: x, y0: up ? 64 : CY, y1: up ? CY : 64, t: 0 });
     }
     function tick() {
       /* one "burst time": Rx gets a burst; Tx puts the burst it got earlier */
@@ -350,6 +353,14 @@
    * Widget 3: pool memory map (layout rules of rte_mempool_calc_obj_size()
    * and the default populate helper)
    * ==================================================================== */
+  /* label cells of phone-stacked tables with their column header */
+  Array.prototype.forEach.call(document.querySelectorAll('table.stack-sm'), function (t) {
+    var hs = Array.prototype.map.call(t.querySelectorAll('thead th'), function (h) { return h.textContent.trim(); });
+    Array.prototype.forEach.call(t.querySelectorAll('tbody tr'), function (tr) {
+      Array.prototype.forEach.call(tr.querySelectorAll('td'), function (td, k) { if (hs[k]) td.setAttribute('data-label', hs[k]); });
+    });
+  });
+
   function gcd(a, b) { while (b) { var t = a % b; a = b; b = t; } return a; }
   function layout(elt, spread, cacheAlign) {
     var hdr = cacheAlign ? 64 : 24;                 /* sizeof(struct rte_mempool_objhdr) = 24 */

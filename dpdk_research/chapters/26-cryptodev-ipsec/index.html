@@ -37,6 +37,11 @@
   svg .cov-d { fill: color-mix(in srgb, var(--c4) 40%, var(--surface)); }
   svg .cov-none { fill: var(--surface-2); }
   svg .cell.sel { stroke: var(--accent); stroke-width: 2; }
+/* ch26: the async widget's queue-pair slots carry both .svg-slot and a
+   .svg-fill-cN class; course.css's .svg-slot fill comes later and would win,
+   so restate the queued/done colours with higher specificity here. */
+#w-async .svg-slot.svg-fill-c3 { fill: var(--c3); }
+#w-async .svg-slot.svg-fill-c2 { fill: var(--c2); }
 </style>
 </head>
 <body>
@@ -174,7 +179,7 @@
 
     <div class="code-block">
       <div class="code-head"><span class="file">code/crypto_caps.c</span><span class="lang">C</span></div>
-<pre data-lines data-start="188"><code class="language-c">		/* The capability array ends with an entry whose op is UNDEFINED
+<pre data-lines data-start="212"><code class="language-c">		/* The capability array ends with an entry whose op is UNDEFINED
 		 * (RTE_CRYPTODEV_END_OF_CAPABILITIES_LIST). */
 		printf(&quot;  capabilities:\n&quot;);
 		for (const struct rte_cryptodev_capabilities *c = info.capabilities;
@@ -209,7 +214,7 @@
     <p>For asymmetric transforms the capability entry is <code>struct rte_cryptodev_asymmetric_xform_capability</code>: a transform type, an <code>op_types</code> bit mask (sign, verify, encrypt, decrypt, or key-exchange steps for DH) and a union whose member depends on the type. DPDK 26.11 added a dedicated member for RSA, <code>struct rte_crypto_rsa_capa</code> (in <span class="src-path">lib/cryptodev/rte_cryptodev.h</span>): the modulus length range <em>in bytes</em>, the supported padding schemes, the hash algorithms MGF1 may use for OAEP/PSS, and whether you may supply your own PSS salt. The program prints it so that the limits are something you read, not something you remember:</p>
     <div class="code-block">
       <div class="code-head"><span class="file">code/crypto_caps.c</span><span class="lang">C</span></div>
-<pre data-lines data-start="112"><code class="language-c">	case RTE_CRYPTO_ASYM_XFORM_RSA: {
+<pre data-lines data-start="136"><code class="language-c">	case RTE_CRYPTO_ASYM_XFORM_RSA: {
 		/* 26.11: RSA has its own capability struct in the same union */
 		const struct rte_crypto_rsa_capa *r = &amp;x-&gt;rsa_capa;
 		printf(&quot;\n      rsa_capa.modlen            min %u max %u inc %u (bytes; 0 = no limit)\n&quot;,
@@ -292,10 +297,10 @@
 <span class="hl">      rsa_capa.pad_types         0x0f = NONE PKCS1_5 OAEP PSS</span>
 <span class="hl">      rsa_capa.mgf1_hash_algos   0xaa2aa00 = sha1 sha2-224 sha2-256 sha2-384 sha2-512 sha3-224 sha3-256 sha3-384 sha3-512</span>
 <span class="hl">      rsa_capa.pss_explicit_salt false (PMD always generates the salt)</span>
-    asym   modexp   op_types 0x00  modlen 0 (none) bytes
-    asym   modinv   op_types 0x00  modlen 0 (none) bytes
-    asym   dh       op_types 0x07  modlen 0 (none) bytes
-    asym   dsa      op_types 0x0c  modlen 0 (none) bytes
+    asym   modexp   op_types 0x00  modlen no limit
+    asym   modinv   op_types 0x00  modlen no limit
+    asym   dh       op_types 0x07  modlen no limit
+    asym   dsa      op_types 0x0c  modlen no limit
     asym   ecfpm    op_types 0x00
     asym   sm2      op_types 0x0f
     asym   eddsa    op_types 0x0c  hash_algos 0x80020000
@@ -403,7 +408,7 @@ rte_cryptodev_sym_session_free(dev, sess);                                 /* wh
 
     <!-- ===================================================== 5 -->
     <h2 id="chain"><span class="sec-num">5</span>A chained session: AES-CBC + HMAC-SHA1, encrypt-then-MAC</h2>
-    <p>IPsec ESP with AES-CBC and HMAC-SHA1 does two things to every outbound packet: encrypt it, then compute an HMAC over the ciphertext (<span class="key-term">encrypt-then-MAC</span>). Inbound it does the reverse: verify the HMAC, then decrypt. The order is a matter of protocol semantics: the MAC covers the ciphertext, so it must be checked on the ciphertext before that is turned back into plaintext. It does <em>not</em> mean the device saves the decryption work on a forged packet. Cryptodev runs the whole chain, and whether a PMD skips the cipher step after a failed verify is up to the PMD: <code>crypto_openssl</code>'s <code>process_op()</code> calls the auth step and then always calls the cipher step, which only marks the op <code>AUTH_FAILED</code>. In cryptodev that is a chain of two transforms that is a chain of two transforms, and the device must advertise <code>RTE_CRYPTODEV_FF_SYM_OPERATION_CHAINING</code>. Build some chains yourself before reading the code:</p>
+    <p>IPsec ESP with AES-CBC and HMAC-SHA1 does two things to every outbound packet: encrypt it, then compute an HMAC over the ciphertext (<span class="key-term">encrypt-then-MAC</span>). Inbound it does the reverse: verify the HMAC, then decrypt. The order is a matter of protocol semantics: the MAC covers the ciphertext, so it must be checked on the ciphertext before that is turned back into plaintext. It does <em>not</em> mean the device saves the decryption work on a forged packet. Cryptodev runs the whole chain, and whether a PMD skips the cipher step after a failed verify is up to the PMD: <code>crypto_openssl</code>'s <code>process_op()</code> calls the auth step and then always calls the cipher step; a failed verify only sets the op status to <code>AUTH_FAILED</code>. In cryptodev that is a chain of two transforms, and the device must advertise <code>RTE_CRYPTODEV_FF_SYM_OPERATION_CHAINING</code>. Build some chains yourself before reading the code:</p>
 
     <div class="widget" id="w-chain">
       <div class="widget-head"><span class="widget-title">Transform chain builder</span><span class="badge">interactive</span></div>
@@ -440,6 +445,8 @@ rte_cryptodev_sym_session_free(dev, sess);                                 /* wh
 	unsigned sess_sz = rte_cryptodev_sym_get_private_session_size(dev);
 	struct rte_mempool *sess_mp = rte_cryptodev_sym_session_pool_create(
 		&quot;ch26_sess&quot;, 16, sess_sz, 0, 0, rte_socket_id());
+	if (sess_mp == NULL)
+		rte_exit(EXIT_FAILURE, &quot;session pool: %s\n&quot;, rte_strerror(rte_errno));
 	printf(&quot;session private size for %s: %u bytes\n&quot;,
 	       rte_cryptodev_name_get(dev), sess_sz);
 
@@ -452,9 +459,11 @@ rte_cryptodev_sym_session_free(dev, sess);                                 /* wh
 	if (rte_cryptodev_queue_pair_setup(dev, 0, &amp;qp_conf, rte_socket_id()) &lt; 0)
 		rte_exit(EXIT_FAILURE, &quot;queue pair setup failed\n&quot;);
 
-	/* enqueue callbacks must be added after configure */
-	if (rte_cryptodev_add_enq_callback(dev, 0, count_ops,
-					   &amp;ops_seen_by_callback) == NULL)
+	/* enqueue callbacks must be added after configure; keep the handle so
+	 * the callback can be removed again before the device is stopped */
+	struct rte_cryptodev_cb *enq_cb = rte_cryptodev_add_enq_callback(dev, 0,
+					count_ops, &amp;ops_seen_by_callback);
+	if (enq_cb == NULL)
 		printf(&quot;enq callback not available: %s\n&quot;, rte_strerror(rte_errno));
 
 	if (rte_cryptodev_start(dev) &lt; 0)
@@ -472,7 +481,7 @@ rte_cryptodev_sym_session_free(dev, sess);                                 /* wh
     <p>Then the outbound session (zero every transform before filling it: new fields appear between releases and garbage in them is undefined behaviour) and one op over a 64-byte buffer with 20 bytes of room for the digest behind it:</p>
     <div class="code-block">
       <div class="code-head"><span class="file">code/aes_cbc_hmac.c</span><span class="lang">C</span></div>
-<pre data-lines data-hl="152,166,179-187" data-start="147"><code class="language-c">	/* 5. outbound session: CIPHER then AUTH. Zero every xform first. */
+<pre data-lines data-hl="152,166,179-187" data-start="151"><code class="language-c">	/* 5. outbound session: CIPHER then AUTH. Zero every xform first. */
 	struct rte_crypto_sym_xform enc_cipher, enc_auth;
 	memset(&amp;enc_cipher, 0, sizeof(enc_cipher));
 	memset(&amp;enc_auth, 0, sizeof(enc_auth));
@@ -497,13 +506,19 @@ rte_cryptodev_sym_session_free(dev, sess);                                 /* wh
 
 	/* 6. the packet: 64 bytes of data plus room for the digest */
 	struct rte_mbuf *m = rte_pktmbuf_alloc(mbuf_mp);
+	if (m == NULL)
+		rte_exit(EXIT_FAILURE, &quot;mbuf alloc failed\n&quot;);
 	uint8_t *data = (uint8_t *)rte_pktmbuf_append(m, DATA_LEN + DIGEST_LEN);
+	if (data == NULL)
+		rte_exit(EXIT_FAILURE, &quot;mbuf append failed\n&quot;);
 	memcpy(data, plaintext, DATA_LEN);
 	memset(data + DATA_LEN, 0, DIGEST_LEN);
 	printf(&quot;plaintext:  \&quot;%.*s\&quot;\n&quot;, DATA_LEN, plaintext);
 
 	/* 7. the op: everything that changes per packet */
 	struct rte_crypto_op *op = rte_crypto_op_alloc(op_mp, RTE_CRYPTO_OP_TYPE_SYMMETRIC);
+	if (op == NULL)
+		rte_exit(EXIT_FAILURE, &quot;op alloc failed\n&quot;);
 	memcpy(rte_crypto_op_ctod_offset(op, uint8_t *, IV_OFFSET), iv, 16);
 	rte_crypto_op_attach_sym_session(op, enc_sess);
 	op-&gt;sym-&gt;m_src = m;
@@ -555,8 +570,8 @@ plaintext:  &quot;DPDK lookaside crypto: 64 bytes of plaintext, exactly 4 blocks
         <rect class="svg-box c2" x="130" y="20" width="110" height="30"/><text class="svg-label center small mono" x="185" y="35">IV (12 B)</text>
         <text class="svg-label small muted" x="10" y="68">aead.iv.offset = IV_OFFSET (in the xform)</text>
         <rect class="svg-box c5" x="300" y="20" width="140" height="30"/><text class="svg-label center small mono" x="370" y="35">AAD (20 B)</text>
-        <text class="svg-label small muted" x="300" y="68">any memory you own: aead.aad.data</text>
-        <text class="svg-label small muted" x="300" y="82">and aead.aad.phys_addr (IOVA for HW)</text>
+        <text class="svg-label small muted" x="450" y="32">any memory you own: aead.aad.data</text>
+        <text class="svg-label small muted" x="450" y="46">and aead.aad.phys_addr (IOVA for HW)</text>
         <rect class="svg-box c7" x="10" y="110" width="60" height="34"/><text class="svg-label center small" x="40" y="127">headroom</text>
         <rect class="svg-box c3" x="70" y="110" width="400" height="34"/><text class="svg-label center small" x="270" y="127">aead.data.offset .. +length: plaintext in, ciphertext out (60 B)</text>
         <rect class="svg-box c4" x="470" y="110" width="110" height="34"/><text class="svg-label center small mono" x="525" y="127">tag (16 B)</text>
@@ -683,6 +698,8 @@ capability check: AES-GCM key 16, tag 16, aad 20, iv 12 -&gt; OK
 
 	uint8_t result[sizeof(mod)] = { 0 };
 	struct rte_crypto_op *op = rte_crypto_op_alloc(opmp, RTE_CRYPTO_OP_TYPE_ASYMMETRIC);
+	if (op == NULL)
+		rte_exit(EXIT_FAILURE, &quot;op alloc failed\n&quot;);
 	rte_crypto_op_attach_asym_session(op, sess);
 	op-&gt;asym-&gt;modex.base = (rte_crypto_uint){ .data = base, .length = sizeof(base) };
 	/* result.length is the buffer size going in, the real length coming out */
@@ -733,23 +750,23 @@ MODINV status=0
 <pre><span class="prompt">$ </span><span class="cmd">dpdk-test-crypto-perf -l 0-1 --no-pci --no-huge -m 256 --file-prefix=ch26-perf --vdev=crypto_openssl0 -- --ptest throughput --devtype crypto_openssl --optype cipher-then-auth --cipher-algo aes-cbc --cipher-op encrypt --cipher-key-sz 16 --cipher-iv-sz 16 --auth-algo sha1-hmac --auth-op generate --auth-key-sz 64 --digest-sz 12 --buffer-sz 64,256,1024,2048 --total-ops 100000 --burst-sz 32 --silent   (x5)</span>
 one raw run:
     lcore id    Buf Size  Burst Size    Enqueued    Dequeued  Failed Enq  Failed Deq        MOps        Gbps  Cycles/Buf
-           1          64          32      100000      100000           0           0    1.450141    0.742472     1861.89
-           1         256          32      100000      100000           0           0    1.137820    2.330255     2372.96
-           1        1024          32      100000      100000           0           0    0.596969    4.890373     4522.85
-           1        2048          32      100000      100000           0           0    0.367356    6.018755     7349.83
+           1          64          32      100000      100000           0           0    1.452349    0.743603     1859.06
+           1         256          32      100000      100000           0           0    1.135290    2.325075     2378.25
+           1        1024          32      100000      100000           0           0    0.591235    4.843396     4566.71
+           1        2048          32      100000      100000           0           0    0.365339    5.985709     7390.40
 <span class="hl">AES-128-CBC + SHA1-HMAC (cipher-then-auth), 1 worker lcore</span>
    buf B  runs  MOps median (min..max)     Gbps median (min..max)     cycles/buf median
-      64     5  1.456 (1.444..1.457)       0.75 (0.74..0.75)          1855
-     256     5  1.141 (1.120..1.149)       2.34 (2.29..2.35)          2366
-    1024     5  0.600 (0.592..0.603)       4.92 (4.85..4.94)          4499
-    2048     5  0.367 (0.366..0.368)       6.01 (6.00..6.03)          7361
+      64     5  1.451 (1.446..1.460)       0.74 (0.74..0.75)          1861
+     256     5  1.143 (1.134..1.148)       2.34 (2.32..2.35)          2362
+    1024     5  0.600 (0.597..0.603)       4.92 (4.89..4.94)          4497
+    2048     5  0.365 (0.338..0.366)       5.98 (5.54..6.00)          7397
 <span class="prompt">$ </span><span class="cmd">dpdk-test-crypto-perf -l 0-1 --no-pci --no-huge -m 256 --file-prefix=ch26-perf --vdev=crypto_openssl0 -- --ptest throughput --devtype crypto_openssl --optype aead --aead-algo aes-gcm --aead-op encrypt --aead-key-sz 16 --aead-iv-sz 12 --aead-aad-sz 8 --digest-sz 16 --buffer-sz 64,256,1024,2048 --total-ops 100000 --burst-sz 32 --silent   (x5)</span>
 <span class="hl">AES-128-GCM (aead), 1 worker lcore</span>
    buf B  runs  MOps median (min..max)     Gbps median (min..max)     cycles/buf median
-      64     5  6.110 (6.104..6.114)       3.13 (3.13..3.13)          442
-     256     5  5.649 (5.533..5.673)       11.57 (11.33..11.62)       478
-    1024     5  4.254 (4.227..4.260)       34.85 (34.63..34.90)       635
-    2048     5  3.550 (3.495..3.559)       58.16 (57.26..58.31)       761</pre>
+      64     5  6.112 (6.100..6.135)       3.13 (3.12..3.14)          442
+     256     5  5.636 (5.628..5.647)       11.54 (11.53..11.56)       479
+    1024     5  4.250 (4.120..4.270)       34.82 (33.75..34.98)       635
+    2048     5  3.554 (3.456..3.563)       58.23 (56.62..58.38)       760</pre>
     </div>
     <p class="output-caption">AES-GCM is 4 to 10 times faster than CBC + HMAC-SHA1 here: it is a single pass, and OpenSSL uses the AES-NI and carry-less multiply instructions for both halves. CBC encryption is inherently serial and SHA-1 adds a second pass. Small buffers pay a fixed per-op cost (about 1,900 cycles for CBC+HMAC, 450 for GCM), which is why Mops/s drops only 8 to 22% from 64 to 256 bytes while the bytes per op grow four times.</p>
 
@@ -764,10 +781,10 @@ one raw run:
 <span class="dim">SCHEDULER_DRIVER: scheduler_attach_init_worker() line 238: Scheduler crypto_scheduler0 attached worker crypto_null0</span>
 <span class="hl">crypto_scheduler (round-robin, 2 x crypto_null)</span>
    buf B  runs  MOps median (min..max)     Gbps median (min..max)     cycles/buf median
-      64     5  178.161 (121.332..180.767) 91.22 (62.12..92.55)       15
+      64     5  180.319 (150.953..183.617) 92.32 (77.29..94.01)       15
 <span class="hl">crypto_null alone</span>
    buf B  runs  MOps median (min..max)     Gbps median (min..max)     cycles/buf median
-      64     5  287.989 (286.166..296.307) 147.45 (146.52..151.71)    9</pre>
+      64     5  289.641 (253.570..294.129) 148.30 (129.83..150.59)    9</pre>
     </div>
     <p class="output-caption">On the same lcore the scheduler costs about 6 extra cycles per op (15 vs 9) on top of <code>crypto_null</code>: round-robin over two workers that live on the same core gains nothing. The scheduler pays off when the workers are separate hardware queues or, in multi-core mode, separate lcores.</p>
 
@@ -826,7 +843,7 @@ one raw run:
       <li>A <span class="key-term">Security Association</span> (SA), <code>struct rte_ipsec_sa</code>: the state of one direction of one tunnel. You describe it with <code>struct rte_ipsec_sa_prm</code> (an <code>rte_security_ipsec_xform</code> with SPI, salt, direction, mode, replay window, plus the crypto transform and, for tunnel mode, an outer header template), ask <code>rte_ipsec_sa_size(&amp;prm)</code> how big it is (the replay window makes it vary), allocate it, and call <code>rte_ipsec_sa_init()</code>.</li>
       <li>An <code>struct rte_ipsec_session</code>: SA + action type + the cryptodev (or security) session. <code>rte_ipsec_session_prepare()</code> selects the right prepare/process functions for this SA type and stores a back-pointer in the crypto session's opaque data.</li>
     </ul>
-    <p>For outbound SAs lib/ipsec insists on the chain <code>CIPHER</code> then <code>AUTH</code>; for inbound, <code>AUTH</code> then <code>CIPHER</code>; or a single AEAD. Anything else is <code>-EINVAL</code> from <span class="src-path">lib/ipsec/sa.c</span> (try it in the chain builder above). Here is how <code>ipsec_esp.c</code> creates an SA:</p>
+    <p>For outbound SAs lib/ipsec insists on the chain <code>CIPHER</code> then <code>AUTH</code>; for inbound, <code>AUTH</code> then <code>CIPHER</code>; or a single AEAD; or a single <code>AUTH</code> transform with <code>RTE_CRYPTO_AUTH_AES_GMAC</code> (ESP with null encryption and GMAC integrity, RFC 4543). Anything else is <code>-EINVAL</code> from <span class="src-path">lib/ipsec/sa.c</span> (try it in the chain builder above). Here is how <code>ipsec_esp.c</code> creates an SA:</p>
     <div class="code-block">
       <div class="code-head"><span class="file">code/ipsec_esp.c</span><span class="lang">C</span></div>
 <pre data-lines data-start="74"><code class="language-c">	memset(&amp;prm, 0, sizeof(prm));
@@ -1003,9 +1020,9 @@ rte_ipsec_sad_lookup() returned 4 (number of keys with a match)
 <span class="hl">after deleting D, key (200, 10.26.0.1, 10.26.1.1) -&gt; C (spi 200, dip 10.26.0.1)</span>
 
 lookup cost, 5 x 1048576 keys in bursts of 32 (VM, one core):
-<span class="hl">  median 15.5 ns/key (min 15.4, max 15.8); 5242880 hits of 5242880</span></pre>
+<span class="hl">  median 15.5 ns/key (min 15.5, max 15.7); 5242880 hits of 5242880</span></pre>
     </div>
-    <p class="output-caption">The four keys with SPI 200 resolve to B, C, D depending on how many address fields match. SPI 300 has no SA: drop. Deleting D makes the same key fall back to C. A lookup cost a median of 15.5 ns (min 15.4, max 15.8, 5 runs) in bursts of 32 in this capture. On this shared VM the figure moves with the load from other processes, so treat it as an order of magnitude, not a benchmark.</p>
+    <p class="output-caption">The four keys with SPI 200 resolve to B, C, D depending on how many address fields match. SPI 300 has no SA: drop. Deleting D makes the same key fall back to C. A lookup cost a median of 15.5 ns (min 15.5, max 15.7, 5 runs) in bursts of 32 in this capture. On this shared VM the figure moves with the load from other processes, so treat it as an order of magnitude, not a benchmark.</p>
 
     <p>The prebuilt-from-source benchmark agrees. <code>dpdk-test-sad</code> fills the three tables with random rules (90% SPI-only, 9% SPI+DIP, 1% SPI+DIP+SIP by default) and looks up a million tuples:</p>
     <div class="terminal" data-copy>
@@ -1017,39 +1034,39 @@ lookup cost, 5 x 1048576 keys in bursts of 32 (VM, one core):
 <span class="dim">generate random values in tuples table</span>
 Rules total: 3000
 Configured rules distribution SPI/SPI_DIP/SIP_DIP_SIP:90/9/1
-SPI only rules: 2721
-SPI_DIP  rules: 250
-SPI_DIP_SIP rules: 29
+SPI only rules: 2694
+SPI_DIP  rules: 273
+SPI_DIP_SIP rules: 33
 Lookup tuples: 1000000
 Lookup burst size 32
 Configured fraction of random tuples: 0
 Random lookup tuples: 0
-ADD 300 rules, 343.89 cycles/rule, 7851271.71 ADD/sec
-ADD 300 rules, 98.93 cycles/rule, 27292944.27 ADD/sec
-ADD 300 rules, 137.47 cycles/rule, 19640172.64 ADD/sec
-ADD 300 rules, 151.43 cycles/rule, 17829628.00 ADD/sec
-ADD 300 rules, 141.31 cycles/rule, 19107378.75 ADD/sec
-ADD 300 rules, 134.52 cycles/rule, 20071364.85 ADD/sec
-ADD 300 rules, 111.36 cycles/rule, 24245689.66 ADD/sec
-ADD 300 rules, 130.58 cycles/rule, 20676979.63 ADD/sec
-ADD 300 rules, 135.72 cycles/rule, 19893899.20 ADD/sec
-ADD 300 rules, 130.23 cycles/rule, 20732019.45 ADD/sec
-<span class="hl">Average lookup cycles 37.60, lookups/sec: 71809263.11</span>
-DEL 300 rules, 138.28 cycles/rule, 19525600.23 DEL/sec
-DEL 300 rules, 99.39 cycles/rule, 27164799.79 DEL/sec
-DEL 300 rules, 106.88 cycles/rule, 25261976.05 DEL/sec
-DEL 300 rules, 98.17 cycles/rule, 27502376.75 DEL/sec
-DEL 300 rules, 100.16 cycles/rule, 26956869.01 DEL/sec
-DEL 300 rules, 92.99 cycles/rule, 29036420.99 DEL/sec
-DEL 300 rules, 92.89 cycles/rule, 29067681.05 DEL/sec
-DEL 300 rules, 93.12 cycles/rule, 28994845.36 DEL/sec
-DEL 300 rules, 91.75 cycles/rule, 29426723.82 DEL/sec
-DEL 300 rules, 96.31 cycles/rule, 28033501.77 DEL/sec
+ADD 300 rules, 493.51 cycles/rule, 5470976.81 ADD/sec
+ADD 300 rules, 114.63 cycles/rule, 23554728.39 ADD/sec
+ADD 300 rules, 126.99 cycles/rule, 21262074.76 ADD/sec
+ADD 300 rules, 102.57 cycles/rule, 26324341.89 ADD/sec
+ADD 300 rules, 152.49 cycles/rule, 17705692.05 ADD/sec
+ADD 300 rules, 123.83 cycles/rule, 21803499.33 ADD/sec
+ADD 300 rules, 129.86 cycles/rule, 20791621.75 ADD/sec
+ADD 300 rules, 129.49 cycles/rule, 20851567.73 ADD/sec
+ADD 300 rules, 133.50 cycles/rule, 20224719.10 ADD/sec
+ADD 300 rules, 139.63 cycles/rule, 19336357.13 ADD/sec
+<span class="hl">Average lookup cycles 36.56, lookups/sec: 73851336.82</span>
+DEL 300 rules, 126.03 cycles/rule, 21422903.99 DEL/sec
+DEL 300 rules, 90.34 cycles/rule, 29887093.20 DEL/sec
+DEL 300 rules, 94.19 cycles/rule, 28666477.92 DEL/sec
+DEL 300 rules, 86.76 cycles/rule, 31120331.95 DEL/sec
+DEL 300 rules, 96.37 cycles/rule, 28017986.86 DEL/sec
+DEL 300 rules, 91.27 cycles/rule, 29583637.69 DEL/sec
+DEL 300 rules, 89.41 cycles/rule, 30196838.65 DEL/sec
+DEL 300 rules, 93.36 cycles/rule, 28920308.48 DEL/sec
+DEL 300 rules, 92.54 cycles/rule, 29176572.29 DEL/sec
+DEL 300 rules, 92.01 cycles/rule, 29343573.40 DEL/sec
 
 --- 5 runs, lookup cost only ---
-<span class="hl">dpdk-test-sad lookup: median 38.26 cycles/lookup (min 37.82, max 39.78), 5 runs</span></pre>
+<span class="hl">dpdk-test-sad lookup: median 37.35 cycles/lookup (min 36.84, max 58.05), 5 runs</span></pre>
     </div>
-    <p class="output-caption">About 38 cycles per lookup (median of 5 runs), roughly 14 ns at this machine's TSC rate: the same order as <code>ipsec_sad</code>'s measurement. Both are VM numbers on a shared machine. Adding a rule costs 100 to 300 cycles.</p>
+    <p class="output-caption">About 37 cycles per lookup (median of 5 runs), roughly 14 ns at this machine's TSC rate: the same order as <code>ipsec_sad</code>'s measurement. Both are VM numbers on a shared machine. Adding a rule costs about 100 to 150 cycles (the first, cold batch in this capture took about 490).</p>
 
     <h3 id="secgw">The ipsec-secgw packet path</h3>
     <p><code>examples/ipsec-secgw</code> is the full IPsec gateway, and it is mostly libraries you already know from earlier chapters, glued together around cryptodev:</p>
@@ -1113,7 +1130,7 @@ DEL 300 rules, 96.31 cycles/rule, 28033501.77 DEL/sec
         <rect class="svg-box c4" x="200" y="28" width="120" height="40"/><text class="svg-label center small" x="260" y="52">cryptodev qp</text>
         <rect class="svg-box c6" x="390" y="28" width="130" height="40"/><text class="svg-label center small" x="455" y="44">adapter</text><text class="svg-label center small muted" x="455" y="59">(service or HW)</text>
         <rect class="svg-box c5" x="580" y="28" width="130" height="40"/><text class="svg-label center small" x="645" y="44">eventdev queue</text><text class="svg-label center small muted" x="645" y="59">-&gt; worker</text>
-        <path class="svg-arrow c3" d="M120,48 L196,48"/><text class="svg-label small" x="125" y="40">enqueue_burst</text>
+        <path class="svg-arrow c3" d="M120,48 L196,48"/><text class="svg-label center small" x="158" y="37">enqueue</text>
         <path class="svg-arrow c3" d="M320,48 L386,48"/><text class="svg-label small" x="330" y="40">dequeue</text>
         <path class="svg-arrow c5" d="M520,48 L576,48"/><text class="svg-label small" x="525" y="40">NEW</text>
 
@@ -1122,7 +1139,7 @@ DEL 300 rules, 96.31 cycles/rule, 28033501.77 DEL/sec
         <rect class="svg-box c6" x="200" y="122" width="130" height="40"/><text class="svg-label center small" x="265" y="138">adapter port</text><text class="svg-label center small muted" x="265" y="153">or internal port</text>
         <rect class="svg-box c4" x="400" y="122" width="120" height="40"/><text class="svg-label center small" x="460" y="146">cryptodev qp</text>
         <rect class="svg-box c5" x="580" y="122" width="130" height="40"/><text class="svg-label center small" x="645" y="146">next stage queue</text>
-        <path class="svg-arrow c5" d="M120,142 L196,142"/><text class="svg-label small" x="122" y="134">FORWARD event</text>
+        <path class="svg-arrow c5" d="M120,142 L196,142"/><text class="svg-label center small" x="158" y="131">FWD event</text>
         <path class="svg-arrow c3" d="M330,142 L396,142"/>
         <path class="svg-arrow c5" d="M520,142 L576,142"/>
         <text class="svg-label small muted" x="10" y="186">response_info (queue, sched type, flow) comes from session event metadata or the op's private data</text>
@@ -1321,7 +1338,7 @@ services stopped and unmapped from lcore 2 before device stop
 <script src="../../assets/course.js"></script>
 <script>
   /* measured by code/run.sh, parsed from code/expected_output.txt by build_page.py */
-  window.CH26_PERF = {"AES-128-CBC + SHA1-HMAC (cipher-then-auth), 1 worker lcore": [{"buf": 64, "runs": 5, "mops": 1.456, "mops_min": 1.444, "mops_max": 1.457, "gbps": 0.75, "gbps_min": 0.74, "gbps_max": 0.75, "cycles": 1855}, {"buf": 256, "runs": 5, "mops": 1.141, "mops_min": 1.12, "mops_max": 1.149, "gbps": 2.34, "gbps_min": 2.29, "gbps_max": 2.35, "cycles": 2366}, {"buf": 1024, "runs": 5, "mops": 0.6, "mops_min": 0.592, "mops_max": 0.603, "gbps": 4.92, "gbps_min": 4.85, "gbps_max": 4.94, "cycles": 4499}, {"buf": 2048, "runs": 5, "mops": 0.367, "mops_min": 0.366, "mops_max": 0.368, "gbps": 6.01, "gbps_min": 6.0, "gbps_max": 6.03, "cycles": 7361}], "AES-128-GCM (aead), 1 worker lcore": [{"buf": 64, "runs": 5, "mops": 6.11, "mops_min": 6.104, "mops_max": 6.114, "gbps": 3.13, "gbps_min": 3.13, "gbps_max": 3.13, "cycles": 442}, {"buf": 256, "runs": 5, "mops": 5.649, "mops_min": 5.533, "mops_max": 5.673, "gbps": 11.57, "gbps_min": 11.33, "gbps_max": 11.62, "cycles": 478}, {"buf": 1024, "runs": 5, "mops": 4.254, "mops_min": 4.227, "mops_max": 4.26, "gbps": 34.85, "gbps_min": 34.63, "gbps_max": 34.9, "cycles": 635}, {"buf": 2048, "runs": 5, "mops": 3.55, "mops_min": 3.495, "mops_max": 3.559, "gbps": 58.16, "gbps_min": 57.26, "gbps_max": 58.31, "cycles": 761}], "crypto_scheduler (round-robin, 2 x crypto_null)": [{"buf": 64, "runs": 5, "mops": 178.161, "mops_min": 121.332, "mops_max": 180.767, "gbps": 91.22, "gbps_min": 62.12, "gbps_max": 92.55, "cycles": 15}], "crypto_null alone": [{"buf": 64, "runs": 5, "mops": 287.989, "mops_min": 286.166, "mops_max": 296.307, "gbps": 147.45, "gbps_min": 146.52, "gbps_max": 151.71, "cycles": 9}], "AES-128-GCM through crypto_scheduler packet-size-distr": [{"buf": 64, "runs": 5, "mops": 5.883, "mops_min": 5.624, "mops_max": 5.911, "gbps": 3.01, "gbps_min": 2.88, "gbps_max": 3.03, "cycles": 459}, {"buf": 1024, "runs": 5, "mops": 4.149, "mops_min": 4.029, "mops_max": 4.163, "gbps": 33.99, "gbps_min": 33.0, "gbps_max": 34.11, "cycles": 651}]};
+  window.CH26_PERF = {"AES-128-CBC + SHA1-HMAC (cipher-then-auth), 1 worker lcore": [{"buf": 64, "runs": 5, "mops": 1.451, "mops_min": 1.446, "mops_max": 1.46, "gbps": 0.74, "gbps_min": 0.74, "gbps_max": 0.75, "cycles": 1861}, {"buf": 256, "runs": 5, "mops": 1.143, "mops_min": 1.134, "mops_max": 1.148, "gbps": 2.34, "gbps_min": 2.32, "gbps_max": 2.35, "cycles": 2362}, {"buf": 1024, "runs": 5, "mops": 0.6, "mops_min": 0.597, "mops_max": 0.603, "gbps": 4.92, "gbps_min": 4.89, "gbps_max": 4.94, "cycles": 4497}, {"buf": 2048, "runs": 5, "mops": 0.365, "mops_min": 0.338, "mops_max": 0.366, "gbps": 5.98, "gbps_min": 5.54, "gbps_max": 6.0, "cycles": 7397}], "AES-128-GCM (aead), 1 worker lcore": [{"buf": 64, "runs": 5, "mops": 6.112, "mops_min": 6.1, "mops_max": 6.135, "gbps": 3.13, "gbps_min": 3.12, "gbps_max": 3.14, "cycles": 442}, {"buf": 256, "runs": 5, "mops": 5.636, "mops_min": 5.628, "mops_max": 5.647, "gbps": 11.54, "gbps_min": 11.53, "gbps_max": 11.56, "cycles": 479}, {"buf": 1024, "runs": 5, "mops": 4.25, "mops_min": 4.12, "mops_max": 4.27, "gbps": 34.82, "gbps_min": 33.75, "gbps_max": 34.98, "cycles": 635}, {"buf": 2048, "runs": 5, "mops": 3.554, "mops_min": 3.456, "mops_max": 3.563, "gbps": 58.23, "gbps_min": 56.62, "gbps_max": 58.38, "cycles": 760}], "crypto_scheduler (round-robin, 2 x crypto_null)": [{"buf": 64, "runs": 5, "mops": 180.319, "mops_min": 150.953, "mops_max": 183.617, "gbps": 92.32, "gbps_min": 77.29, "gbps_max": 94.01, "cycles": 15}], "crypto_null alone": [{"buf": 64, "runs": 5, "mops": 289.641, "mops_min": 253.57, "mops_max": 294.129, "gbps": 148.3, "gbps_min": 129.83, "gbps_max": 150.59, "cycles": 9}], "AES-128-GCM through crypto_scheduler packet-size-distr": [{"buf": 64, "runs": 5, "mops": 5.881, "mops_min": 5.827, "mops_max": 5.89, "gbps": 3.01, "gbps_min": 2.98, "gbps_max": 3.02, "cycles": 459}, {"buf": 1024, "runs": 5, "mops": 4.133, "mops_min": 4.113, "mops_max": 4.156, "gbps": 33.86, "gbps_min": 33.7, "gbps_max": 34.05, "cycles": 653}]};
   window.CH26_BYTES = {"cbc_ct": "54c7c9ef8abafc5f414a09320b381c21e4e158eaf5d9a2b6c44302b9f861d8c4c406af192ccba417ad81fe9a814d20610b9a31d7295520f3912379d413e0ff49", "cbc_mac": "bb07e9dcffd2b07bd3fb53c9f2a7613ed45be7c3", "cbc_pt": "DPDK lookaside crypto: 64 bytes of plaintext, exactly 4 blocks!!", "esp_inner": "4500003c00000000401163600a1a010a0a1a02141388177000280000736563726574207061796c6f6164206e756d6265722030000000000000000000", "esp": "4500007400010000403254210a1a09010a1a0902000010000000000100000000000000013af07a55ccba8f175e87aad51f9b35d58471aedc7ac0ad56a1b8324ff6940eefbcef68ad71cf9473af9625178fbfdd87838b52a68375d6f6bfe465c07eba892bb4a4ca96e7defe7a53e43a225bf3b767"};
 </script>
 <script src="ch26.js"></script>

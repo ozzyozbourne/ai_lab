@@ -91,7 +91,16 @@ run ./adjust4 -l 0 $EAL -m 64 --file-prefix=ch15-ex2
 
 echo
 echo "=== 7. shipped samples (prebuilt in \$DPDK_SRC/build/examples) ==="
-echo "--- dpdk-distributor: 5 lcores (RX, distributor, TX, 1 worker + main), -m 640; last report ---"
+echo "--- dpdk-distributor -c: RX and distributor on one lcore, 4 lcores on 4 CPUs, -m 640; last report ---"
+echo "\$ dpdk-distributor -l 0-3 $EAL -m 640 --file-prefix=ch15-sdistc --vdev=net_null0 --vdev=net_null1 -- -c -p 0x3"
+# In -c mode the sample does not finish after SIGINT (the main lcore waits
+# for an lcore that never returns), so timeout's -k 5 kills it with SIGKILL.
+# Print the start-up lines and the last complete periodic report.
+timeout -s INT -k 5 6 stdbuf -oL "$E/dpdk-distributor" -l 0-3 $EAL -m 640 \
+	--file-prefix=ch15-sdistc --vdev=net_null0 --vdev=net_null1 -- -c -p 0x3 2>&1 | filter \
+	| grep -v '^$' | awk 'NR<=14 {print; next} /^RX Thread:/ {blk=""} {blk=blk $0 "\n"} /exiting/ {ex=ex $0 "\n"} END {printf "%s%s", blk_last, ex} /^Worker 00/ {blk_last=blk}'
+echo "[exit status ${PIPESTATUS[0]}]"
+echo "--- dpdk-distributor without -c: 5 lcores (RX, distributor, TX, 1 worker + main) time-sharing 4 CPUs; last report ---"
 echo "\$ dpdk-distributor --lcores='(0-4)@(0-3)' $EAL -m 640 --file-prefix=ch15-sdist --vdev=net_null0 --vdev=net_null1 -- -p 0x3"
 timeout -s INT -k 5 6 stdbuf -oL "$E/dpdk-distributor" --lcores='(0-4)@(0-3)' $EAL -m 640 \
 	--file-prefix=ch15-sdist --vdev=net_null0 --vdev=net_null1 -- -p 0x3 2>&1 | filter \

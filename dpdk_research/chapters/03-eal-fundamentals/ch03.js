@@ -86,7 +86,7 @@ CourseJS.ready(function () {
     item('t-mp', 326, 164, 146, 'dpdk-mp-msg', 'c6');
     item('t-w1', 478, 164, 150, 'dpdk-worker1', 'c1');
     item('t-tel', 326, 188, 146, 'dpdk-telemet-v2', 'c6');
-    item('s-lc', 326, 238, 150, 'lcores 0,1 / control CPUs 2-3', 'c1');
+    item('s-lc', 326, 238, 150, 'lcores 0,1 \u00b7 ctl CPUs 2-3', 'c1');
     item('s-iova', 482, 238, 146, 'IOVA mode: VA', 'c3');
     item('s-heap', 326, 262, 150, '64 MB heap, socket 0', 'c2');
     item('s-tsc', 482, 262, 146, 'TSC: 2.7 GHz', 'c7');
@@ -94,25 +94,25 @@ CourseJS.ready(function () {
     var L = [
       [],
       ['EAL: lib.eal log level changed from info to debug'],
-      ['[<     0.001080>] EAL: Detected lcore 0 as core 0 on NUMA node 0', '... (lcores 1-3 the same way)',
-       '[<     0.000008>] EAL: Detected CPU lcores: 4', '[<     0.000014>] EAL: Detected NUMA nodes: 1'],
-      ['[<     0.000011>] EAL: Cores selected by core list: 0-1', '[<     0.000003>] EAL: lcore 0 mapped to physical core 0',
-       '[<     0.000001>] EAL: lcore 1 mapped to physical core 1', '[<     0.000074>] EAL: Control threads will use cores: 2-3',
+      ['[<     0.001112>] EAL: Detected lcore 0 as core 0 on NUMA node 0', '... (lcores 1-3 the same way)',
+       '[<     0.000009>] EAL: Detected CPU lcores: 4', '[<     0.000014>] EAL: Detected NUMA nodes: 1'],
+      ['[<     0.000011>] EAL: Cores selected by core list: 0-1', '[<     0.000013>] EAL: lcore 0 mapped to physical core 0',
+       '[<     0.000009>] EAL: lcore 1 mapped to physical core 1', '[<     0.000090>] EAL: Control threads will use cores: 2-3',
        '[<     0.000019>] EAL: Detected static linkage of DPDK'],
-      ['[<     0.001383>] EAL: Ask a virtual area of 0x7000 bytes', '[<     0.000013>] EAL: Virtual area found at 0x100000000 (size = 0x7000)'],
-      ['[<     0.000315>] EAL: Multi-process socket /var/run/dpdk/ch03-init/mp_socket'],
-      ['[<     0.000118>] EAL: Probing VFIO support...', '[<     0.000016>] EAL: Module /sys/module/vfio not found! error 2 (No such file or directory)',
-       '[<     0.000001>] EAL: VFIO modules not loaded, skipping VFIO support...'],
-      ['[<     0.000004>] EAL: Bus pci wants IOVA as \'DC\'', '[<     0.000008>] EAL: Bus vdev wants IOVA as \'DC\'',
+      ['[<     0.001428>] EAL: Ask a virtual area of 0x7000 bytes', '[<     0.000016>] EAL: Virtual area found at 0x100000000 (size = 0x7000)'],
+      ['[<     0.000329>] EAL: Multi-process socket /var/run/dpdk/ch03-init/mp_socket'],
+      ['[<     0.000155>] EAL: Probing VFIO support...', '[<     0.000020>] EAL: Module /sys/module/vfio not found! error 2 (No such file or directory)',
+       '[<     0.000009>] EAL: VFIO modules not loaded, skipping VFIO support...'],
+      ['[<     0.000005>] EAL: Bus pci wants IOVA as \'DC\'', '[<     0.000010>] EAL: Bus vdev wants IOVA as \'DC\'',
        '[<     0.000001>] EAL: Buses did not request a specific IOVA mode.',
-       '[<     0.000000>] EAL: Physical addresses are unavailable, selecting IOVA as VA mode.',
-       '[<     0.000000>] EAL: Selected IOVA mode \'VA\''],
-      ['[<     0.000125>] EAL: Setting up physically contiguous memory...', '[<     0.000221>] EAL: Memseg list allocated at socket 0, page size 0x4kB',
-       '[<     0.000017>] EAL: Using memfd for anonymous memory', '[<     0.000001>] EAL: VA reserved for memseg list at 0x1000f6000, size 4000000',
-       '[<     0.000282>] EAL: Added 64M to heap on socket 0'],
-      ['[<     0.100145>] EAL: TSC frequency is ~2700000 KHz', '[<     0.000225>] EAL: Allocated 64 bytes of per-lcore data with a 64-byte alignment'],
-      ['[<     0.000044>] EAL: Main lcore 0 is ready (tid=7f7fdc687a00;cpuset=[0])', '[<     0.000185>] EAL: lcore 1 is ready (tid=7f7fd7ffc6c0;cpuset=[1])'],
-      ['[<     0.000080>] EAL: Allocated 2112 bytes of per-lcore data with a 64-byte alignment', '(no devices to probe: --no-pci and no --vdev)'],
+       '[<     0.000001>] EAL: Physical addresses are unavailable, selecting IOVA as VA mode.',
+       '[<     0.000002>] EAL: Selected IOVA mode \'VA\''],
+      ['[<     0.000169>] EAL: Setting up physically contiguous memory...', '[<     0.000594>] EAL: Memseg list allocated at socket 0, page size 0x4kB',
+       '[<     0.000033>] EAL: Using memfd for anonymous memory', '[<     0.000010>] EAL: VA reserved for memseg list at 0x1000f6000, size 4000000',
+       '[<     0.000294>] EAL: Added 64M to heap on socket 0'],
+      ['[<     0.100170>] EAL: TSC frequency is ~2700000 KHz', '[<     0.000232>] EAL: Allocated 64 bytes of per-lcore data with a 64-byte alignment'],
+      ['[<     0.000154>] EAL: Main lcore 0 is ready (tid=7f8bf1018a00;cpuset=[0])', '[<     0.000249>] EAL: lcore 1 is ready (tid=7f8bec3fc6c0;cpuset=[1])'],
+      ['[<     0.000114>] EAL: Allocated 2112 bytes of per-lcore data with a 64-byte alignment', '(no devices to probe: --no-pci and no --vdev)'],
       ['rte_eal_init() returns 9: the number of EAL arguments', 'hello from core 1', 'hello from core 0']
     ];
     var show = [[], [], [], ['s-lc'], ['config'], ['mp_socket', 't-intr', 't-mp'], [], ['s-iova'],
@@ -182,7 +182,7 @@ CourseJS.ready(function () {
     var NCPU = 4, MAXL = 128;
     var svg = root.querySelector('svg');
     var input = $('map-in');
-    var presets = ['-l 0-3', "--lcores='0,(1-3)@(1,2)'", '-l 2-3 -R', '-l 1-3 --main-lcore 3',
+    var presets = ['-l 0-3', "--lcores='0,(1-3)@(1,2)'", '-l 2-3 -R', '-l 2-3 -R=10', '-l 1-3 --main-lcore 3',
                    "--lcores='0@0,(1,2)@(1-3)'", "--lcores='(0-3)@0'", '-l 0-2 -S 2', "--lcores='0,1@3'", '-l 0-5', '-c 0x6',
                    "--lcores='0-1@2'", "--lcores='0,(1-3)@(1,2)' -R", "--lcores='(0,6)'"];
     presets.forEach(function (p) {
@@ -315,7 +315,7 @@ CourseJS.ready(function () {
        from lib/eal/common/eal_common_options.c (26.11). */
     function analyse(text) {
       var tok = tokenize(text), r = { msgs: [], log: [], lcores: {}, main: null, svc: [], error: null };
-      var lstr = null, mask = null, remap = null, mainOpt = null, svcStr = null, svcMask = null;
+      var lstr = null, mask = null, remap = null, mainOpt = null, svcStr = null, svcMask = null, badRemap = null;
       var i, a;
       function val() { if (a.indexOf('=') > 0) return a.slice(a.indexOf('=') + 1); i++; return tok[i]; }
       for (i = 0; i < tok.length; i++) {
@@ -324,7 +324,14 @@ CourseJS.ready(function () {
         else if (/^-l\S/.test(a)) lstr = a.slice(2);
         else if (a === '-c' || a === '--coremask' || a.indexOf('--coremask=') === 0) mask = val();
         else if (a === '-R' || a === '--remap-lcore-ids') remap = 0;
-        else if (a.indexOf('--remap-lcore-ids=') === 0) remap = +a.split('=')[1];
+        else if (a.indexOf('--remap-lcore-ids=') === 0 || /^-R./.test(a)) {
+          /* -R takes an optional base: -R=10, -R10 or --remap-lcore-ids=10 */
+          var rb = a.indexOf('--') === 0 ? a.slice(a.indexOf('=') + 1) : a.slice(2).replace(/^=/, '');
+          /* strtoul(base 0) as in eal_parse_args(): decimal, 0x hex or 0 octal */
+          var rn = /^0x[0-9a-f]+$/i.test(rb) ? parseInt(rb, 16) : /^0[0-7]*$/.test(rb) ? parseInt(rb, 8) :
+                   /^[1-9][0-9]*$/.test(rb) ? parseInt(rb, 10) : NaN;
+          if (isNaN(rn) || rn >= MAXL) badRemap = rb; else remap = rn;
+        }
         else if (a === '--main-lcore' || a.indexOf('--main-lcore=') === 0) mainOpt = val();
         else if (a === '-S' || a === '--service-corelist' || a.indexOf('--service-corelist=') === 0) svcStr = val();
         else if (a === '-s' || a === '--service-coremask' || a.indexOf('--service-coremask=') === 0) svcMask = val();
@@ -332,6 +339,7 @@ CourseJS.ready(function () {
       }
       try {
         var L = r.log, map = {}, ids, k;
+        if (badRemap != null) throw new Error('invalid lcore base id: ' + badRemap);
         if (lstr != null && mask != null) throw new Error("Options 'coremask' and 'lcores' can't be used at the same time");
         if (svcStr != null && svcMask != null) throw new Error("Options 'service-coremask' and 'service-corelist' can't be used at the same time");
         var manual = lstr != null && (lstr.indexOf('@') >= 0 || lstr.indexOf('(') >= 0);

@@ -52,6 +52,8 @@ rcname(int rc)
 	case -EAGAIN: return "-EAGAIN";
 	case -ENOSPC: return "-ENOSPC";
 	case -EEXIST: return "-EEXIST";
+	case -EADDRINUSE: return "-EADDRINUSE";
+	case -ENOENT: return "-ENOENT";
 	default:
 		snprintf(buf, sizeof(buf), "%d", rc);
 		return buf;

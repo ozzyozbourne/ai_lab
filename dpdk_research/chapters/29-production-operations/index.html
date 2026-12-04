@@ -51,6 +51,10 @@
   .atlas-wrap { max-height: 26rem; overflow: auto; border: 1px solid var(--border); border-radius: 6px; }
   .atlas-wrap table { margin: 0; }
   .atlas-wrap td, .atlas-wrap th { font-size: .82rem; }
+  .atlas-wrap td:last-child { white-space: normal; min-width: 11rem; }
+  .atlas-wrap td:first-child code { white-space: normal; word-break: break-all; }
+  .atlas-wrap td:first-child .small { word-break: break-all; }
+  @media (max-width: 1100px) { .atlas-wrap th:nth-child(4), .atlas-wrap td:nth-child(4) { display: none; } }
   .yes { color: var(--tip); font-weight: 600; } .no { color: var(--pitfall); font-weight: 600; }
   .fz-legend { font-size: .85rem; color: var(--text-muted); }
   .two-col { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 1rem; }
@@ -378,7 +382,7 @@ locked-memory limit (ulimit -l) for this shell: 8192 KiB
     <p>In production a DPDK app is a service. Something starts it at boot, restarts it when it dies, stops it cleanly on shutdown, and limits what it may touch. On most Linux distributions that something is systemd. The unit below is a complete example. It is not installed here, because systemd is not PID 1 on this VM (<code>process_api</code> is), but <code>systemd-analyze verify</code> can still parse and check it offline.</p>
     <div class="code-block">
       <div class="code-head"><span class="file">code/dpdk-app.service</span><span class="lang">systemd</span></div>
-<pre data-lines data-hl="24-28,32,38-46"><code class="language-bash"># SPDX-License-Identifier: BSD-3-Clause
+<pre data-lines data-hl="24-28,31-34,36,42-50"><code class="language-bash"># SPDX-License-Identifier: BSD-3-Clause
 # Chapter 29: a systemd unit for a DPDK service (text: this machine has no
 # systemd as PID 1, so it is only linted with "systemd-analyze verify").
 #
@@ -408,6 +412,10 @@ RuntimeDirectoryMode=0750
 # remove leftovers of a previous instance that died by SIGKILL/OOM/crash
 ExecStartPre=/usr/local/libexec/dpdk-app/prestart.sh dpdk-app /run/dpdk-app/dpdk /dev/hugepages/dpdk-app
 ExecStart=/usr/local/bin/hello_dpdk -l 2-3 --file-prefix=dpdk-app --huge-dir=/dev/hugepages/dpdk-app -a 0000:3b:00.0 -a 0000:3b:00.1 -- --hold 86400
+# open the telemetry socket (and only it) to group dpdkmon once the EAL
+# has created it; "+" runs this one command with full privileges, because
+# User=dpdk may not chgrp to a group it is not a member of (see UMask below)
+ExecStartPost=+/usr/local/libexec/dpdk-app/telemetry_share.sh dpdk-app /run/dpdk-app dpdkmon 30
 # SIGTERM -&gt; the app's handler stops ports and calls rte_eal_cleanup()
 KillSignal=SIGTERM
 TimeoutStopSec=15
@@ -442,8 +450,10 @@ RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6
 # 0007, not 0027: the EAL creates its telemetry socket with the process
 # umask, and connect() needs WRITE permission on the socket. With 0027 the
 # socket is srwxr-x--- and a monitoring group cannot connect (section 8,
-# perms.sh). Hand only that socket to the monitoring group (chgrp), keep
-# mp_socket and the runtime dir closed.
+# perms.sh). UMask alone is not enough: the EAL makes dpdk/ and
+# dpdk/&lt;prefix&gt;/ mode 0700, so ExecStartPost= above (telemetry_share.sh)
+# chgrps + chmods 0750 both directories and chgrps only the telemetry
+# socket; mp_socket keeps group dpdk, so monitoring cannot attach.
 UMask=0007
 
 [Install]
@@ -453,6 +463,7 @@ WantedBy=multi-user.target</code></pre>
     <ul>
       <li><code>RuntimeDirectory=dpdk-app</code>: systemd creates <code>/run/dpdk-app</code> owned by the service user and exports <code>RUNTIME_DIRECTORY</code>. The EAL checks that variable <em>first</em>, even for root (<span class="src-path">lib/eal/unix/eal_filesystem.c</span>), so the runtime files never land in a shared <code>/run/dpdk</code>. By default systemd also deletes the directory when the service stops, which cleans up the runtime files after a crash, but not the hugepage files.</li>
       <li><code>ExecStartPre=prestart.sh</code>: deletes the hugepage files and runtime files that a previous instance left behind when it died by SIGKILL, OOM or a segfault, <em>after</em> proving that no process still uses them.</li>
+      <li><code>ExecStartPost=+telemetry_share.sh</code>: once the EAL has created <code>dpdk_telemetry.v2</code>, opens <code>/run/dpdk-app/dpdk</code> and <code>/run/dpdk-app/dpdk/dpdk-app</code> to group <code>dpdkmon</code> (<code>chgrp</code> + <code>chmod 0750</code>) and hands only the telemetry socket to that group. <code>UMask=0007</code> alone is not enough, because the EAL creates both directories with mode 0700 (section 8 shows the failure and the fix). The <code>+</code> prefix runs just this command with full privileges, since <code>User=dpdk</code> may not <code>chgrp</code> to a group it does not belong to. <code>perms.sh</code> runs the same script.</li>
       <li><code>LimitMEMLOCK=infinity</code>: VFIO DMA mappings pin memory (section 4). <code>LimitCORE=infinity</code> keeps core dumps. Chapter 13's post-mortem lab (<a href="../13-observability-debugging/index.html#core">ch13 &sect;8</a>) shows how to read the packets inside one. With <code>systemd-coredump</code>, also raise <code>ProcessSizeMax=</code>/<code>ExternalSizeMax=</code> in <code>coredump.conf</code>, or large dumps are truncated. Leave hugepages out of dumps (<code>coredump_filter</code>) unless you need them.</li>
       <li><code>CPUAffinity=</code> pins the main thread and every thread it creates to the isolated CPUs. The <code>-l</code> list then pins each lcore to one of them.</li>
       <li><code>Restart=on-failure</code> with <code>StartLimitBurst=5</code> in 600&nbsp;s: restart after a crash, but stop flapping after five crashes so the alert fires (section 11) instead of a silent restart loop.</li>
@@ -494,14 +505,15 @@ exit 0</code></pre>
 <span class="prompt">$ </span><span class="cmd">systemd-analyze verify dpdk-app.service        # as shipped</span>
 dpdk-app.service: Command /usr/local/libexec/dpdk-app/prestart.sh is not executable: No such file or directory
 dpdk-app.service: Command /usr/local/bin/hello_dpdk is not executable: No such file or directory
+dpdk-app.service: Command /usr/local/libexec/dpdk-app/telemetry_share.sh is not executable: No such file or directory
 <span class="err">[exit status 1]</span>
 
 <span class="prompt">$ </span><span class="cmd">systemd-analyze verify &lt;copy with ExecStart paths pointing at this folder&gt;</span>
 [exit status 0]
 
 <span class="prompt">$ </span><span class="cmd">systemd-analyze verify &lt;copy with two typos: Restart=sometimes, LimitMEMLOCK=lots&gt;</span>
-bad.service:34: Failed to parse service restart specifier, ignoring: sometimes
-bad.service:42: Failed to parse resource value, ignoring: lots
+bad.service:38: Failed to parse service restart specifier, ignoring: sometimes
+bad.service:46: Failed to parse resource value, ignoring: lots
 <span class="err">[exit status 0  &lt;- typos are warnings, not errors!]</span>
 
 <span class="prompt">$ </span><span class="cmd">systemd-analyze security --offline=yes dpdk-app.service | tail -4</span>
@@ -513,7 +525,7 @@ bad.service:42: Failed to parse resource value, ignoring: lots
 <span class="hl">### prestart.sh against a primary killed with SIGKILL</span>
 <span class="prompt">$ </span><span class="cmd">timeout -s KILL 3 ./hello_dpdk -l 0 --no-pci -m 32 --file-prefix=ch29-svc --vdev=net_null0 -- --hold 30 &amp;</span>
 <span class="prompt">$ </span><span class="cmd">./prestart.sh ch29-svc          # while it is still running</span>
-<span class="hl">prestart: prefix 'ch29-svc' is still in use by pid(s): 13740 -&gt; refusing to clean</span>
+<span class="hl">prestart: prefix 'ch29-svc' is still in use by pid(s): 13383 -&gt; refusing to clean</span>
 <span class="err">[exit status 1]</span>
 (killed by SIGKILL: no handler ran, no rte_eal_cleanup)
 <span class="prompt">$ </span><span class="cmd">ls /run/dpdk/ch29-svc; ls /dev/hugepages | grep -c ch29-svcmap_</span>
@@ -552,7 +564,7 @@ prestart: stale state for 'ch29-svc': runtime dir present, 16 hugepage file(s)
 prestart: removed; 0 hugepage files left
 [exit status 0]</pre>
     </div>
-    <p class="output-caption">Three things to take away. (1) <code>verify</code> checks more than syntax: it fails because the <code>ExecStart</code> binaries do not exist on this host. With the paths pointed at real files it passes. (2) Typos in values are <em>warnings</em> and the exit status stays 0. A CI lint step must fail on any output, not only on the exit status. (3) A SIGKILLed primary leaves 16 hugepage files behind (32&nbsp;MB) plus its runtime directory. <code>prestart.sh</code> refuses to delete them while the running process still maps them, removes them after the crash, and is idempotent. (4) The EAL also cleans up stale files on its own. By default (<code>--huge-unlink=existing</code>), every primary's <code>rte_eal_init()</code> takes a non-blocking <code>flock()</code> on each <code>*map_*</code> file in its hugepage directory and unlinks every file that no live process holds, <em>whatever its prefix</em> (<code>clear_hugedir()</code> in <span class="src-path">lib/eal/linux/eal_hugepage_info.c</span>). The last part of the output shows this: a normal start under another prefix removed all 16 stale files, and a start with <code>--huge-unlink=never</code> (page reuse) left them in place. So leaked files pin memory only until the next DPDK primary starts on that directory. <code>prestart.sh</code> still matters for the stale runtime directory, for the memory held between the crash and the restart, for a dedicated hugetlbfs mount that nothing else starts on, and for set-ups that use <code>--huge-unlink=never</code>.</p>
+    <p class="output-caption">Four things to take away. (1) <code>verify</code> checks more than syntax: it fails because the <code>ExecStart</code> binaries do not exist on this host. With the paths pointed at real files it passes. (2) Typos in values are <em>warnings</em> and the exit status stays 0. A CI lint step must fail on any output, not only on the exit status. (3) A SIGKILLed primary leaves 16 hugepage files behind (32&nbsp;MB) plus its runtime directory. <code>prestart.sh</code> refuses to delete them while the running process still maps them, removes them after the crash, and is idempotent. (4) The EAL also cleans up stale files on its own. By default (<code>--huge-unlink=existing</code>), every primary's <code>rte_eal_init()</code> takes a non-blocking <code>flock()</code> on each <code>*map_*</code> file in its hugepage directory and unlinks every file that no live process holds, <em>whatever its prefix</em> (<code>clear_hugedir()</code> in <span class="src-path">lib/eal/linux/eal_hugepage_info.c</span>). The last part of the output shows this: a normal start under another prefix removed all 16 stale files, and a start with <code>--huge-unlink=never</code> (page reuse) left them in place. So leaked files pin memory only until the next DPDK primary starts on that directory. <code>prestart.sh</code> still matters for the stale runtime directory, for the memory held between the crash and the restart, for a dedicated hugetlbfs mount that nothing else starts on, and for set-ups that use <code>--huge-unlink=never</code>.</p>
 
     <div class="callout warning"><div class="callout-title">Never "rm -rf /dev/hugepages/*"</div><p>Other DPDK processes on the host (a second instance, a secondary, another team's app) map files in the same directory. Delete only your own prefix's files, and only after checking that no process maps them. That is what <code>prestart.sh</code> does by scanning <code>/proc/*/maps</code> and <code>/proc/*/fd</code>. Better still, give each service its own hugetlbfs mount (section 4), so there is nothing to share.</p></div>
 
@@ -836,7 +848,9 @@ ip link set ens1f0 mtu 9000                      # the VF MTU can never exceed t
     srwxr-xr-x root:root $BASE/dpdk/ch29-perm/mp_socket
     srwxr-xr-x root:UNKNOWN $BASE/dpdk/ch29-perm/dpdk_telemetry.v2
 <span class="err">    monitor: connect failed: Permission denied</span>
-<span class="hl">### 3. service started with umask 007, same chgrp/chmod</span>
+<span class="hl">### 3. service started with umask 007, then the unit's ExecStartPost helper</span>
+<span class="prompt">$ </span><span class="cmd">./telemetry_share.sh ch29-perm $BASE 29030</span>
+telemetry_share: $BASE/dpdk/ch29-perm/dpdk_telemetry.v2 shared with group 29030
     drwxr-x--- root:UNKNOWN $BASE/dpdk
     drwxr-x--- root:UNKNOWN $BASE/dpdk/ch29-perm
     -rw------- root:root $BASE/dpdk/ch29-perm/config
@@ -845,7 +859,7 @@ ip link set ens1f0 mtu 9000                      # the VF MTU can never exceed t
 <span class="ok">    monitor: connected, /eal/params -&gt; {"/eal/params":["./hello_dpdk","-l","0","--no-pci","--no-hug...</span>
     (the monitor can now also reach mp_socket? no: mp_socket kept its root group)</pre>
     </div>
-    <p class="output-caption">Opening the directories to the group is not enough (step 2): with umask 022 the socket is <code>srwxr-xr-x</code>, so the group has no write bit and <code>connect()</code> fails. Starting the service with umask 007 (step 3, or <code>UMask=0007</code> in the unit; <code>code/dpdk-app.service</code> sets exactly that, because the more common <code>UMask=0027</code> would make the socket <code>srwxr-x---</code> and lock the monitoring group out) and handing only the telemetry socket to the monitoring group lets the agent in. <code>mp_socket</code> stays root-only, so no secondary process can attach. (<code>UNKNOWN</code> is the group name of gid 29030, which has no entry in <code>/etc/group</code>.)</p>
+    <p class="output-caption">Opening the directories to the group is not enough (step 2): with umask 022 the socket is <code>srwxr-xr-x</code>, so the group has no write bit and <code>connect()</code> fails. Starting the service with umask 007 (<code>UMask=0007</code> in the unit; <code>code/dpdk-app.service</code> sets exactly that, because the more common <code>UMask=0027</code> would make the socket <code>srwxr-x---</code> and lock the monitoring group out) and then running <code>telemetry_share.sh</code> (step 3; the unit runs it as <code>ExecStartPost=</code>), which opens both directories to the group and hands only the telemetry socket to it, lets the agent in. Both parts are needed: the umask gives the group write permission on the socket, and the helper gives it a path through the two 0700 directories. <code>mp_socket</code> stays root-only, so no secondary process can attach. (<code>UNKNOWN</code> is the group name of gid 29030, which has no entry in <code>/etc/group</code>.)</p>
     <p><strong>When you find a vulnerability in DPDK itself</strong>, do not post it to the mailing list or Bugzilla. <span class="src-path">doc/guides/contributing/vulnerability.rst</span> asks for a private report to <code>security@dpdk.org</code> (GPG-encrypted if you can), followed by an embargo, a CVE and a coordinated release. On the consuming side, the only way to receive those fixes is to <strong>run an LTS release and follow its stable updates</strong> (section 13). An application pinned to a random snapshot never gets them.</p>
 
     <!-- ===================================================== 9 -->
@@ -1385,11 +1399,11 @@ Where do ~100 ms of rte_eal_init go? strace the sleeps:
       <svg viewBox="0 0 720 200" role="img" aria-labelledby="f-upg-t">
         <title id="f-upg-t">Minimal-downtime upgrade: drain, start new instance with new prefix, switch traffic, stop old</title>
         <g class="svg-fade">
-          <rect class="svg-box c7" x="10" y="20" width="160" height="70"/><text class="svg-label center bold" x="90" y="45">1. Drain</text><text class="svg-label center small" x="90" y="63">move flows away: RSS RETA,</text><text class="svg-label center small" x="90" y="78">rte_flow, routing, bond member</text>
-          <rect class="svg-box c1" x="190" y="20" width="160" height="70"/><text class="svg-label center bold" x="270" y="45">2. Start new</text><text class="svg-label center small" x="270" y="63">--file-prefix=app-v2,</text><text class="svg-label center small" x="270" y="78">other cores/VF, health check</text>
-          <rect class="svg-box c5" x="370" y="20" width="160" height="70"/><text class="svg-label center bold" x="450" y="45">3. Switch</text><text class="svg-label center small" x="450" y="63">steer traffic to v2,</text><text class="svg-label center small" x="450" y="78">watch golden signals</text>
-          <rect class="svg-box c4" x="550" y="20" width="160" height="70"/><text class="svg-label center bold" x="630" y="45">4. Stop old</text><text class="svg-label center small" x="630" y="63">SIGTERM, rte_eal_cleanup,</text><text class="svg-label center small" x="630" y="78">prestart cleans leftovers</text>
-          <path class="svg-arrow c7" d="M170,55 L186,55"/><path class="svg-arrow c1" d="M350,55 L366,55"/><path class="svg-arrow c5" d="M530,55 L546,55"/>
+          <rect class="svg-box c7" x="10" y="14" width="160" height="88"/><text class="svg-label center bold" x="90" y="36">1. Drain</text><text class="svg-label center small" x="90" y="56">move flows away:</text><text class="svg-label center small" x="90" y="71">RSS RETA, rte_flow,</text><text class="svg-label center small" x="90" y="86">routing, bond member</text>
+          <rect class="svg-box c1" x="190" y="14" width="160" height="88"/><text class="svg-label center bold" x="270" y="36">2. Start new</text><text class="svg-label center small" x="270" y="56">--file-prefix=app-v2</text><text class="svg-label center small" x="270" y="71">other cores or VF,</text><text class="svg-label center small" x="270" y="86">health check</text>
+          <rect class="svg-box c5" x="370" y="14" width="160" height="88"/><text class="svg-label center bold" x="450" y="36">3. Switch</text><text class="svg-label center small" x="450" y="56">steer traffic to v2,</text><text class="svg-label center small" x="450" y="71">watch the golden</text><text class="svg-label center small" x="450" y="86">signals</text>
+          <rect class="svg-box c4" x="550" y="14" width="160" height="88"/><text class="svg-label center bold" x="630" y="36">4. Stop old</text><text class="svg-label center small" x="630" y="56">SIGTERM, then</text><text class="svg-label center small" x="630" y="71">rte_eal_cleanup(),</text><text class="svg-label center small" x="630" y="86">prestart cleans up</text>
+          <path class="svg-arrow c7" d="M170,58 L186,58"/><path class="svg-arrow c1" d="M350,58 L366,58"/><path class="svg-arrow c5" d="M530,58 L546,58"/>
         </g>
         <text class="svg-label small" x="10" y="125">Needs: spare resources (cores, hugepages, a second VF or port), a way to steer traffic</text>
         <text class="svg-label small" x="10" y="145">outside the process (ToR/ECMP, bonding, a VF in the same PF), and a rollback path: keep</text>
@@ -1468,7 +1482,7 @@ DPDK 26.11.0 (built against 26.11), 1 lcore(s), 0 port(s)</pre>
     <ol>
       <li>Read <code>doc/guides/rel_notes/release_YY_MM.rst</code> for every release you skip: "API Changes", "ABI Changes", "Removed Items". Read <span class="src-path">doc/guides/rel_notes/deprecation.rst</span> for what goes next.</li>
       <li>Build with <code>-Werror</code> <em>without</em> <code>ALLOW_EXPERIMENTAL_API</code> first. Every warning is an API you depend on that may change. Then build normally.</li>
-      <li>grep your code for the removals this course flagged in 26.11: <code>__rte_packed</code>, <code>rte_smp_*mb</code>, <code>rte_fast_rand</code>, per-queue arrays in <code>rte_eth_stats</code>, the legacy pipeline/table API.</li>
+      <li>grep your code for the 26.11 removals ("Removed Items" in <span class="src-path">doc/guides/rel_notes/release_26_11.rst</span>). The ones most likely to break an older application: the <code>rte_atomic16_t</code>/<code>rte_atomic32_t</code>/<code>rte_atomic64_t</code> types and every <code>rte_atomicNN_*</code> function (<code>_add</code>, <code>_inc</code>, <code>_cmpset</code>, <code>_read</code>, ...; use the C11 <code>rte_atomic_*_explicit</code> operations), <code>rte_smp_mb/rmb/wmb</code> (use <code>rte_atomic_thread_fence()</code>), <code>rte_eth_dev_set_rx_queue_stats_mapping</code> and <code>rte_eth_dev_set_tx_queue_stats_mapping</code>, and the <code>version</code>/<code>ds</code>/<code>ecn</code>/<code>flow_label</code> bitfields of <code>struct rte_ipv6_hdr</code> (use <code>vtc_flow</code> with the <code>RTE_IPV6_HDR_*_MASK</code>/<code>_SHIFT</code> macros). Also flagged elsewhere in this course: <code>__rte_packed</code>, <code>rte_fast_rand</code>, per-queue arrays in <code>rte_eth_stats</code>, the legacy pipeline/table API.</li>
       <li>Run the golden-pcap tests, the fuzz regression inputs and the ASan build.</li>
       <li>Run the performance baseline on the target hardware and compare medians (ch22). A 3% drop is a finding, not noise, if min and max do not overlap.</li>
       <li>Canary one node, watch the golden signals for a day, then roll out with the upgrade playbook of section 12. Keep the old build ready to start.</li>
@@ -1598,7 +1612,7 @@ not in the table: none
     <h2 id="exercises">Exercises</h2>
     <div class="exercise">
       <div class="box-title">Exercise 1 <span class="tag easy">easy</span></div>
-      <p>Write the kernel command line for a server with 2 sockets of 8 cores, no SMT, 64&nbsp;GB of RAM, the NIC on socket 0, and DPDK on cores 2&ndash;7 of socket 0 with 8&nbsp;GB of 1&nbsp;GB pages. Explain each parameter, and the one trap in <code>hugepages=8</code>. Check your answer with the builder in section 2.</p>
+      <p>Write the kernel command line for a server with 2 sockets of 8 cores, no SMT, 64&nbsp;GB of RAM, the NIC on socket 0, and DPDK on cores 2&ndash;7 of socket 0 with 8&nbsp;GB of 1&nbsp;GB pages. Explain each parameter, and the one trap in <code>hugepages=8</code>. Check your answer with the builder in section 2 (it puts all hugepages on the node of the CPUs you isolate, so isolate only socket-0 CPUs).</p>
       <details><summary>Hint</summary><p>Look at how the kernel spreads boot-time hugepages over NUMA nodes, and where the device interrupts should go when socket 1 is mostly idle.</p></details>
       <details><summary>Solution</summary>
         <div class="code-block"><div class="code-head"><span class="file">code/solutions/ex1_cmdline.txt</span><span class="lang">text</span></div>

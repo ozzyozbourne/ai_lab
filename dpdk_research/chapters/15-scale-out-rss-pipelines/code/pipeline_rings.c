@@ -277,10 +277,18 @@ print_stage(const struct stage_stats *s, const char *label)
 {
 	double util = s->total ? 100.0 * s->busy / s->total : 0;
 	double cpp = s->pkts ? (double)s->busy / s->pkts : 0;
-	double fill = s->fill_samples ? 100.0 * s->fill_sum / s->fill_samples / ring_size : 0;
+	char fill[16];
+
+	/* RX has no input ring (its source is the NIC), so it never samples a
+	 * fill level: print "-" rather than a misleading 0.0% */
+	if (s->fill_samples)
+		snprintf(fill, sizeof(fill), "%5.1f%%",
+			 100.0 * s->fill_sum / s->fill_samples / ring_size);
+	else
+		snprintf(fill, sizeof(fill), "%6s", "-");
 
 	printf("  %-9s %10" PRIu64 " pkts %6.2f Mpps  busy %5.1f%%  %6.1f cyc/pkt"
-	       "  in-ring fill %5.1f%%  full %8" PRIu64 "  drops %9" PRIu64 "\n",
+	       "  in-ring fill %s  full %8" PRIu64 "  drops %9" PRIu64 "\n",
 	       label, s->pkts, s->pkts / (seconds * 1e6), util, cpp, fill,
 	       s->full_events, s->drops);
 }

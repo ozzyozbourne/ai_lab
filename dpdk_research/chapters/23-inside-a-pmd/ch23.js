@@ -424,9 +424,9 @@ CourseJS.ready(function () {
   (function () {
     var root = $('w-lanes'); if (!root) return;
     var svg = root.querySelector('svg');
-    var FIELDS = [['st', 'c4'], ['len', 'c3'], ['vlan', 'c5'], ['rss', 'c1']];
-    var MBUF = [2, 1, 3, 0];   /* mbuf order after the shuffle: len, vlan, rss, status->flags */
-    var MB_LABEL = ['flags', 'len', 'vlan', 'hash'];
+    var FIELDS = [['ptyp', 'c4'], ['len', 'c3'], ['vlan', 'c5'], ['rss', 'c1']];
+    var MBUF = [2, 1, 3, 0];   /* mbuf order after the shuffle: len, vlan, rss, ptype index (ol_flags are NOT made here) */
+    var MB_LABEL = ['ptype', 'len', 'vlan', 'hash'];
     var bw = 30, bh = 20;
     S.text(svg, 10, 18, '4 RX descriptors (DMA memory)', 'svg-label small bold');
     S.text(svg, 10, 120, 'one 512-bit register, 4 lanes', 'svg-label small bold');
@@ -459,8 +459,8 @@ CourseJS.ready(function () {
     }
     var CAPS = ['0. the NIC has written 4 descriptors (16 B each); 3 of them have DD set',
       '1. load: one 512-bit (or two 256-bit) unaligned loads pull all 4 descriptors into the lanes',
-      '2. shuffle: one _mm*_shuffle_epi8 with a constant mask moves every field to its mbuf offset (status becomes flags, rss becomes hash)',
-      '3. store each lane into its mbuf next to the 8-byte rearm data; DD mask 1110, count trailing ones = 3 packets, the 4th waits'];
+      '2. shuffle: one _mm*_shuffle_epi8 with a constant mask moves len, vlan, rss and the ptype index to their rx_descriptor_fields1 offsets (rss becomes hash; a ptype table lookup gives packet_type)',
+      '3. separately, the status/error bits go through lookup-table shuffles to become ol_flags, which are blended into the 8-byte rearm data (ci_rxq_mbuf_initializer) and stored with it; then store the fields block. DD mask 1110, count trailing ones = 3 packets, the 4th waits'];
     new CourseJS.Animator({
       root: root, autoplay: 'visible',
       onReset: function () { },

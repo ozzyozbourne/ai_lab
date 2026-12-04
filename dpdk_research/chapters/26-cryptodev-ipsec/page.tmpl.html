@@ -37,6 +37,11 @@
   svg .cov-d { fill: color-mix(in srgb, var(--c4) 40%, var(--surface)); }
   svg .cov-none { fill: var(--surface-2); }
   svg .cell.sel { stroke: var(--accent); stroke-width: 2; }
+/* ch26: the async widget's queue-pair slots carry both .svg-slot and a
+   .svg-fill-cN class; course.css's .svg-slot fill comes later and would win,
+   so restate the queued/done colours with higher specificity here. */
+#w-async .svg-slot.svg-fill-c3 { fill: var(--c3); }
+#w-async .svg-slot.svg-fill-c2 { fill: var(--c2); }
 </style>
 </head>
 <body>
@@ -281,7 +286,7 @@ rte_cryptodev_sym_session_free(dev, sess);                                 /* wh
 
     <!-- ===================================================== 5 -->
     <h2 id="chain"><span class="sec-num">5</span>A chained session: AES-CBC + HMAC-SHA1, encrypt-then-MAC</h2>
-    <p>IPsec ESP with AES-CBC and HMAC-SHA1 does two things to every outbound packet: encrypt it, then compute an HMAC over the ciphertext (<span class="key-term">encrypt-then-MAC</span>). Inbound it does the reverse: verify the HMAC, then decrypt. The order is a matter of protocol semantics: the MAC covers the ciphertext, so it must be checked on the ciphertext before that is turned back into plaintext. It does <em>not</em> mean the device saves the decryption work on a forged packet. Cryptodev runs the whole chain, and whether a PMD skips the cipher step after a failed verify is up to the PMD: <code>crypto_openssl</code>'s <code>process_op()</code> calls the auth step and then always calls the cipher step, which only marks the op <code>AUTH_FAILED</code>. In cryptodev that is a chain of two transforms that is a chain of two transforms, and the device must advertise <code>RTE_CRYPTODEV_FF_SYM_OPERATION_CHAINING</code>. Build some chains yourself before reading the code:</p>
+    <p>IPsec ESP with AES-CBC and HMAC-SHA1 does two things to every outbound packet: encrypt it, then compute an HMAC over the ciphertext (<span class="key-term">encrypt-then-MAC</span>). Inbound it does the reverse: verify the HMAC, then decrypt. The order is a matter of protocol semantics: the MAC covers the ciphertext, so it must be checked on the ciphertext before that is turned back into plaintext. It does <em>not</em> mean the device saves the decryption work on a forged packet. Cryptodev runs the whole chain, and whether a PMD skips the cipher step after a failed verify is up to the PMD: <code>crypto_openssl</code>'s <code>process_op()</code> calls the auth step and then always calls the cipher step; a failed verify only sets the op status to <code>AUTH_FAILED</code>. In cryptodev that is a chain of two transforms, and the device must advertise <code>RTE_CRYPTODEV_FF_SYM_OPERATION_CHAINING</code>. Build some chains yourself before reading the code:</p>
 
     <div class="widget" id="w-chain">
       <div class="widget-head"><span class="widget-title">Transform chain builder</span><span class="badge">interactive</span></div>
@@ -333,8 +338,8 @@ rte_cryptodev_sym_session_free(dev, sess);                                 /* wh
         <rect class="svg-box c2" x="130" y="20" width="110" height="30"/><text class="svg-label center small mono" x="185" y="35">IV (12 B)</text>
         <text class="svg-label small muted" x="10" y="68">aead.iv.offset = IV_OFFSET (in the xform)</text>
         <rect class="svg-box c5" x="300" y="20" width="140" height="30"/><text class="svg-label center small mono" x="370" y="35">AAD (20 B)</text>
-        <text class="svg-label small muted" x="300" y="68">any memory you own: aead.aad.data</text>
-        <text class="svg-label small muted" x="300" y="82">and aead.aad.phys_addr (IOVA for HW)</text>
+        <text class="svg-label small muted" x="450" y="32">any memory you own: aead.aad.data</text>
+        <text class="svg-label small muted" x="450" y="46">and aead.aad.phys_addr (IOVA for HW)</text>
         <rect class="svg-box c7" x="10" y="110" width="60" height="34"/><text class="svg-label center small" x="40" y="127">headroom</text>
         <rect class="svg-box c3" x="70" y="110" width="400" height="34"/><text class="svg-label center small" x="270" y="127">aead.data.offset .. +length: plaintext in, ciphertext out (60 B)</text>
         <rect class="svg-box c4" x="470" y="110" width="110" height="34"/><text class="svg-label center small mono" x="525" y="127">tag (16 B)</text>
@@ -483,7 +488,7 @@ rte_cryptodev_sym_session_free(dev, sess);                                 /* wh
       <li>A <span class="key-term">Security Association</span> (SA), <code>struct rte_ipsec_sa</code>: the state of one direction of one tunnel. You describe it with <code>struct rte_ipsec_sa_prm</code> (an <code>rte_security_ipsec_xform</code> with SPI, salt, direction, mode, replay window, plus the crypto transform and, for tunnel mode, an outer header template), ask <code>rte_ipsec_sa_size(&amp;prm)</code> how big it is (the replay window makes it vary), allocate it, and call <code>rte_ipsec_sa_init()</code>.</li>
       <li>An <code>struct rte_ipsec_session</code>: SA + action type + the cryptodev (or security) session. <code>rte_ipsec_session_prepare()</code> selects the right prepare/process functions for this SA type and stores a back-pointer in the crypto session's opaque data.</li>
     </ul>
-    <p>For outbound SAs lib/ipsec insists on the chain <code>CIPHER</code> then <code>AUTH</code>; for inbound, <code>AUTH</code> then <code>CIPHER</code>; or a single AEAD. Anything else is <code>-EINVAL</code> from <span class="src-path">lib/ipsec/sa.c</span> (try it in the chain builder above). Here is how <code>ipsec_esp.c</code> creates an SA:</p>
+    <p>For outbound SAs lib/ipsec insists on the chain <code>CIPHER</code> then <code>AUTH</code>; for inbound, <code>AUTH</code> then <code>CIPHER</code>; or a single AEAD; or a single <code>AUTH</code> transform with <code>RTE_CRYPTO_AUTH_AES_GMAC</code> (ESP with null encryption and GMAC integrity, RFC 4543). Anything else is <code>-EINVAL</code> from <span class="src-path">lib/ipsec/sa.c</span> (try it in the chain builder above). Here is how <code>ipsec_esp.c</code> creates an SA:</p>
     <div class="code-block">
       <div class="code-head"><span class="file">code/ipsec_esp.c</span><span class="lang">C</span></div>
 <pre data-lines data-start="{{EXCSTART ipsec_esp.c|memset(&prm, 0, sizeof(prm));|return rte_ipsec_session_prepare(ss);}}"><code class="language-c">{{EXC ipsec_esp.c|memset(&prm, 0, sizeof(prm));|return rte_ipsec_session_prepare(ss);}}</code></pre>
@@ -521,14 +526,14 @@ rte_cryptodev_sym_session_free(dev, sess);                                 /* wh
       <div class="term-bar"><span class="title">code/expected_output.txt (section 6)</span></div>
 <pre>{{OUT 6|-> D|-> C|after deleting|median}}</pre>
     </div>
-    <p class="output-caption">The four keys with SPI 200 resolve to B, C, D depending on how many address fields match. SPI 300 has no SA: drop. Deleting D makes the same key fall back to C. A lookup cost a median of 15.5 ns (min 15.4, max 15.8, 5 runs) in bursts of 32 in this capture. On this shared VM the figure moves with the load from other processes, so treat it as an order of magnitude, not a benchmark.</p>
+    <p class="output-caption">The four keys with SPI 200 resolve to B, C, D depending on how many address fields match. SPI 300 has no SA: drop. Deleting D makes the same key fall back to C. A lookup cost a median of 15.5 ns (min 15.5, max 15.7, 5 runs) in bursts of 32 in this capture. On this shared VM the figure moves with the load from other processes, so treat it as an order of magnitude, not a benchmark.</p>
 
     <p>The prebuilt-from-source benchmark agrees. <code>dpdk-test-sad</code> fills the three tables with random rules (90% SPI-only, 9% SPI+DIP, 1% SPI+DIP+SIP by default) and looks up a million tuples:</p>
     <div class="terminal" data-copy>
       <div class="term-bar"><span class="title">code/expected_output.txt (section 9)</span></div>
 <pre>{{OUT 9|Average lookup cycles|median}}</pre>
     </div>
-    <p class="output-caption">About 38 cycles per lookup (median of 5 runs), roughly 14 ns at this machine's TSC rate: the same order as <code>ipsec_sad</code>'s measurement. Both are VM numbers on a shared machine. Adding a rule costs 100 to 300 cycles.</p>
+    <p class="output-caption">About 37 cycles per lookup (median of 5 runs), roughly 14 ns at this machine's TSC rate: the same order as <code>ipsec_sad</code>'s measurement. Both are VM numbers on a shared machine. Adding a rule costs about 100 to 150 cycles (the first, cold batch in this capture took about 490).</p>
 
     <h3 id="secgw">The ipsec-secgw packet path</h3>
     <p><code>examples/ipsec-secgw</code> is the full IPsec gateway, and it is mostly libraries you already know from earlier chapters, glued together around cryptodev:</p>
@@ -592,7 +597,7 @@ rte_cryptodev_sym_session_free(dev, sess);                                 /* wh
         <rect class="svg-box c4" x="200" y="28" width="120" height="40"/><text class="svg-label center small" x="260" y="52">cryptodev qp</text>
         <rect class="svg-box c6" x="390" y="28" width="130" height="40"/><text class="svg-label center small" x="455" y="44">adapter</text><text class="svg-label center small muted" x="455" y="59">(service or HW)</text>
         <rect class="svg-box c5" x="580" y="28" width="130" height="40"/><text class="svg-label center small" x="645" y="44">eventdev queue</text><text class="svg-label center small muted" x="645" y="59">-&gt; worker</text>
-        <path class="svg-arrow c3" d="M120,48 L196,48"/><text class="svg-label small" x="125" y="40">enqueue_burst</text>
+        <path class="svg-arrow c3" d="M120,48 L196,48"/><text class="svg-label center small" x="158" y="37">enqueue</text>
         <path class="svg-arrow c3" d="M320,48 L386,48"/><text class="svg-label small" x="330" y="40">dequeue</text>
         <path class="svg-arrow c5" d="M520,48 L576,48"/><text class="svg-label small" x="525" y="40">NEW</text>
 
@@ -601,7 +606,7 @@ rte_cryptodev_sym_session_free(dev, sess);                                 /* wh
         <rect class="svg-box c6" x="200" y="122" width="130" height="40"/><text class="svg-label center small" x="265" y="138">adapter port</text><text class="svg-label center small muted" x="265" y="153">or internal port</text>
         <rect class="svg-box c4" x="400" y="122" width="120" height="40"/><text class="svg-label center small" x="460" y="146">cryptodev qp</text>
         <rect class="svg-box c5" x="580" y="122" width="130" height="40"/><text class="svg-label center small" x="645" y="146">next stage queue</text>
-        <path class="svg-arrow c5" d="M120,142 L196,142"/><text class="svg-label small" x="122" y="134">FORWARD event</text>
+        <path class="svg-arrow c5" d="M120,142 L196,142"/><text class="svg-label center small" x="158" y="131">FWD event</text>
         <path class="svg-arrow c3" d="M330,142 L396,142"/>
         <path class="svg-arrow c5" d="M520,142 L576,142"/>
         <text class="svg-label small muted" x="10" y="186">response_info (queue, sched type, flow) comes from session event metadata or the op's private data</text>

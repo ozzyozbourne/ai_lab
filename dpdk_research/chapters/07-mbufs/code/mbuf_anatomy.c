@@ -115,11 +115,15 @@ int main(int argc, char **argv)
 
 	/* append: grow at the tail. Returns a pointer to the NEW bytes. */
 	char *tail = rte_pktmbuf_append(m, 100);
+	if (tail == NULL)                       /* not enough tailroom */
+		rte_exit(EXIT_FAILURE, "append(100) failed\n");
 	memset(tail, 'P', 100);                 /* 100 bytes of "payload" */
 	show("append(100)", m);
 
 	/* prepend: grow at the front into the headroom. Returns the NEW start. */
 	char *head = rte_pktmbuf_prepend(m, 14);
+	if (head == NULL)                       /* not enough headroom */
+		rte_exit(EXIT_FAILURE, "prepend(14) failed\n");
 	memset(head, 'H', 14);                  /* 14 bytes of "header" */
 	show("prepend(14)", m);
 

@@ -13,7 +13,7 @@ source "$ENV_SH"
 T="timeout -s INT -k 5 20"
 
 cleanup() {
-	pkill -INT -f 'file-prefix=ch04-' 2>/dev/null
+	pkill -INT -P $$ 2>/dev/null   # only our own children (timeout forwards SIGINT)
 	sleep 0.3
 	rm -f /dev/hugepages/ch04-*map_* "$PWD/x.sock"
 	rm -rf /run/dpdk/ch04-*

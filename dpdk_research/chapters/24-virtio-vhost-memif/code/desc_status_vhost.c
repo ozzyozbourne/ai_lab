@@ -121,6 +121,16 @@ run_vhost(void)
 		return;
 	}
 	printf("[vhost] link up: guest connected\n");
+	/* Ask again now: with a guest attached, net_vhost's queue info
+	 * returns the ring size the GUEST chose (vring.size), not 0. */
+	struct rte_eth_rxq_info rxq;
+	struct rte_eth_txq_info txq;
+	memset(&rxq, 0, sizeof(rxq));
+	memset(&txq, 0, sizeof(txq));
+	if (rte_eth_rx_queue_info_get(PORT, 0, &rxq) == 0 &&
+	    rte_eth_tx_queue_info_get(PORT, 0, &txq) == 0)
+		printf("[vhost] queue info after connect: rx nb_desc=%u, tx nb_desc=%u\n",
+		       rxq.nb_desc, txq.nb_desc);
 	printf("[vhost] tick  phase      rx_queue_count  received_total\n");
 	for (int tick = 1; tick <= 16; tick++) {
 		usleep(TICK_US);

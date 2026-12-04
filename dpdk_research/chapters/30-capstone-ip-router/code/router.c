@@ -102,6 +102,7 @@ static struct rte_rcu_qsbr *qsv;
 struct neigh { RTE_ATOMIC(uint64_t) mac; uint16_t port; rte_be32_t ip; };
 static struct neigh neigh_tbl[NEIGH_MAX];
 static RTE_ATOMIC(uint32_t) neigh_next;
+static rte_spinlock_t neigh_lock = RTE_SPINLOCK_INITIALIZER; /* creators only */
 static struct rte_hash *neigh_hash;
 
 /* CoPP profiles (shared, read-only) and the ICMP-error rate limit */
@@ -132,6 +133,8 @@ struct wstats {
 	uint64_t neigh_learn, arp_req, pend_queued, pend_flushed, pend_timeout;
 	uint64_t pend_overflow, cyc_tap, cyc_proc, pkts_proc, hist[HIST_N];
 	uint64_t flowmask;            /* UDP sport 10000..10063 seen here (stage 4) */
+	uint64_t l2_mcast_drop;       /* unicast IP that came as L2 bcast/mcast */
+	uint64_t neigh_full;          /* new neighbour refused: table full */
 };
 
 struct worker {
@@ -172,9 +175,13 @@ neigh_lookup(rte_be32_t ip, struct rte_ether_addr *out)
 	return true;
 }
 
+/* Refresh a known neighbour, or (only when create is true) add a new one.
+ * The table is bounded (NEIGH_MAX) and, in this teaching router, never
+ * ages: a slot once taken stays taken. That is why callers must be picky
+ * about whom they create entries for (see the ARP glean in route_one()). */
 static void
 neigh_learn(struct wstats *st, rte_be32_t ip, const struct rte_ether_addr *mac,
-	    uint16_t port, bool verbose)
+	    uint16_t port, bool create, bool verbose)
 {
 	struct neigh *n;
 	void *d;
@@ -188,16 +195,34 @@ neigh_learn(struct wstats *st, rte_be32_t ip, const struct rte_ether_addr *mac,
 		rte_atomic_store_explicit(&n->mac, mac_to_u64(mac), rte_memory_order_release);
 		return;
 	}
-	i = rte_atomic_fetch_add_explicit(&neigh_next, 1, rte_memory_order_relaxed);
-	if (i >= NEIGH_MAX)
+	if (!create)
 		return;
+	/* Creating is the slow path, so creators take a lock: without it two
+	 * lcores (stage 4) learning the same new IP at once would both take a
+	 * slot, and the loser's slot would be orphaned. Readers stay lock-free. */
+	rte_spinlock_lock(&neigh_lock);
+	if (rte_hash_lookup_data(neigh_hash, &ip, &d) >= 0) {   /* lost the race */
+		rte_spinlock_unlock(&neigh_lock);
+		return;
+	}
+	i = rte_atomic_load_explicit(&neigh_next, rte_memory_order_relaxed);
+	if (i >= NEIGH_MAX) {
+		rte_spinlock_unlock(&neigh_lock);
+		if (st)
+			st->neigh_full++;
+		return;
+	}
 	n = &neigh_tbl[i];
 	n->ip = ip;
 	n->port = port;
 	rte_atomic_store_explicit(&n->mac, mac_to_u64(mac), rte_memory_order_release);
 	/* lock-free readers see either no key or a fully written entry */
-	if (rte_hash_add_key_data(neigh_hash, &ip, n) < 0)
+	if (rte_hash_add_key_data(neigh_hash, &ip, n) < 0) {
+		rte_spinlock_unlock(&neigh_lock);
 		return;
+	}
+	rte_atomic_store_explicit(&neigh_next, i + 1, rte_memory_order_release);
+	rte_spinlock_unlock(&neigh_lock);
 	if (st)
 		st->neigh_learn++;
 	if (verbose) {
@@ -283,11 +308,16 @@ icmp_error(struct worker *wk, struct rte_mbuf *orig, uint8_t type, uint8_t code)
 		if (s == 0 || s == 0xffffffff || (s >> 28) >= 0xe || (s >> 24) == 127)
 			return;
 	}
-	/* never answer an ICMP error with an ICMP error */
+	/* never answer an ICMP error with an ICMP error. Only read the ICMP
+	 * type if the packet really carries an ICMP header: route_one() checked
+	 * the IP header, not that 8 bytes of L4 follow it. */
 	if (oip->next_proto_id == IPPROTO_ICMP) {
-		struct rte_icmp_hdr *oi = (struct rte_icmp_hdr *)
-			((char *)oip + rte_ipv4_hdr_len(oip));
-		if (oi->icmp_type != RTE_ICMP_TYPE_ECHO_REQUEST)
+		uint16_t oihl = rte_ipv4_hdr_len(oip);
+		struct rte_icmp_hdr *oi = (struct rte_icmp_hdr *)((char *)oip + oihl);
+
+		if (rte_be_to_cpu_16(oip->total_length) < oihl + 8 ||
+		    rte_pktmbuf_data_len(orig) < sizeof(*oeth) + oihl + 8 ||
+		    oi->icmp_type != RTE_ICMP_TYPE_ECHO_REQUEST)
 			return;
 	}
 	if (in >= NB_WIRE ||
@@ -414,6 +444,18 @@ punt(struct worker *wk, uint16_t wire, struct rte_mbuf *m, int cls)
 	tx_enqueue(wk, TAP(wire), m);
 }
 
+/* Is ip inside a connected (gateway-less) route out of this wire port?
+ * Called from the data path, i.e. inside the lcore's RCU read side. */
+static inline bool
+on_link(rte_be32_t ip, uint16_t wire)
+{
+	uint32_t nhid;
+
+	if (ip == 0 || rte_lpm_lookup(lpm, rte_be_to_cpu_32(ip), &nhid) != 0)
+		return false;
+	return nh_tbl[nhid].port == wire && nh_tbl[nhid].gw == 0;
+}
+
 static inline bool
 is_for_me(rte_be32_t dst)
 {
@@ -450,9 +492,20 @@ route_one(struct worker *wk, uint16_t wire, struct rte_mbuf *m)
 	if (et == RTE_ETHER_TYPE_ARP) {
 		struct rte_arp_hdr *arp = (struct rte_arp_hdr *)(eth + 1);
 
-		if (rte_pktmbuf_data_len(m) >= sizeof(*eth) + sizeof(*arp))
-			neigh_learn(&wk->st, arp->arp_data.arp_sip,
-				    &arp->arp_data.arp_sha, wire, true);   /* glean */
+		/* Glean, RFC 826 style: any ARP may refresh a sender we already
+		 * know, but a NEW entry is created only when the ARP is addressed
+		 * to us (a request for our IP, or a reply to our request) and the
+		 * sender is on this port's connected subnet. Otherwise an ARP
+		 * flood with random sender IPs (or plain chatter between other
+		 * hosts) would fill the never-aging 1024-slot table for good. */
+		if (rte_pktmbuf_data_len(m) >= sizeof(*eth) + sizeof(*arp)) {
+			rte_be32_t sip = arp->arp_data.arp_sip;
+			bool create = arp->arp_data.arp_tip ==
+				rte_atomic_load_explicit(&my_ip[wire], rte_memory_order_relaxed) &&
+				on_link(sip, wire);
+
+			neigh_learn(&wk->st, sip, &arp->arp_data.arp_sha, wire, create, true);
+		}
 		punt(wk, wire, m, C_ARP);          /* the kernel answers ARP */
 		return;
 	}
@@ -481,8 +534,19 @@ route_one(struct worker *wk, uint16_t wire, struct rte_mbuf *m)
 		return;
 	}
 
-	/* stage 4 instrumentation: which lcore sees which test flow */
-	if (ip->next_proto_id == IPPROTO_UDP) {
+	/* RFC 1812 4.2.2.11 / 5.3.4: a unicast IP packet that arrived as a
+	 * link-layer broadcast or multicast is not forwarded */
+	if (unlikely(rte_is_multicast_ether_addr(&eth->dst_addr))) {
+		wk->st.l2_mcast_drop++;
+		rte_pktmbuf_free(m);
+		return;
+	}
+
+	/* stage 4 instrumentation: which lcore sees which test flow
+	 * (only if the UDP header is really there) */
+	if (ip->next_proto_id == IPPROTO_UDP &&
+	    rte_be_to_cpu_16(ip->total_length) >= ihl + 8 &&
+	    rte_pktmbuf_data_len(m) >= sizeof(*eth) + ihl + 8) {
 		struct rte_udp_hdr *u = (struct rte_udp_hdr *)((char *)ip + ihl);
 		uint16_t sp = rte_be_to_cpu_16(u->src_port) - 10000;
 
@@ -953,8 +1017,9 @@ print_stats(FILE *f, const char *tag)
 	}
 	fprintf(f, "%s neigh_learn=%" PRIu64 " arp_req=%" PRIu64 " pend_queued=%" PRIu64
 		" pend_flushed=%" PRIu64 " pend_timeout=%" PRIu64 " pend_overflow=%" PRIu64
-		"\n", tag, t.neigh_learn, t.arp_req, t.pend_queued, t.pend_flushed,
-		t.pend_timeout, t.pend_overflow);
+		" neigh_full=%" PRIu64 " l2_mcast_drop=%" PRIu64 "\n", tag, t.neigh_learn,
+		t.arp_req, t.pend_queued, t.pend_flushed, t.pend_timeout, t.pend_overflow,
+		t.neigh_full, t.l2_mcast_drop);
 	if (nq > 1) {
 		for (q = 0; q < nq; q++)
 			fprintf(f, "%s lcore%u (queue %u): rx_wire=%" PRIu64 " fwd=%" PRIu64
@@ -1184,7 +1249,7 @@ parse_neigh(const char *s)
 	    inet_pton(AF_INET, ips, &a) != 1 || port >= NB_WIRE ||
 	    rte_ether_unformat_addr(macs, &m) != 0)
 		rte_exit(EXIT_FAILURE, "bad --neigh %s\n", s);
-	neigh_learn(NULL, a, &m, port, true);
+	neigh_learn(NULL, a, &m, port, true, true);
 }
 
 int

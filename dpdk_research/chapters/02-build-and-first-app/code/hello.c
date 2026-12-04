@@ -64,7 +64,7 @@ main(int argc, char **argv)
 	printf("lcores=%u ports=%u\n", rte_lcore_count(),
 	       (unsigned int)rte_eth_dev_count_avail());
 
-	/* Step 4: give back hugepages/memory, threads, and runtime files. */
+	/* Step 4: release memory, buses/devices and the mp channel (threads are not joined). */
 	rte_eal_cleanup();
 	return 0;
 }

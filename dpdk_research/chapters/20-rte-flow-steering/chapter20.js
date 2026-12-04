@@ -340,6 +340,9 @@
     };
     var rules = [];
     var qCount = [0, 0, 0, 0], dropCount = 0, rssCount = 0, busy = false;
+    /* run token: load() and resetCounts() bump it, which cancels any
+       packet (and any 'Send all' sequence) that is still in flight */
+    var gen = 0;
 
     /* ---- SVG layout ---- */
     var src = S.box(svg, 8, 105, 92, 40, 'Rx packet', 'c3');
@@ -471,14 +474,16 @@
         (res.miss ? 'RSS to queue ' + res.q : (res.rss ? 'rule RSS to queue ' + res.q : 'queue ' + res.q));
       if (res.mark !== null) { pk.label.textContent = 'm' + res.mark; fateTxt += ', mark ' + res.mark; }
       msg.innerHTML = '<b>' + esc(p.name) + '</b>: ' + esc(text.join(' → ')) + ' → <b>' + esc(fateTxt) + '</b>';
-      var seg = 0;
+      var seg = 0, myGen = gen;
+      function drop() { if (pk.parentNode) pk.parentNode.removeChild(pk); }
       function hop() {
+        if (myGen !== gen) { drop(); return; }   /* cancelled: no count, no done() */
         if (seg >= pts.length - 1) {
           if (res.fate === 'q') qCount[res.q]++; else dropCount++;
           if (res.miss) rssCount++;
           updateCounts();
           pk.body.setAttribute('class', 'svg-packet ' + (res.fate === 'drop' ? 'dropped' : 'c2'));
-          setTimeout(function () { S.clear(layer); highlightRow(-1); done && done(); }, 350);
+          setTimeout(function () { drop(); if (myGen !== gen) return; highlightRow(-1); done && done(); }, 350);
           return;
         }
         var a = pts[seg], b = pts[seg + 1];
@@ -490,13 +495,16 @@
       }
       hop();
     }
+    function busyMsg() {
+      msg.textContent = 'A packet is still in flight: wait for it, or press Reset counters to cancel.';
+    }
     function sendOne(i, done) {
-      if (busy) return;
+      if (busy) { busyMsg(); return; }
       busy = true;
       animate(PKTS[i], function () { busy = false; done && done(); });
     }
     function sendAll() {
-      if (busy) return;
+      if (busy) { busyMsg(); return; }
       var i = 0;
       (function next() { if (i < PKTS.length) sendOne(i++, next); })();
     }
@@ -505,6 +513,7 @@
       resetCounts();
     }
     function resetCounts() {
+      gen++; busy = false; S.clear(layer); highlightRow(-1);
       qCount = [0, 0, 0, 0]; dropCount = 0; rssCount = 0;
       rules.forEach(function (r) { r.hits = 0; });
       render(); updateCounts();
@@ -766,7 +775,7 @@
     S.path(svg, 'M150,210 L150,300', 'svg-line');
     S.path(svg, 'M360,180 L488,110', 'svg-line');
     var layer = S.group(svg);
-    var fast = 0, slow = 0;
+    var fast = 0, slow = 0, toApp = 0;
     var stat = root.querySelector('.es-stat');
 
     var RULES = [
@@ -775,7 +784,9 @@
       { id: 'T2', from: 'wire', to: 'vf0', on: false,
         txt: 'flow create 0 transfer pattern represented_port ethdev_port_id is 0 / eth / ipv4 dst is 10.20.0.10 / end actions represented_port ethdev_port_id 1 / end' },
       { id: 'T3', from: 'vf0', to: 'wire', on: false,
-        txt: 'flow create 0 transfer pattern represented_port ethdev_port_id is 1 / eth / ipv4 dst is 198.51.100.7 / end actions represented_port ethdev_port_id 0 / end' }
+        txt: 'flow create 0 transfer pattern represented_port ethdev_port_id is 1 / eth / ipv4 dst is 198.51.100.7 / end actions represented_port ethdev_port_id 0 / end' },
+      { id: 'T4', from: 'vf0', to: 'app', on: false,
+        txt: 'flow create 0 transfer pattern represented_port ethdev_port_id is 1 / eth / ipv4 / udp dst is 53 / end actions port_representor port_id 1 / end' }
     ];
     var list = root.querySelector('.es-rules');
     function renderRules() {
@@ -787,7 +798,7 @@
         list.appendChild(lab);
       });
       swRules.textContent = 'offloaded: ' + (RULES.filter(function (r) { return r.on; }).map(function (r) { return r.id; }).join(', ') || 'none (all misses)');
-      stat.textContent = 'fast path (in NIC): ' + fast + '   slow path (via app): ' + slow;
+      stat.textContent = 'fast path (in NIC): ' + fast + '   slow path (via app): ' + slow + '   to app by rule: ' + toApp;
     }
     list.addEventListener('change', function (e) {
       var i = Number(e.target.dataset.i);
@@ -811,6 +822,22 @@
       if (busy) return;
       busy = true;
       var rule = RULES.filter(function (r) { return r.on && r.from === from && r.to === to; })[0];
+      if (to === 'app') {
+        /* T4: explicit PORT_REPRESENTOR action, or an implicit miss */
+        var rr = REP[ENT[from].port];
+        var endPts = [entPt(from), SWC, [488, 110], [rr.x - 112, rr.y]];
+        if (rule) {
+          toApp++;
+          msg.innerHTML = 'e-switch hit <b>' + rule.id + '</b>: pattern REPRESENTED_PORT(' + ENT[from].port + ') + UDP dst 53 matched, action <b>PORT_REPRESENTOR(' +
+            ENT[from].port + ')</b> delivers the packet to ethdev port ' + ENT[from].port + ' itself, the representor the app polls. The app receives it because a rule asked for it.';
+        } else {
+          slow++;
+          msg.innerHTML = 'e-switch <b>miss</b>: with T4 off, the default rule sends it to PORT_REPRESENTOR(' + ENT[from].port +
+            ') implicitly, so it also lands on the representor. T4 makes this explicit for selected traffic, even when other rules would forward it in hardware.';
+        }
+        path(endPts, function () { busy = false; renderRules(); });
+        return;
+      }
       if (rule) {
         fast++;
         msg.innerHTML = 'e-switch hit <b>' + rule.id + '</b>: pattern REPRESENTED_PORT(' + ENT[from].port + ') matched, action REPRESENTED_PORT(' + ENT[to].port +
@@ -832,8 +859,9 @@
     root.querySelector('#es-ab').addEventListener('click', function () { send('vf0', 'vf1'); });
     root.querySelector('#es-wa').addEventListener('click', function () { send('wire', 'vf0'); });
     root.querySelector('#es-aw').addEventListener('click', function () { send('vf0', 'wire'); });
+    root.querySelector('#es-ap').addEventListener('click', function () { send('vf0', 'app'); });
     root.querySelector('#es-reset').addEventListener('click', function () {
-      RULES.forEach(function (r) { r.on = false; }); fast = slow = 0; renderRules();
+      RULES.forEach(function (r) { r.on = false; }); fast = slow = toApp = 0; renderRules();
       msg.textContent = 'All transfer rules removed (rte_flow_flush on the proxy port).';
     });
     renderRules();

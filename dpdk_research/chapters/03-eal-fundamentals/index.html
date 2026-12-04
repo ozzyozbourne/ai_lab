@@ -208,7 +208,7 @@ hello from core 0
 <span class="dim">[&lt;     0.000621&gt;] EAL: sendmsg: mp_eal</span>
 <span class="ok">[exit code 0]</span></pre>
 </div>
-    <p class="output-caption">What to notice: almost everything takes microseconds, except the 0.1 s before <code>TSC frequency is ~2700000 KHz</code>. On this VM the CPU does not report its TSC frequency in a way EAL trusts, so <code>get_tsc_freq()</code> in <code>lib/eal/linux/eal_timer.c</code> sleeps 100 ms and compares the TSC with <code>CLOCK_MONOTONIC_RAW</code>. Two lines report per-lcore data: the 64 bytes are the random-number state (<code>lib/eal/common/rte_random.c</code>), the 2112 bytes belong to the service-core library (<code>rte_service.c</code>). <code>hello from core 1</code> printed before <code>core 0</code> because helloworld launches the workers first and then runs the function on the main lcore.</p>
+    <p class="output-caption">What to notice: almost everything takes microseconds, except the 0.1 s before <code>TSC frequency is ~2700000 KHz</code>. EAL first asks <code>get_tsc_freq_arch()</code> (<code>lib/eal/x86/rte_cycles.c</code>) for the nominal TSC rate from CPUID leaf 0x15 or the platform-info MSR. In this VM that returns 0 (typical for virtual machines, even though <code>/proc/cpuinfo</code> lists <code>constant_tsc</code> and <code>tsc_known_freq</code>), so <code>get_tsc_freq()</code> in <code>lib/eal/linux/eal_timer.c</code> sleeps 100 ms and compares the TSC with <code>CLOCK_MONOTONIC_RAW</code>. Two lines report per-lcore data: the 64 bytes are the random-number state (<code>lib/eal/common/rte_random.c</code>), the 2112 bytes belong to the service-core library (<code>rte_service.c</code>). <code>hello from core 1</code> printed before <code>core 0</code> because helloworld launches the workers first and then runs the function on the main lcore.</p>
 
     <div class="callout note"><div class="callout-title">Note: the order is designed</div>
       <p>Logging is set up first so that every later phase can report errors. The multi-process socket is created <em>before</em> the bus scan so a secondary process can ask the primary which virtual devices exist. Virtual devices are probed <em>last</em> so that composite drivers (bonding, failsafe) can refer to physical ports that are already probed. The full order with function names is in <code>rte_eal_init()</code> in <code>lib/eal/linux/eal.c</code>.</p>
@@ -268,7 +268,7 @@ hello from core 0
       <table class="compact">
         <thead><tr><th>Group</th><th>Options you will use in this course</th><th>Where</th></tr></thead>
         <tbody>
-          <tr><td>Lcores</td><td><code>-l/--lcores</code>, <code>--main-lcore</code>, <code>-S/--service-corelist</code>, <code>-R/--remap-lcore-ids</code>. Deprecated: <code>-c</code> (coremask), <code>-s</code> (service coremask).</td><td>this chapter</td></tr>
+          <tr><td>Lcores</td><td><code>-l/--lcores</code>, <code>--main-lcore</code>, <code>-S/--service-corelist</code>, <code>-R/--remap-lcore-ids[=base]</code>. Deprecated: <code>-c</code> (coremask), <code>-s</code> (service coremask).</td><td>this chapter</td></tr>
           <tr><td>Devices</td><td><code>-a/--allow</code>, <code>-b/--block</code>, <code>--vdev</code>, <code>--no-pci</code>, <code>-d</code> (load a driver .so)</td><td>ch9</td></tr>
           <tr><td>Memory</td><td><code>-m</code>, <code>--numa-mem</code>, <code>--no-huge</code>, <code>--in-memory</code>, <code>--huge-dir</code>, <code>--iova-mode</code></td><td>ch4</td></tr>
           <tr><td>Multi-process</td><td><code>--proc-type</code>, <code>--file-prefix</code></td><td>ch16</td></tr>
@@ -278,7 +278,7 @@ hello from core 0
       </table>
     </div>
     <div class="callout tip"><div class="callout-title">Tip: the sandbox flags</div>
-      <p>On the shared course machine every run uses <code>--no-pci</code> (never touch the one real NIC), <code>--no-huge -m 64</code> (64 MB of ordinary memory instead of shared hugepages) and a unique <code>--file-prefix=ch03-&lt;name&gt;</code>, so that two DPDK processes never share a runtime directory by accident. <code>--in-memory</code> is the alternative: it creates no runtime files at all, but then no second process can attach.</p>
+      <p>On the shared course machine every run uses <code>--no-pci</code> (never touch the one real NIC), <code>--no-huge -m 64</code> (64 MB of ordinary memory instead of shared hugepages) and a unique <code>--file-prefix=ch03-&lt;name&gt;</code>, so that two DPDK processes never share a runtime directory by accident. <code>--in-memory</code> is the alternative: it keeps no shared configuration, memory files, hugepage files or multi-process socket, so no second process can attach. The runtime directory <code>/var/run/dpdk/&lt;prefix&gt;/</code> is still created for the telemetry socket (<code>dpdk_telemetry.v2</code>) unless you also pass <code>--no-telemetry</code>, and the empty directory stays behind after exit.</p>
     </div>
     <div class="callout warning"><div class="callout-title">Deprecated in 26.11: <code>-c</code> and <code>-s</code></div>
       <p><code>-c 0x3</code> (a hexadecimal mask of CPUs) and <code>-s 0x4</code> (service cores as a mask) still work but print <code>'-c &lt;coremask&gt;' option is deprecated</code>, as the run above shows. Old tutorials use them everywhere. Use <code>-l 0-1</code> and <code>-S 2</code>. A service lcore should also appear in <code>-l</code>. EAL does not enforce this: <code>eal_parse_service_corelist()</code> only logs <code>Not all service cores were in the coremask</code> (the last run above) and still gives the lcore the SERVICE role, but EAL starts no lcore thread for it (helloworld above printed from cores 0, 1 and 2 only).</p>
@@ -292,7 +292,7 @@ hello from core 0
       <li><code>--lcores='0,(1-3)@(1,2)'</code>: lcore 0 on CPU 0; lcores 1, 2 and 3 all share the cpuset {1, 2}. Four threads, two CPUs: the kernel time-slices them. The <code>@</code> separates lcore ids (left) from CPUs (right); parentheses make groups. In 26.11 <code>-l</code> accepts the same syntax.</li>
       <li><code>--lcores='(0,6)'</code>: a group without <code>@</code> means "these lcores, each on all these CPUs" (on this 4-CPU machine it fails: <code>core 6 unavailable</code>).</li>
       <li>Two rules that trip people up: a <em>range</em> on the left of <code>@</code> needs parentheses (<code>'(0-1)@2'</code> works, <code>'0-1@2'</code> fails with <code>invalid lcore mapping list</code>), and <code>@</code> or <code>()</code> cannot be combined with <code>-R</code> (<code>cannot use '@' or core groupings '()' in lcore list when remapping lcores</code>). A plain range without <code>@</code>, like <code>2-3</code> inside <code>--lcores</code>, still means one CPU per lcore.</li>
-      <li><code>-l 2-3 -R</code>: <em>remap</em> lcore ids so they start at 0: lcore 0 runs on CPU 2 and lcore 1 on CPU 3. Useful when your code has arrays indexed by lcore id.</li>
+      <li><code>-l 2-3 -R</code>: <em>remap</em> lcore ids so they start at 0: lcore 0 runs on CPU 2 and lcore 1 on CPU 3. Useful when your code has arrays indexed by lcore id. The full form is <code>-R[=base]</code> (or <code>--remap-lcore-ids[=base]</code>): ids start at <code>base</code>, default 0. <code>-l 2-3 -R=5</code> gives lcores 5 and 6 on CPUs 2 and 3 (helloworld prints <code>hello from core 5</code> and <code>core 6</code>). A bad base fails with <code>invalid lcore base id: x</code>. The base must be attached (<code>-R=5</code> or <code>-R5</code>); <code>-R 5</code> leaves <code>5</code> as a stray argument.</li>
       <li><code>--main-lcore 3</code>: by default the lowest lcore id is the <span class="key-term">main lcore</span>, the one that runs <code>main()</code>. This option picks another one. It must be one of the enabled lcores.</li>
     </ul>
     <p>The EAL also starts <span class="key-term">control threads</span> (interrupt handling, multi-process messages, telemetry). They are not lcores. They run on the CPUs that the process was allowed to use at start-up <em>minus</em> every CPU in any lcore's cpuset. If that leaves nothing, they share the main lcore's CPU (<code>compute_ctrl_threads_cpuset()</code> in <code>lib/eal/common/eal_common_options.c</code>). The debug line <code>Control threads will use cores: ...</code> tells you which.</p>
@@ -572,8 +572,8 @@ work_wait_for_go(void *arg)
 }</code></pre>
 </div>
     <div class="code-block">
-  <div class="code-head"><span class="file">code/eal_tour.c (lines 260-284)</span><span class="lang">C</span></div>
-<pre data-lines data-start="260" data-hl="260,262,267,273,274,273,262,280,267,273"><code class="language-c">	printf("\n== 3. remote_launch + wait_lcore (return values)\n");
+  <div class="code-head"><span class="file">code/eal_tour.c (lines 260-286)</span><span class="lang">C</span></div>
+<pre data-lines data-start="260" data-hl="260,262,267,273,274,273,262,282,267,273"><code class="language-c">	printf("\n== 3. remote_launch + wait_lcore (return values)\n");
 	RTE_LCORE_FOREACH_WORKER(id) {
 		ret = rte_eal_remote_launch(work_square, NULL, id);
 		if (ret != 0)
@@ -587,7 +587,9 @@ work_wait_for_go(void *arg)
 	if (id &lt; RTE_MAX_LCORE) {
 		printf("  before launch: lcore %u is %s\n", id,
 		       state_name(rte_eal_get_lcore_state(id)));
-		rte_eal_remote_launch(work_wait_for_go, NULL, id);
+		ret = rte_eal_remote_launch(work_wait_for_go, NULL, id);
+		if (ret != 0)
+			rte_exit(EXIT_FAILURE, "launch on %u failed: %d\n", id, ret);
 		printf("  after launch:  lcore %u is %s\n", id,
 		       state_name(rte_eal_get_lcore_state(id)));
 		ret = rte_eal_remote_launch(work_square, NULL, id);
@@ -824,13 +826,13 @@ RTE_LOG_REGISTER_SUFFIX(rx_logtype, ch03app.rx, WARNING);
 #define RTE_LOGTYPE_RX  rx_logtype
 
 /* The usual app-wide wrappers. RTE_LOG_LINE adds the '\n' for you and
- * refuses (at compile time) a format string that already ends in '\n'. */
+ * refuses (at compile time, GCC builds only) a format string that contains '\n'. */
 #define APP_LOG(level, ...) RTE_LOG_LINE(level, APP, __VA_ARGS__)
 #define RX_LOG(level, ...)  RTE_LOG_LINE(level, RX, __VA_ARGS__)</code></pre>
 </div>
     <ul>
       <li><code>RTE_LOG(level, t, fmt, ...)</code> pastes <code>RTE_LOGTYPE_##t</code>, so you must <code>#define RTE_LOGTYPE_APP app_logtype</code>. The short name <code>APP</code> is also the prefix printed on each line.</li>
-      <li><code>RTE_LOG_LINE()</code> appends <code>\n</code> itself and contains a <code>static_assert</code> that rejects a format string with <code>\n</code> in it (exercise 3 shows the compiler error).</li>
+      <li><code>RTE_LOG_LINE()</code> appends <code>\n</code> itself and contains a <code>static_assert</code> that rejects a format string with <code>\n</code> anywhere in it (exercise 3 shows the compiler error). The check (<code>RTE_LOG_CHECK_NO_NEWLINE</code> in <code>lib/log/rte_log.h</code>) only exists when DPDK detects GCC and <code>PEDANTIC</code> is not defined. With clang or <code>-DPEDANTIC</code> the code compiles and every such line is simply printed with two newlines.</li>
       <li>Levels can be changed at run time: <code>rte_log_set_level(type, lvl)</code>, <code>rte_log_set_level_pattern("user.ch03app*", lvl)</code> (shell-style glob), <code>rte_log_set_level_regexp()</code>, <code>rte_log_set_global_level()</code>.</li>
       <li><code>rte_log_can_log(type, lvl)</code> tells you whether a message would be printed, so you can skip expensive formatting.</li>
       <li><code>rte_openlog_stream(FILE *)</code> sends <em>all</em> DPDK logs, EAL's included, to your stream; <code>NULL</code> restores the default.</li>
@@ -1414,7 +1416,9 @@ main(int argc, char **argv)
 	if (id &lt; RTE_MAX_LCORE) {
 		printf("  before launch: lcore %u is %s\n", id,
 		       state_name(rte_eal_get_lcore_state(id)));
-		rte_eal_remote_launch(work_wait_for_go, NULL, id);
+		ret = rte_eal_remote_launch(work_wait_for_go, NULL, id);
+		if (ret != 0)
+			rte_exit(EXIT_FAILURE, "launch on %u failed: %d\n", id, ret);
 		printf("  after launch:  lcore %u is %s\n", id,
 		       state_name(rte_eal_get_lcore_state(id)));
 		ret = rte_eal_remote_launch(work_square, NULL, id);
@@ -1439,8 +1443,12 @@ main(int argc, char **argv)
 	printf("\n== 6. a non-EAL pthread and rte_thread_register()\n");
 	{
 		pthread_t t;
-		pthread_create(&amp;t, NULL, plain_thread, NULL);
-		pthread_join(t, NULL);
+		int err = pthread_create(&amp;t, NULL, plain_thread, NULL);
+
+		if (err != 0)              /* t is undefined on failure: no join */
+			printf("  pthread_create failed: %s\n", strerror(err));
+		else
+			pthread_join(t, NULL);
 	}
 
 	printf("\n== 7. rte_thread_create_control()\n");
@@ -1507,7 +1515,7 @@ RTE_LOG_REGISTER_SUFFIX(rx_logtype, ch03app.rx, WARNING);
 #define RTE_LOGTYPE_RX  rx_logtype
 
 /* The usual app-wide wrappers. RTE_LOG_LINE adds the '\n' for you and
- * refuses (at compile time) a format string that already ends in '\n'. */
+ * refuses (at compile time, GCC builds only) a format string that contains '\n'. */
 #define APP_LOG(level, ...) RTE_LOG_LINE(level, APP, __VA_ARGS__)
 #define RX_LOG(level, ...)  RTE_LOG_LINE(level, RX, __VA_ARGS__)
 
@@ -1799,7 +1807,7 @@ clean:
       <div class="tab-panel" data-tab="t5"><pre data-lines><code class="language-bash">#!/bin/bash
 # SPDX-License-Identifier: BSD-3-Clause
 # run.sh - build and run every Chapter 3 example. Self-cleaning, bounded by
-# timeout, unique --file-prefix=ch03-*. Takes about 30 s.
+# timeout, unique --file-prefix=ch03-*. Takes about 12 s.
 #
 #   ./run.sh 2&gt;&amp;1 | tee expected_output.txt
 set -u
@@ -1899,7 +1907,7 @@ printf '  %-8s %-16s %s\n' TID NAME CPUS
 for t in /proc/$APP/task/*; do
 	printf '  %-8s %-16s %s\n' "${t##*/}" "$(cat "$t/comm")" \
 		"$(awk '/Cpus_allowed_list/ {print $2}' "$t/status")"
-done | sort -k2 | sed "s/^  $APP     /  &lt;pid&gt;    /"
+done | sort -k2 | sed -E "s/^  $APP +/  &lt;pid&gt;    /"
 echo "\$ ls /var/run/dpdk/ch03-serve"
 ls /var/run/dpdk/ch03-serve | sed 's/^/  /'
 echo "\$ kill -INT &lt;pid&gt;"
@@ -1956,7 +1964,7 @@ echo "(run.sh removed them)"</code></pre></div>
       <li><strong>Launching on a busy worker</strong>: <code>rte_eal_remote_launch()</code> returns <code>-EBUSY</code> and does nothing. Check the return value, and call <code>rte_eal_wait_lcore()</code> first.</li>
       <li><strong>Assuming <code>rte_lcore_count()</code> equals the number of workers + 1</strong>: service lcores are counted but not visited by <code>RTE_LCORE_FOREACH</code>.</li>
       <li><strong>Calling DPDK functions from a plain pthread</strong> that needs an lcore id (mempool caches, timers): register it with <code>rte_thread_register()</code>, or keep that work on lcores.</li>
-      <li><strong><code>RTE_LOG_LINE</code> with <code>"...\n"</code></strong>: compile error "This log format string contains a \n". Drop the newline. Also define <code>RTE_LOGTYPE_&lt;NAME&gt;</code>, and <code>RTE_LOG_DEFAULT_LOGTYPE</code> before <code>RTE_LOG_REGISTER_SUFFIX</code>.</li>
+      <li><strong><code>RTE_LOG_LINE</code> with <code>"...\n"</code></strong>: compile error "This log format string contains a \n" with GCC; with clang or <code>-DPEDANTIC</code> no error, just a blank line after every message. Drop the newline. Also define <code>RTE_LOGTYPE_&lt;NAME&gt;</code>, and <code>RTE_LOG_DEFAULT_LOGTYPE</code> before <code>RTE_LOG_REGISTER_SUFFIX</code>.</li>
       <li><strong>Work inside a signal handler</strong>: only set an atomic flag there.</li>
       <li><strong>Leftover hugepage files</strong> after a crash: remove <code>/dev/hugepages/&lt;prefix&gt;map_*</code> and <code>/var/run/dpdk/&lt;prefix&gt;</code> only when no process with that prefix runs.</li>
       <li><strong>Timing with <code>rte_delay_us()</code> in a shared environment</strong>: it spins and burns a whole CPU. Use <code>rte_delay_us_sleep()</code> when you just need to wait.</li>
@@ -2077,7 +2085,7 @@ lcore 2, socket 0, role RTE, cpuset 2
     </div>
     <div class="exercise">
       <div class="box-title">Exercise 3 <span class="tag medium">medium</span></div>
-      <p>In <code>log_lab.c</code>, add a DEBUG message that appears only with <code>--log-level=user.ch03app:debug</code>, and check it does not appear with <code>'user.ch03app.rx:debug'</code>. Then put a <code>\n</code> at the end of an <code>RTE_LOG_LINE</code> format and read the compiler error.</p>
+      <p>In <code>log_lab.c</code>, add a DEBUG message that appears only with <code>--log-level=user.ch03app:debug</code>, and check it does not appear with <code>'user.ch03app.rx:debug'</code>. Then put a <code>\n</code> at the end of an <code>RTE_LOG_LINE</code> format and read the compiler error (GCC only; with clang the build succeeds and you get a double newline instead).</p>
       <details><summary>Hint</summary><p>The glob <code>user.ch03app</code> (no star) matches only that exact name. <code>make newline_bad</code> builds <code>solutions/newline_bad.c</code>, which is meant to fail.</p></details>
       <details><summary>Solution</summary><p>The error, as produced by <code>run.sh</code>:</p>
       <div class="terminal" data-copy>

@@ -21,7 +21,8 @@
 
   /* ===================================================================
    * 1. Cuckoo displacement stepper (predict, then step)
-   *    8 buckets; 4 of the 8 slots drawn per bucket to keep it readable.
+   *    Toy table: 8 buckets of 4 slots each (the real rte_hash has 8 slots
+ *    per bucket); every slot is drawn, so "full" means all 4 are used.
    * =================================================================== */
   function initCuckoo() {
     var root = document.getElementById('w-cuckoo');
@@ -46,7 +47,7 @@
     function storeXY(i) { return { x: KX + (i % 5) * (KW + 2), y: Y0 + Math.floor(i / 5) * (KH + 6) }; }
 
     var gStatic = S.group(svg), gArrows = S.group(svg), gDyn = S.group(svg), gInfo = S.group(svg);
-    S.text(gStatic, 8, 22, 'bucket array (8 buckets, 4 of 8 slots drawn)', 'svg-label small bold');
+    S.text(gStatic, 8, 22, 'toy bucket array: 8 buckets x 4 slots (real rte_hash: 8 slots)', 'svg-label small bold');
     S.text(gStatic, KX, 22, 'key store (never moves)', 'svg-label small bold');
 
     function draw(d) {
@@ -107,7 +108,7 @@
         draw(d);
       },
       steps: [
-        { caption: 'A small table: 8 buckets. Each slot holds a 16-bit signature and an index into the key store; we show the key\'s letter and its <em>alternative</em> bucket (→n). The keys themselves live in the key store (the right-hand panel; on a narrow screen, scroll the picture sideways).',
+        { caption: 'A toy table: 8 buckets of 4 slots (the real rte_hash has 8 slots per bucket). Each slot holds a 16-bit signature and an index into the key store; we show the key\'s letter and its <em>alternative</em> bucket (→n). The keys themselves live in the key store (the right-hand panel; on a narrow screen, scroll the picture sideways).',
           run: function (ctx) {
             ctx.data.info = [['Each entry knows its other bucket:'], ['alt = (bucket ^ sig) & mask', 'mono'], ['so moving it never re-reads the key.']];
             draw(ctx.data);

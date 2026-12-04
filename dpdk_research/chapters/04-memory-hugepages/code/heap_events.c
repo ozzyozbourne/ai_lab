@@ -43,13 +43,19 @@ static int on_validate(int socket_id, size_t cur_limit, size_t new_len)
 
 static void heap_total(const char *when)
 {
-	struct rte_malloc_socket_stats st;
-	rte_malloc_get_socket_stats(0, &st);
+	struct rte_malloc_socket_stats st = { 0 };
+
+	if (rte_malloc_get_socket_stats(0, &st) != 0) {
+		printf("  heap 0 size %-28s (rte_malloc_get_socket_stats failed)\n", when);
+		return;
+	}
 	printf("  heap 0 size %-28s %4zu MB\n", when, st.heap_totalsz_bytes >> 20);
 }
 
 int main(int argc, char **argv)
 {
+	int ret = 0;
+
 	if (rte_eal_init(argc, argv) < 0) {
 		fprintf(stderr, "rte_eal_init failed: %s\n", rte_strerror(rte_errno));
 		return 1;
@@ -89,6 +95,7 @@ int main(int argc, char **argv)
 	void *ext = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 	if (ext == MAP_FAILED) {
 		perror("mmap");
+		ret = 1;
 		goto out;
 	}
 	r = rte_malloc_heap_create("ch04_ext");
@@ -113,5 +120,5 @@ int main(int argc, char **argv)
 out:
 	rte_mem_event_callback_unregister("ch04", NULL);
 	rte_eal_cleanup();
-	return 0;
+	return ret;
 }

@@ -162,9 +162,13 @@ main(int argc, char **argv)
 
 	printf("4. control plane: stage entries from %s, then commit\n", TABLE);
 	struct rte_swx_ctl_pipeline *ctl = rte_swx_ctl_pipeline_create(p);
+	if (ctl == NULL)
+		rte_exit(EXIT_FAILURE, "rte_swx_ctl_pipeline_create failed\n");
 	int n = step_load_table(ctl);
 	ret = rte_swx_ctl_pipeline_commit(ctl, 1);
 	printf("   staged %d entries, commit -> %d\n", n, ret);
+	if (ret != 0)
+		rte_exit(EXIT_FAILURE, "commit failed: %s\n", strerror(-ret));
 	rte_swx_ctl_pipeline_table_fprintf(stdout, ctl, "route");
 
 	printf("5. data plane: rte_swx_pipeline_run() x 2000 iterations of 16 instructions\n");

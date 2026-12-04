@@ -168,7 +168,9 @@ CourseJS.ready(function () {
     function init() {
       svcs = [
         { name: 'ch11_stats', mt: false, comp: true, app: true, map: [true, false] },
-        { name: 'event_sw0_service', mt: false, comp: true, app: false, map: [true, false] },
+        /* start_with_defaults() mapped it and set app runstate 1; the driver sets
+         * the component runstate only in sw_start() (rte_event_dev_start()). */
+        { name: 'event_sw0_service', mt: false, comp: false, app: true, map: [true, false] },
         { name: 'mt_safe_demo', mt: true, comp: true, app: true, map: [false, true] }
       ];
       svcs.forEach(function (s) { s.calls = [0, 0]; s.busy = [0, 0]; s.lock = -1; s.lockT = 0; });
@@ -176,7 +178,7 @@ CourseJS.ready(function () {
     }
     function mappedCount(s) { return s.map.filter(Boolean).length; }
     function status(s) {
-      if (!s.comp) return ['-ENOEXEC: component runstate is 0 (the driver is not ready)', 'warn'];
+      if (!s.comp) return ['-ENOEXEC: component runstate is 0 (driver not started: rte_event_dev_start() not called yet)', 'warn'];
       if (!s.app) return ['-ENOEXEC: application runstate is 0 (rte_service_runstate_set(id, 1) not called)', 'warn'];
       var live = s.map.filter(function (m, i) { return m && lcores[i].started; }).length;
       if (!mappedCount(s)) return ['not mapped to any service lcore: never called', 'warn'];
@@ -426,6 +428,10 @@ CourseJS.ready(function () {
     }
     function update() {
       var line = input.value;
+      /* '#' starts a comment in lib/cmdline (iscomment() in cmdline_parse.c):
+       * it also ends a token, and everything after it is ignored. */
+      var hash = line.indexOf('#');
+      if (hash >= 0) line = line.slice(0, hash);
       var words = line.trim().length ? line.trim().split(/[ \t]+/) : [];
       var partial = line.length && !/\s$/.test(line) ? words[words.length - 1] : null;
       var full = [], anyTok = false, html = '', comp = [];

@@ -7,9 +7,8 @@ set -u
 cd "$(dirname "$0")"
 if [ -n "${DPDK_ENV:-}" ] && [ -f "$DPDK_ENV" ]; then . "$DPDK_ENV"
 elif [ -f ../../../common/env.sh ]; then . ../../../common/env.sh
-elif [ -f /tmp/claude-0/-home-user-ai-lab/fae9d2b5-bcbe-5be9-a4f0-08ae6c821ee6/scratchpad/dpdk-env.sh ]; then
-	. /tmp/claude-0/-home-user-ai-lab/fae9d2b5-bcbe-5be9-a4f0-08ae6c821ee6/scratchpad/dpdk-env.sh
 fi
+pkg-config --exists libdpdk || { echo "libdpdk not found: cp common/env.sh.example common/env.sh and edit it, or set DPDK_ENV"; exit 1; }
 REPS=${REPS:-5}
 cleanup() { jobs -p | xargs -r kill 2>/dev/null; ip link del ch01tap0 2>/dev/null; rm -rf /var/run/dpdk/ch01-ivs; rm -f ivs.out ivs.all; }
 trap cleanup EXIT INT TERM

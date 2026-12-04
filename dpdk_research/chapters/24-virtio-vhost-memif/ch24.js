@@ -42,8 +42,8 @@
       var u = S.rect(g, 600, y, 100, 22, 'svg-slot'); u.setAttribute('rx', 3);
       us.push({ rect: u, slot: txt(g, 582, y + 15, '[' + i + ']', 'svg-label small muted'), v: txt(g, 615, y + 15, '') });
     }
-    var availIdx = txt(g, 400, 270, '', 'svg-label mono bold');
-    var usedIdx = txt(g, 600, 270, '', 'svg-label mono bold');
+    var availIdx = txt(g, 382, 270, '', 'svg-label small mono bold');
+    var usedIdx = txt(g, 582, 270, '', 'svg-label small mono bold');
     // driver/device boxes
     var drv = S.box(g, 20, 290, 330, 52, '', 'c1');
     var dev = S.box(g, 400, 290, 320, 52, '', 'c6');
@@ -122,7 +122,7 @@
           run: function (ctx) { var s = ctx.data.s; clearHl(s); publish(s, 0); },
           predict: { question: 'What could go wrong if the driver wrote <code>avail.idx = 1</code> <em>before</em> <code>avail.ring[0]</code>?',
             options: ['Nothing: the device reads both at once', 'The device could read a stale ring entry and process the wrong descriptor', 'The kick would be lost'],
-            answer: 1, explain: 'The index is the "publish" signal. A device polling on another core can read the new index, then the old ring slot. Hence the store-store barrier (on x86 a compiler barrier is enough; DPDK uses release semantics: <code>virtqueue_store_flags_packed</code>/<code>vq_update_avail_idx</code>).' } },
+            answer: 1, explain: 'The index is the "publish" signal. A device polling on another core can read the new index, then the old ring slot. Hence the store-store barrier (on x86 stores are not reordered with other stores, so a compiler barrier is enough: <code>vq_update_avail_idx()</code> in drivers/net/virtio/virtqueue.h uses <code>rte_io_wmb()</code>, which is exactly that on x86, or a release store).' } },
         { caption: '<b>Kick</b>: the driver notifies the device by writing the kick eventfd it gave the back-end in <code>VHOST_USER_SET_VRING_KICK</code>. A polling DPDK back-end sets <code>VRING_USED_F_NO_NOTIFY</code> so the PMD can skip this syscall.',
           run: function (ctx) { var s = ctx.data.s; clearHl(s); s.kick = true; } },
         { caption: 'Device: <code>avail.idx</code> (1) differs from its private <code>last_avail_idx</code> (0), so it reads <code>avail.ring[0]</code> = desc 0, translates the guest-physical address to its own virtual address, and copies 76 bytes out.',
@@ -176,14 +176,14 @@
     var devPtr = S.path(g, 'M0,0', 'svg-arrow c6');
     var drvLbl = txt(g, 0, 0, 'drv', 'svg-label center small bold');
     var devLbl = txt(g, 0, 0, 'dev', 'svg-label center small bold');
-    var drvBox = S.box(g, 30, 205, 300, 64, '', 'c1');
-    var devBox = S.box(g, 390, 205, 300, 64, '', 'c6');
-    drvBox.label.setAttribute('y', 222); devBox.label.setAttribute('y', 222);
+    var drvBox = S.box(g, 30, 218, 300, 64, '', 'c1');
+    var devBox = S.box(g, 390, 218, 300, 64, '', 'c6');
+    drvBox.label.setAttribute('y', 235); devBox.label.setAttribute('y', 235);
     drvBox.label.textContent = 'Driver (virtio PMD)'; devBox.label.textContent = 'Device (vhost)';
-    var drvT = txt(g, 180, 242, '', 'svg-label center small mono');
-    var drvT2 = txt(g, 180, 259, '', 'svg-label center small mono');
-    var devT = txt(g, 540, 242, '', 'svg-label center small mono');
-    var devT2 = txt(g, 540, 259, '', 'svg-label center small mono');
+    var drvT = txt(g, 180, 255, '', 'svg-label center small mono');
+    var drvT2 = txt(g, 180, 272, '', 'svg-label center small mono');
+    var devT = txt(g, 540, 255, '', 'svg-label center small mono');
+    var devT2 = txt(g, 540, 272, '', 'svg-label center small mono');
     var stats = document.getElementById('packed-stats');
 
     function fresh() {
@@ -210,8 +210,8 @@
       }
       function ptr(path, lbl, idx, dx) {
         var x = X0 + idx * W + 36 + dx;
-        path.setAttribute('d', 'M' + x + ',172 L' + x + ',138');
-        lbl.setAttribute('x', x); lbl.setAttribute('y', 186);
+        path.setAttribute('d', 'M' + x + ',192 L' + x + ',158');
+        lbl.setAttribute('x', x); lbl.setAttribute('y', 206);
       }
       ptr(drvPtr, drvLbl, s.drvNext, -14);
       ptr(devPtr, devLbl, s.devNext, 14);
@@ -284,7 +284,9 @@
   /* ================================================================
    * 3. vhost-user handshake timeline + GPA -> HVA translator
    * ================================================================ */
-  // sequence and values copied from code/expected_output.txt, section 1
+  // sequence copied from code/expected_output.txt, section 1; the region
+  // values come from perf_data.js, generated from the same captured log
+  var REGION = window.CH24_REGION || { gpa: 0x100338000, size: 0x10000000, hva: 0x7fcdc0000000 };
   var HS = [
     ['connect()', 'new vhost user connection; vid allocated', 'conn'],
     ['VHOST_USER_SET_OWNER', 'this front-end now owns the device', ''],
@@ -295,7 +297,7 @@
     ['VHOST_USER_SET_FEATURES', 'negotiated Virtio features: 0x950008000', ''],
     ['VHOST_USER_SET_STATUS 0x0b', 'ACKNOWLEDGE | DRIVER | FEATURES_OK', ''],
     ['VHOST_USER_GET_STATUS', 'front-end checks FEATURES_OK stuck', 'reply'],
-    ['VHOST_USER_SET_MEM_TABLE', 'region fd (SCM_RIGHTS), size 0x10000000, GPA 0x100338000 → back-end mmap()s it at 0x7fb064000000', 'fd mem'],
+    ['VHOST_USER_SET_MEM_TABLE', 'region fd (SCM_RIGHTS), size ' + hex(REGION.size) + ', GPA ' + hex(REGION.gpa) + ' → back-end mmap()s it at ' + hex(REGION.hva), 'fd mem'],
     ['SET_VRING_NUM / BASE / ADDR / KICK (ring 0)', 'size 256, start index 0, ring addresses, kick eventfd', 'fd'],
     ['SET_VRING_NUM / BASE / ADDR / KICK (ring 1)', 'same for the guest TX ring', 'fd'],
     ['VHOST_USER_SET_VRING_ENABLE ×2', 'set queue enable: 1 to qp idx 0 and 1 (vring_state_changed)', ''],
@@ -316,7 +318,7 @@
       var y = top + i * dy + 8;
       var grp = S.group(g, 'svg-fade');
       var a = h[2].indexOf('reply') >= 0 ? S.arrow(grp, L + 4, y, R - 6, y, 'c1') : S.arrow(grp, L + 4, y, R - 6, y, h[2].indexOf('fd') >= 0 ? 'c3' : 'c1');
-      var t = S.text(grp, (L + R) / 2, y - 5, h[0], 'svg-label center small mono');
+      var t = S.text(grp, (L + R) / 2, y - 9, h[0], 'svg-label center small mono');
       var icon = null;
       if (h[2].indexOf('fd') >= 0) icon = S.text(grp, R + 14, y + 4, 'fd', 'svg-label small bold');
       if (h[2].indexOf('reply') >= 0) S.arrow(grp, R - 4, y + 4, L + 6, y + 4, 'c6').classList.add('dashed');
@@ -350,7 +352,7 @@
     });
 
     // translator: values from the captured SET_MEM_TABLE
-    var REG = { gpa: 0x100338000, size: 0x10000000, hva: 0x7fb064000000 };
+    var REG = REGION;
     var inp = document.getElementById('gpa-in'), out = document.getElementById('gpa-out');
     if (!inp || !out) return;
     function tr() {
@@ -366,9 +368,12 @@
         'HVA = host_user_addr + offset = ' + hex(REG.hva) + ' + ' + hex(off) + ' = <b class="ok">' + hex(REG.hva + off) + '</b>';
     }
     inp.addEventListener('input', tr);
-    CJ.$$('#w-handshake [data-gpa]').forEach(function (b) {
-      b.addEventListener('click', function () { inp.value = b.getAttribute('data-gpa'); tr(); });
+    // example buttons carry an offset relative to the captured region start
+    CJ.$$('#w-handshake [data-gpa-off]').forEach(function (b) {
+      var off = parseInt(b.getAttribute('data-gpa-off'), 16);
+      b.addEventListener('click', function () { inp.value = hex(REG.gpa + off); tr(); });
     });
+    inp.value = hex(REG.gpa + 0x2a40);
     tr();
   }
 

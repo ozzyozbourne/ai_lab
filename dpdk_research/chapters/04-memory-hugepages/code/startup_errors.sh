@@ -72,7 +72,7 @@ $T ./sleeper -l 0 --no-pci -m 32 --file-prefix=ch04-err-dup -- 6 >/dev/null 2>&1
 sleep 1.5
 trial E3 "2 config and lock" "Cannot create lock" \
 	"Another primary process already holds the lock on /var/run/dpdk/<prefix>/config. Note rte_errno is not set, so rte_strerror says 'Success'." \
-	"Give every independent DPDK process its own --file-prefix, or use --in-memory when no secondary needs to attach. If no process is running, the lock is stale only if the file is held: check with fuser." \
+	"Give every independent DPDK process its own --file-prefix, or use --in-memory when no secondary needs to attach. The lock is an fcntl lock, held only by a live process and released when it exits, so it cannot go stale: fuser -v /var/run/dpdk/<prefix>/config shows the holder; stop it or pick another prefix." \
 	-- $T $APP -l 1 --no-pci -m 16 --file-prefix=ch04-err-dup
 wait
 
@@ -116,7 +116,7 @@ trial E7 "6 memory init" "Not enough memory available on socket" \
 # 8. IOVA as PA without physical addresses
 trial E8 "4 IOVA mode" "Cannot use IOVA as 'PA'" \
 	"--no-huge memory is ordinary 4 KB anonymous memory: EAL cannot read its physical addresses, so PA mode is impossible." \
-	"Drop --iova-mode=pa (EAL picks VA), or use hugepages as root. Non-root without an IOMMU cannot use PA mode at all." \
+	"Drop --iova-mode=pa (EAL then picks VA, which a real NIC can only use through an IOMMU with VFIO), or use hugepages as root. Non-root processes cannot read physical addresses, so forcing PA fails for them too." \
 	-- $T $APP -l 0 --no-pci --no-huge -m 16 --iova-mode=pa --file-prefix=ch04-err-iova
 
 # 9. not an init error, but the same family: an explicit socket with no memory

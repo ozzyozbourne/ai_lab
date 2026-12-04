@@ -61,6 +61,8 @@ int main(int argc, char **argv)
 	const struct rte_memzone *ring = rte_memzone_reserve_aligned("rx_ring", 16384,
 			SOCKET_ID_ANY, RTE_MEMZONE_IOVA_CONTIG, 4096);
 	print_mz("reserve_aligned(rx_ring, 16K, 4K)", ring);
+	if (ring == NULL)          /* always check: the table or memory may be full */
+		goto out;
 	printf("    rx_ring va %% 4096 = %lu, iova=0x%" PRIx64 "\n",
 	       (unsigned long)((uintptr_t)ring->addr % 4096), ring->iova);
 
@@ -69,6 +71,8 @@ int main(int argc, char **argv)
 	const struct rte_memzone *bnd = rte_memzone_reserve_bounded("stats", 300000,
 			SOCKET_ID_ANY, 0, 64, 1 << 20);
 	print_mz("reserve_bounded(stats, 300000, 1M)", bnd);
+	if (bnd == NULL)
+		goto out;
 	uintptr_t start = (uintptr_t)bnd->addr, end = start + bnd->len - 1;
 	printf("    first byte in MB #%lu, last byte in MB #%lu -> %s\n",
 	       (unsigned long)(start >> 20), (unsigned long)(end >> 20),
@@ -103,4 +107,8 @@ int main(int argc, char **argv)
 
 	rte_eal_cleanup();
 	return 0;
+
+out:	/* a reserve we depend on failed: print_mz() already said why */
+	rte_eal_cleanup();
+	return 1;
 }

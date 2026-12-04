@@ -1,0 +1,51 @@
+--- a/router.c
++++ b/router.c
+@@ -71,6 +71,7 @@
+ #define PEND_PKTS   4
+ #define TAP_POLL_EVERY 8      /* a tap Rx poll is a readv() syscall */
+ #define HIST_N      24
++#define ROUTED_VLAN 100       /* exercise 2: the only VLAN the fast path routes */
+ 
+ enum { C_ARP, C_ICMP, C_OTHER, C_NUM };
+ static const char *cls_name[C_NUM] = { "arp", "icmp", "other" };
+@@ -126,6 +127,7 @@
+ 	uint64_t neigh_learn, arp_req, pend_queued, pend_flushed, pend_timeout;
+ 	uint64_t pend_overflow, cyc_tap, cyc_proc, pkts_proc, hist[HIST_N];
+ 	uint64_t flowmask;            /* UDP sport 10000..10063 seen here (stage 4) */
++	uint64_t vlan_routed, vlan_punt;   /* exercise 2 */
+ };
+ 
+ struct worker {
+@@ -428,6 +430,23 @@
+ 		rte_pktmbuf_free(m);
+ 		return;
+ 	}
++	/* exercise 2: 802.1Q. VLAN 100 is routed (tag removed: the next hop
++	 * is untagged); any other VLAN belongs to the kernel. A complete
++	 * solution would also tag traffic routed back into VLAN 100. */
++	if (et == RTE_ETHER_TYPE_VLAN &&
++	    rte_pktmbuf_data_len(m) >= sizeof(*eth) + sizeof(struct rte_vlan_hdr)) {
++		struct rte_vlan_hdr *vh = (struct rte_vlan_hdr *)(eth + 1);
++
++		if ((rte_be_to_cpu_16(vh->vlan_tci) & 0xfff) != ROUTED_VLAN) {
++			wk->st.vlan_punt++;
++			punt(wk, wire, m, C_OTHER);
++			return;
++		}
++		rte_vlan_strip(m);              /* tag -> m->vlan_tci, 4 bytes gone */
++		eth = rte_pktmbuf_mtod(m, struct rte_ether_hdr *);
++		et = rte_be_to_cpu_16(eth->ether_type);
++		wk->st.vlan_routed++;
++	}
+ 	if (et == RTE_ETHER_TYPE_ARP) {
+ 		struct rte_arp_hdr *arp = (struct rte_arp_hdr *)(eth + 1);
+ 
+@@ -844,6 +863,8 @@
+ 	rte_tel_data_add_dict_uint(d, "inject", t.rx_tap);
+ 	rte_tel_data_add_dict_uint(d, "ttl_exceeded", t.ttl_exceeded);
+ 	rte_tel_data_add_dict_uint(d, "no_route", t.no_route);
++	rte_tel_data_add_dict_uint(d, "vlan_routed", t.vlan_routed);
++	rte_tel_data_add_dict_uint(d, "vlan_punt", t.vlan_punt);
+ 	rte_tel_data_add_dict_uint(d, "tx_drop", t.tx_drop);
+ 	for (c = 0; c < C_NUM; c++) {
+ 		snprintf(name, sizeof(name), "punt_%s", cls_name[c]);

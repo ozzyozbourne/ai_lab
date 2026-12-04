@@ -1,0 +1,425 @@
+################ Stage 1: the ch10 responder on net_tap (recap)
+$ ip netns exec ch30ns0 ./responder -l 1 --no-pci --no-huge -m 128 --file-prefix=ch30-s1 --vdev=net_tap0,iface=ch30tap1 -- 10.30.0.2 &
+$ ip netns exec ch30ns0 ip addr add 10.30.0.1/24 dev ch30tap1; ip link set ch30tap1 up
+$ ip netns exec ch30ns0 python3 -I udp_client.py 10.30.0.2 9000 5
+reply 1: 32 bytes from 10.30.0.2:9000 rtt 149 us
+reply 2: 32 bytes from 10.30.0.2:9000 rtt 35 us
+reply 3: 32 bytes from 10.30.0.2:9000 rtt 31 us
+reply 4: 32 bytes from 10.30.0.2:9000 rtt 45 us
+reply 5: 32 bytes from 10.30.0.2:9000 rtt 32 us
+udp_client: sent 5 x 32 B to 10.30.0.2:9000, 5 echoed, median rtt 35 us
+$ ip netns exec ch30ns0 python3 -I icmp_ping.py 10.30.0.2 3
+echo reply seq=1 from 10.30.0.2 ttl=64 rtt=89 us icmp_cksum=ok
+echo reply seq=2 from 10.30.0.2 ttl=64 rtt=74 us icmp_cksum=ok
+echo reply seq=3 from 10.30.0.2 ttl=64 rtt=75 us icmp_cksum=ok
+icmp_ping: 3 sent, 3 received, median rtt 75 us
+$ ip netns exec ch30ns0 ip neigh show dev ch30tap1
+10.30.0.2 lladdr 02:30:00:00:00:02 REACHABLE 
+--- responder output
+EAL: Detected CPU lcores: 4
+EAL: Detected NUMA nodes: 1
+EAL: Detected static linkage of DPDK
+EAL: Multi-process socket /var/run/dpdk/ch30-s1/mp_socket
+EAL: Selected IOVA mode 'VA'
+stage1 responder: ip 10.30.0.2 mac 02:30:00:00:00:02, Ctrl-C to stop
+stage1 counters: arp_replies=1 icmp_echo=3 udp_echo=5 ignored=0
+--- acceptance
+  [PASS] 5 UDP echoes answered
+  [PASS] 3 pings answered
+  [PASS] counters: arp_replies>=1 icmp_echo=3 udp_echo=5
+
+################ Stage 2: ARP cache + aging, checksum offload/fallback, fragments
+
+======== stage 2, run A: --frag reassemble
+$ ip netns exec ch30ns0 ./responder_plus -l 0-1 --no-pci --no-huge -m 128 --file-prefix=ch30-plus --vdev=net_tap0,iface=ch30tap2 -- --ip 10.30.3.2 --age-ms 1500 --frag reassemble &
+$ ip netns exec ch30ns0 ip neigh show dev ch30tap2      # before any traffic
+10.30.3.2 lladdr 02:30:00:00:00:03 STALE 
+$ ip netns exec ch30ns0 python3 -I udp_client.py 10.30.3.2 9000 3
+reply 1: timeout
+reply 2: 32 bytes from 10.30.3.2:9000 rtt 130 us
+reply 3: 32 bytes from 10.30.3.2:9000 rtt 4415 us
+udp_client: sent 3 x 32 B to 10.30.3.2:9000, 2 echoed, median rtt 4415 us
+$ ip netns exec ch30ns0 python3 -I udp_client.py 10.30.3.2 9000 2 --size 3000   # 3 fragments each
+reply 1: 3000 bytes from 10.30.3.2:9000 rtt 159 us
+reply 2: 3000 bytes from 10.30.3.2:9000 rtt 48 us
+udp_client: sent 2 x 3000 B to 10.30.3.2:9000, 2 echoed, median rtt 159 us
+$ ip netns exec ch30ns0 python3 -I icmp_ping.py 10.30.3.2 2
+echo reply seq=1 from 10.30.3.2 ttl=64 rtt=61 us icmp_cksum=ok
+echo reply seq=2 from 10.30.3.2 ttl=64 rtt=80 us icmp_cksum=ok
+icmp_ping: 2 sent, 2 received, median rtt 80 us
+$ sleep 2; ip netns exec ch30ns0 python3 -I icmp_ping.py 10.30.3.2 2   # after the ARP entry aged out
+seq=1: timeout
+echo reply seq=2 from 10.30.3.2 ttl=64 rtt=2504 us icmp_cksum=ok
+icmp_ping: 2 sent, 1 received, median rtt 2504 us
+--- responder_plus output
+EAL: Detected CPU lcores: 4
+EAL: Detected NUMA nodes: 1
+EAL: Detected static linkage of DPDK
+EAL: Multi-process socket /var/run/dpdk/ch30-plus/mp_socket
+EAL: Selected IOVA mode 'VA'
+IPFRAG: rte_ip_frag_table_create: allocated of 131200 bytes at socket 0
+stage2 responder: ip 10.30.3.2 mac 02:30:00:00:00:03
+  tx checksum: offload (port supports IPV4_CKSUM+UDP_CKSUM); fragments: reassemble; ARP age 1500 ms
+[arp] gratuitous ARP sent for our own address
+[arp] learned 10.30.3.1 is at 86:71:6F:B7:90:99
+[arp] aged out 10.30.3.1 (silent for more than 1500 ms)
+[arp] learned 10.30.3.1 is at 86:71:6F:B7:90:99
+stage2 counters: rx=15 tx=14 arp_reply=0 arp_learn=2 arp_aged=1 garp=1 arp_req_sent=2 arp_miss_drop=2
+                 icmp_echo=3 udp_echo=4 hw_cksum=11 sw_cksum=0 frag_in=6 frag_drop=0 reassembled=2 frag_out=6 prep_fail=0
+
+======== stage 2, run B: --no-offload --frag drop
+$ ip netns exec ch30ns0 ./responder_plus -l 0-1 --no-pci --no-huge -m 128 --file-prefix=ch30-plus --vdev=net_tap0,iface=ch30tap2 -- --ip 10.30.3.2 --age-ms 1500 --no-offload --frag drop &
+$ ip netns exec ch30ns0 ip neigh show dev ch30tap2      # before any traffic
+10.30.3.2 lladdr 02:30:00:00:00:03 STALE 
+$ ip netns exec ch30ns0 python3 -I udp_client.py 10.30.3.2 9000 3
+reply 1: timeout
+reply 2: 32 bytes from 10.30.3.2:9000 rtt 126 us
+reply 3: 32 bytes from 10.30.3.2:9000 rtt 30 us
+udp_client: sent 3 x 32 B to 10.30.3.2:9000, 2 echoed, median rtt 126 us
+$ ip netns exec ch30ns0 python3 -I udp_client.py 10.30.3.2 9000 2 --size 3000   # 3 fragments each
+reply 1: timeout
+reply 2: timeout
+udp_client: sent 2 x 3000 B to 10.30.3.2:9000, 0 echoed, median rtt 0 us
+$ ip netns exec ch30ns0 python3 -I icmp_ping.py 10.30.3.2 2
+seq=1: timeout
+echo reply seq=2 from 10.30.3.2 ttl=64 rtt=128 us icmp_cksum=ok
+icmp_ping: 2 sent, 1 received, median rtt 128 us
+$ sleep 2; ip netns exec ch30ns0 python3 -I icmp_ping.py 10.30.3.2 2   # after the ARP entry aged out
+echo reply seq=1 from 10.30.3.2 ttl=64 rtt=136 us icmp_cksum=ok
+echo reply seq=2 from 10.30.3.2 ttl=64 rtt=71 us icmp_cksum=ok
+icmp_ping: 2 sent, 2 received, median rtt 136 us
+--- responder_plus output
+EAL: Detected CPU lcores: 4
+EAL: Detected NUMA nodes: 1
+EAL: Detected static linkage of DPDK
+EAL: Multi-process socket /var/run/dpdk/ch30-plus/mp_socket
+EAL: Selected IOVA mode 'VA'
+IPFRAG: rte_ip_frag_table_create: allocated of 131200 bytes at socket 0
+stage2 responder: ip 10.30.3.2 mac 02:30:00:00:00:03
+  tx checksum: software (--no-offload); fragments: drop; ARP age 1500 ms
+[arp] gratuitous ARP sent for our own address
+[arp] learned 10.30.3.1 is at AE:FF:7B:12:0D:CE
+[arp] aged out 10.30.3.1 (silent for more than 1500 ms)
+[arp] learned 10.30.3.1 is at AE:FF:7B:12:0D:CE
+[arp] aged out 10.30.3.1 (silent for more than 1500 ms)
+[arp] learned 10.30.3.1 is at AE:FF:7B:12:0D:CE
+stage2 counters: rx=16 tx=9 arp_reply=1 arp_learn=3 arp_aged=2 garp=1 arp_req_sent=2 arp_miss_drop=2
+                 icmp_echo=3 udp_echo=2 hw_cksum=0 sw_cksum=5 frag_in=6 frag_drop=6 reassembled=0 frag_out=0 prep_fail=0
+--- acceptance
+  [PASS] gratuitous ARP: kernel knew 10.30.3.2 -> 02:30:00:00:00:03 before traffic
+  [PASS] drop-on-miss policy: first datagram lost, then 2 echoed (run A)
+  [PASS] run A uses TX checksum offload only (hw_cksum>0 sw_cksum=0)
+  [PASS] run B uses the software fallback only (hw_cksum=0 sw_cksum>0)
+  [PASS] reassemble policy: 2 x 3000-byte datagrams echoed (run A)
+  [PASS] drop policy: 0 of 2 echoed and frag_drop=6 (run B)
+  [PASS] ARP aging ran (arp_aged>=1 in both runs)
+
+################ Stage 3: the two-port router next to the kernel
+$ topo_up   # netns ch30nsr/ch30ns1/ch30ns2, veths ch30a-ch30b, ch30c-ch30d (see topo.sh)
+$ ip netns exec ch30ns1 python3 -I vethtool.py ch30b off; ip netns exec ch30ns2 python3 -I vethtool.py ch30d off
+ch30b: tx-checksumming on -> off
+ch30d: tx-checksumming on -> off
+$ ip netns exec ch30nsr ./router -l 0-1 --no-pci --no-huge -m 256 --file-prefix=ch30-rt --vdev=net_af_packet0,iface=ch30a,ignore_outgoing=1 --vdev=net_af_packet1,iface=ch30c,ignore_outgoing=1 --vdev=net_tap0,iface=ch30tap0,mac=<wire MAC> --vdev=net_tap1,iface=ch30tap1,mac=<wire MAC> -- --ip0 10.30.1.1 --ip1 10.30.2.1  < $TMP/ctl &
+--- T1 ping the router's address (served by the kernel through the tap)
+$ ip netns exec ch30ns1 python3 -I icmp_ping.py 10.30.1.1 3
+echo reply seq=1 from 10.30.1.1 ttl=64 rtt=229 us icmp_cksum=ok
+echo reply seq=2 from 10.30.1.1 ttl=64 rtt=104 us icmp_cksum=ok
+echo reply seq=3 from 10.30.1.1 ttl=64 rtt=97 us icmp_cksum=ok
+icmp_ping: 3 sent, 3 received, median rtt 104 us
+--- T2 100 UDP datagrams ns1 -> ns2 through the fast path
+$ ip netns exec ch30ns2 python3 -I sink.py ch30d 9000 3 --expect 100 &
+$ ip netns exec ch30ns1 python3 -I udp_client.py 10.30.2.2 9000 100 --no-reply --gap 0.001
+udp_client: sent 100 x 32 B to 10.30.2.2:9000 (ttl 64, 1 flow(s)), not waiting for replies
+sink ch30d: 100 datagrams to port 9000, ip_cksum_ok=100 udp_cksum_ok=100 ttl=[63] flows=1
+sink ch30d: L2 fe:ab:1c:17:e1:f2 -> 06:b7:1e:b1:5f:34
+sink ch30d: expect 100 with TTL 63 and valid checksums: PASS
+--- T3 TTL=1 -> ICMP time exceeded; T4 no route -> net unreachable; T5 dead host -> host unreachable
+$ ip netns exec ch30ns1 python3 -I udp_client.py 10.30.2.2 9000 1 --no-reply --ttl 1 --icmp
+udp_client: sent 1 x 32 B to 10.30.2.2:9000 (ttl 1, 1 flow(s)), not waiting for replies
+udp_client: ICMP type 11 code 0 (time exceeded (TTL)) from 10.30.1.1 about a datagram to 10.30.2.2
+udp_client: 1 ICMP error(s) received
+$ ip netns exec ch30ns1 python3 -I udp_client.py 10.30.77.7 9000 1 --no-reply --icmp
+udp_client: sent 1 x 32 B to 10.30.77.7:9000 (ttl 64, 1 flow(s)), not waiting for replies
+udp_client: ICMP type 3 code 0 (net unreachable) from 10.30.1.1 about a datagram to 10.30.77.7
+udp_client: 1 ICMP error(s) received
+$ ip netns exec ch30ns1 python3 -I udp_client.py 10.30.2.77 9000 1 --no-reply --icmp --timeout 2
+udp_client: sent 1 x 32 B to 10.30.2.77:9000 (ttl 64, 1 flow(s)), not waiting for replies
+udp_client: ICMP type 3 code 1 (host unreachable) from 10.30.1.1 about a datagram to 10.30.2.77
+udp_client: 1 ICMP error(s) received
+--- T6 TCP to the router's address is served by the kernel
+$ ip netns exec ch30nsr python3 -I tcp_check.py serve 8030 3 &
+$ ip netns exec ch30ns1 python3 -I tcp_check.py connect 10.30.1.1 8030
+tcp_check: connected to 10.30.1.1:8030 in 3.1 ms, got: 'hello from the Linux kernel next to the router'
+--- T7 netlink sync: a kernel route appears in, and leaves, the LPM
+$ ip netns exec ch30ns1 python3 -I udp_client.py 10.30.99.1 9000 1 --no-reply --icmp     # before
+udp_client: sent 1 x 32 B to 10.30.99.1:9000 (ttl 64, 1 flow(s)), not waiting for replies
+udp_client: ICMP type 3 code 0 (net unreachable) from 10.30.1.1 about a datagram to 10.30.99.1
+udp_client: 1 ICMP error(s) received
+$ ip netns exec ch30nsr ip route add 10.30.99.0/24 via 10.30.2.2 dev ch30tap1
+$ ip netns exec ch30ns1 python3 -I udp_client.py 10.30.99.1 9000 1 --no-reply --icmp     # with the route
+udp_client: sent 1 x 32 B to 10.30.99.1:9000 (ttl 64, 1 flow(s)), not waiting for replies
+udp_client: ICMP type 3 code 3 (port unreachable) from 10.30.99.1 about a datagram to 10.30.99.1
+udp_client: 1 ICMP error(s) received
+$ ip netns exec ch30nsr ip route del 10.30.99.0/24
+$ ip netns exec ch30ns1 python3 -I udp_client.py 10.30.99.1 9000 1 --no-reply --icmp     # after
+udp_client: sent 1 x 32 B to 10.30.99.1:9000 (ttl 64, 1 flow(s)), not waiting for replies
+udp_client: ICMP type 3 code 0 (net unreachable) from 10.30.1.1 about a datagram to 10.30.99.1
+udp_client: 1 ICMP error(s) received
+$ python3 -I tel.py ch30-rt /capstone/routes
+{"/capstone/routes": ["10.30.1.0/24 dev port 0 (kernel)", "10.30.2.0/24 dev port 1 (kernel)"]}
+--- router output
+EAL: Detected CPU lcores: 4
+EAL: Detected NUMA nodes: 1
+EAL: Detected static linkage of DPDK
+EAL: Multi-process socket /var/run/dpdk/ch30-rt/mp_socket
+EAL: Selected IOVA mode 'VA'
+port 0: 10.30.1.1 mac 56:0E:E4:40:32:89, exception path port 2 = kernel if ch30tap0
+port 1: 10.30.2.1 mac FE:AB:1C:17:E1:F2, exception path port 3 = kernel if ch30tap1
+router: 1 data lcore(s), 1 queue(s) per port, CoPP on
+READY
+[nl] netlink sync thread registered as lcore 2 (multi-process is now disabled)
+[route] add 10.30.1.0/24 dev port 0 (kernel)
+[route] add 10.30.2.0/24 dev port 1 (kernel)
+[neigh] 10.30.1.2 is at 2A:D0:B4:CE:0C:97 on port 0
+[neigh] 10.30.2.2 is at 06:B7:1E:B1:5F:34 on port 1
+[route] add 10.30.99.0/24 via 10.30.2.2 port 1 (kernel)
+[route] del 10.30.99.0/24 via 10.30.2.2 port 1 (kernel); next hop 2 freed after a 1.2 us grace period
+show routes
+[shell] route 10.30.1.0/24 dev port 0 (kernel)
+[shell] route 10.30.2.0/24 dev port 1 (kernel)
+show neigh
+[shell] neigh 10.30.1.2 2A:D0:B4:CE:0C:97 port 0
+[shell] neigh 10.30.2.2 06:B7:1E:B1:5F:34 port 1
+show stats
+[shell] rx_wire=117 fwd=102 l2_other=0 bad_ip=0 ttl_exceeded=1 no_route=3 icmp_err_sent=5 tx_drop=0
+[shell] punt arp/icmp/other=3/3/4 copp_drop=0/0/0 inject=9 copp=on
+[shell] wire0 ipackets=115 imissed=0 opackets=15
+[shell] wire1 ipackets=2 imissed=0 opackets=106
+[shell] neigh_learn=2 arp_req=5 pend_queued=2 pend_flushed=1 pend_timeout=1 pend_overflow=0
+quit
+final: rx_wire=117 fwd=102 l2_other=0 bad_ip=0 ttl_exceeded=1 no_route=3 icmp_err_sent=5 tx_drop=0
+final: punt arp/icmp/other=3/3/4 copp_drop=0/0/0 inject=9 copp=on
+final: wire0 ipackets=115 imissed=0 opackets=15
+final: wire1 ipackets=2 imissed=0 opackets=106
+final: neigh_learn=2 arp_req=5 pend_queued=2 pend_flushed=1 pend_timeout=1 pend_overflow=0
+--- acceptance
+  [PASS] T1 3 pings to 10.30.1.1 answered (kernel, via tap)
+  [PASS] T2 100/100 arrive in ns2 with TTL 63 and valid IP+UDP checksums
+  [PASS] T2+T5 parked packets: 10.30.2.2 resolved and flushed, 10.30.2.77 timed out
+  [PASS] T3 TTL=1 -> ICMP time exceeded from 10.30.1.1
+  [PASS] T4 10.30.77.7 -> ICMP net unreachable
+  [PASS] T5 10.30.2.77 (no ARP reply) -> host unreachable after 1 s
+  [PASS] T6 TCP connect to 10.30.1.1:8030 served by the kernel
+  [PASS] T7 before: net unreachable; with route: delivered (ns2 port unreachable); after: net unreachable
+  [PASS] T7 route freed after an RCU grace period
+
+################ Stage 3b: control-plane policing under an ARP flood (5 rounds per mode)
+$ ip netns exec ch30nsr ./router -l 0-1 --no-pci --no-huge -m 256 --file-prefix=ch30-copp --vdev=net_af_packet0,iface=ch30a,ignore_outgoing=1 --vdev=net_af_packet1,iface=ch30c,ignore_outgoing=1 --vdev=net_tap0,iface=ch30tap0,mac=<wire MAC> --vdev=net_tap1,iface=ch30tap1,mac=<wire MAC> -- --ip0 10.30.1.1 --ip1 10.30.2.1  < $TMP/ctl &
+each round: 1 s ARP flood for 10.30.1.1 from ns1 + 1000 UDP datagrams ns1 -> ns2 at ~1 kpps
+$ ip netns exec ch30ns1 python3 -I arp_flood.py ch30b 10.30.1.1 1 & ip netns exec ch30ns1 python3 -I udp_client.py 10.30.2.2 9000 1000 --no-reply --gap 0.001
+{"mode": "on", "flood": 1185000, "router_rx": 1186000, "imissed": 0, "punt_arp": 199, "copp_drop_arp": 1184801, "inject": 199, "tap_cpu_pct": 10.9, "stream_delivered": 1000}
+{"mode": "on", "flood": 1195600, "router_rx": 1196602, "imissed": 0, "punt_arp": 201, "copp_drop_arp": 1195401, "inject": 201, "tap_cpu_pct": 10.7, "stream_delivered": 1000}
+{"mode": "on", "flood": 1169900, "router_rx": 1170900, "imissed": 0, "punt_arp": 199, "copp_drop_arp": 1169701, "inject": 199, "tap_cpu_pct": 10.7, "stream_delivered": 1000}
+{"mode": "on", "flood": 1127100, "router_rx": 1112289, "imissed": 15811, "punt_arp": 199, "copp_drop_arp": 1111097, "inject": 199, "tap_cpu_pct": 10.6, "stream_delivered": 993}
+{"mode": "on", "flood": 1185300, "router_rx": 1186300, "imissed": 0, "punt_arp": 199, "copp_drop_arp": 1185101, "inject": 199, "tap_cpu_pct": 10.7, "stream_delivered": 1000}
+{"mode": "off", "flood": 1369200, "router_rx": 629196, "imissed": 741004, "punt_arp": 628483, "copp_drop_arp": 0, "inject": 86642, "tap_cpu_pct": 39.8, "stream_delivered": 713}
+{"mode": "off", "flood": 1501400, "router_rx": 652597, "imissed": 849803, "punt_arp": 651983, "copp_drop_arp": 0, "inject": 89128, "tap_cpu_pct": 41.7, "stream_delivered": 614}
+{"mode": "off", "flood": 1515200, "router_rx": 645425, "imissed": 870775, "punt_arp": 644789, "copp_drop_arp": 0, "inject": 96080, "tap_cpu_pct": 41.5, "stream_delivered": 636}
+{"mode": "off", "flood": 1390800, "router_rx": 507403, "imissed": 884397, "punt_arp": 506783, "copp_drop_arp": 0, "inject": 83984, "tap_cpu_pct": 39.4, "stream_delivered": 620}
+{"mode": "off", "flood": 1555300, "router_rx": 644792, "imissed": 911508, "punt_arp": 644151, "copp_drop_arp": 0, "inject": 83712, "tap_cpu_pct": 42.6, "stream_delivered": 641}
+per 1-s flood round (5 rounds)                       CoPP on: median [min..max]      CoPP off: median [min..max]
+ARP requests sent by the flooder                 1,185,000 [1,127,100..1,195,600]   1,501,400 [1,369,200..1,555,300]
+frames the router received on wire 0             1,186,000 [1,112,289..1,196,602]       644,792 [507,403..652,597]
+frames the kernel dropped: af_packet ring full                    0 [0..15,811]       870,775 [741,004..911,508]
+ARP frames punted to the kernel (tap)                            199 [199..201]       644,151 [506,783..651,983]
+ARP frames dropped by the CoPP meter             1,184,801 [1,111,097..1,195,401]                         0 [0..0]
+kernel frames injected back (ARP replies)                        199 [199..201]          86,642 [83,712..96,080]
+% of the data lcore spent in tap syscalls                     10.7 [10.6..10.9]                41.5 [39.4..42.6]
+of 1000 UDP datagrams forwarded ns1->ns2                     1,000 [993..1,000]                   636 [614..713]
+CHECK on_punt_small yes
+CHECK on_stream_ok yes
+JSON {"on": {"flood": 1185000, "router_rx": 1186000, "imissed": 0, "punt_arp": 199, "copp_drop_arp": 1184801, "inject": 199, "tap_cpu_pct": 10.7, "stream_delivered": 1000}, "off": {"flood": 1501400, "router_rx": 644792, "imissed": 870775, "punt_arp": 644151, "copp_drop_arp": 0, "inject": 86642, "tap_cpu_pct": 41.5, "stream_delivered": 636}}
+--- acceptance
+  [PASS] CoPP on: kernel gets only a trickle of ARP (median punt_arp < 1000 per round)
+  [PASS] CoPP on: the stream does better than with CoPP off, and tap I/O takes under half the lcore time it takes without CoPP
+
+################ Stage 4: scale-out, af_packet fanout qpairs=2, 2 data lcores
+$ ip netns exec ch30nsr ./router_mq -l 0-2 --no-pci --no-huge -m 256 --file-prefix=ch30-mq --vdev=net_af_packet0,iface=ch30a,qpairs=2,fanout_mode=hash,ignore_outgoing=1 --vdev=net_af_packet1,iface=ch30c,qpairs=2,fanout_mode=hash,ignore_outgoing=1 --vdev=net_tap0,iface=ch30tap0,mac=<wire MAC> --vdev=net_tap1,iface=ch30tap1,mac=<wire MAC> -- --ip0 10.30.1.1 --ip1 10.30.2.1  < $TMP/ctl &
+$ ip netns exec ch30ns1 python3 -I icmp_ping.py 10.30.1.1 2
+echo reply seq=1 from 10.30.1.1 ttl=64 rtt=248 us icmp_cksum=ok
+echo reply seq=2 from 10.30.1.1 ttl=64 rtt=100 us icmp_cksum=ok
+icmp_ping: 2 sent, 2 received, median rtt 248 us
+$ ip netns exec ch30ns2 python3 -I sink.py ch30d 9000 4 --expect 1000 &
+$ ip netns exec ch30ns1 python3 -I udp_client.py 10.30.2.2 9000 1000 --no-reply --flows 40 --sport 10000 --gap 0.0005
+udp_client: sent 1000 x 32 B to 10.30.2.2:9000 (ttl 64, 40 flow(s)), not waiting for replies
+sink ch30d: 1000 datagrams to port 9000, ip_cksum_ok=1000 udp_cksum_ok=1000 ttl=[63] flows=40
+sink ch30d: L2 fe:08:2b:61:96:ad -> 3a:7c:3d:4e:e2:67
+sink ch30d: expect 1000 with TTL 63 and valid checksums: PASS
+$ python3 -I tel.py ch30-mq /capstone/stats
+{"/capstone/stats": {"rx_wire": 1004, "fwd": 1000, "inject": 3, "ttl_exceeded": 0, "no_route": 0, "tx_drop": 0, "punt_arp": 2, "copp_drop_arp": 0, "punt_icmp": 2, "copp_drop_icmp": 0, "punt_other": 0, "copp_drop_other": 0, "wire0_imissed": 0, "wire1_imissed": 0, "cyc_tap": 6864657198, "cyc_per_pkt_mean": 1075, "cyc_per_pkt_p50": 1024, "cyc_per_pkt_p99": 4096, "tsc_hz": 2700000000, "copp": "on", "lcore1": {"rx_wire": 600, "fwd": 600}, "lcore2": {"rx_wire": 404, "fwd": 400}}}
+--- router_mq output
+EAL: Detected CPU lcores: 4
+EAL: Detected NUMA nodes: 1
+EAL: Detected static linkage of DPDK
+EAL: Multi-process socket /var/run/dpdk/ch30-mq/mp_socket
+EAL: Selected IOVA mode 'VA'
+port 0: 10.30.1.1 mac 4E:A9:74:3A:14:5F, exception path port 2 = kernel if ch30tap0
+port 1: 10.30.2.1 mac FE:08:2B:61:96:AD, exception path port 3 = kernel if ch30tap1
+router: 2 data lcore(s), 2 queue(s) per port, CoPP on
+READY
+[nl] netlink sync thread registered as lcore 3 (multi-process is now disabled)
+[route] add 10.30.1.0/24 dev port 0 (kernel)
+[route] add 10.30.2.0/24 dev port 1 (kernel)
+[neigh] 10.30.1.2 is at B2:11:9B:8E:BB:16 on port 0
+[neigh] 10.30.2.2 is at 3A:7C:3D:4E:E2:67 on port 1
+show stats
+[shell] rx_wire=1004 fwd=1000 l2_other=0 bad_ip=0 ttl_exceeded=0 no_route=0 icmp_err_sent=0 tx_drop=0
+[shell] punt arp/icmp/other=2/2/0 copp_drop=0/0/0 inject=3 copp=on
+[shell] wire0 ipackets=1003 imissed=0 opackets=3
+[shell] wire1 ipackets=1 imissed=0 opackets=1001
+[shell] neigh_learn=2 arp_req=1 pend_queued=1 pend_flushed=1 pend_timeout=0 pend_overflow=0
+[shell] lcore1 (queue 0): rx_wire=600 fwd=600 test_flows=24
+[shell] lcore2 (queue 1): rx_wire=404 fwd=400 test_flows=16
+[shell] test flows seen by more than one lcore: 0
+quit
+final: rx_wire=1004 fwd=1000 l2_other=0 bad_ip=0 ttl_exceeded=0 no_route=0 icmp_err_sent=0 tx_drop=0
+final: punt arp/icmp/other=2/2/0 copp_drop=0/0/0 inject=3 copp=on
+final: wire0 ipackets=1003 imissed=0 opackets=3
+final: wire1 ipackets=1 imissed=0 opackets=1001
+final: neigh_learn=2 arp_req=1 pend_queued=1 pend_flushed=1 pend_timeout=0 pend_overflow=0
+final: lcore1 (queue 0): rx_wire=600 fwd=600 test_flows=24
+final: lcore2 (queue 1): rx_wire=404 fwd=400 test_flows=16
+final: test flows seen by more than one lcore: 0
+--- acceptance
+  [PASS] 1000/1000 datagrams of 40 flows arrive with TTL 63 and valid checksums
+  [PASS] both data lcores forwarded traffic
+  [PASS] every test flow stayed on one lcore (flows seen by more than one lcore: 0)
+
+################ Stage 5: operability (telemetry, dumpcap) and a memif load test
+======== 5A: telemetry, dumpcap and the shell on a hugepage primary
+--- first attempt: the stage 3 router as it is (its netlink thread calls rte_thread_register)
+$ ip netns exec ch30nsr ./router -l 0-1 --no-pci -m 128 --file-prefix=ch30-ops --vdev=net_af_packet0,iface=ch30a,ignore_outgoing=1 --vdev=net_af_packet1,iface=ch30c,ignore_outgoing=1 --vdev=net_tap0,iface=ch30tap0,mac=<wire MAC> --vdev=net_tap1,iface=ch30tap1,mac=<wire MAC> -- --ip0 10.30.1.1 --ip1 10.30.2.1 --mbufs 2047 --no-shell &
+$ ip netns exec ch30nsr dpdk-dumpcap --file-prefix=ch30-ops -D
+EAL: Primary process refused secondary attachment
+EAL: Cannot init config
+EAL: Error - exiting with code: 1
+EAL init failed: is primary process running?
+EAL: Unregistering with invalid input parameter
+EAL: Cannot destroy local memory map
+EAL: Could not release memory subsystem data
+EAL: Could not detach fbarray: No such file or directory
+[nl] netlink sync thread registered as lcore 2 (multi-process is now disabled)
+--- second attempt: --pdump (calls rte_pdump_init and leaves the netlink thread unregistered)
+$ ip netns exec ch30nsr ./router -l 0-1 --no-pci -m 128 --file-prefix=ch30-ops --vdev=net_af_packet0,iface=ch30a,ignore_outgoing=1 --vdev=net_af_packet1,iface=ch30c,ignore_outgoing=1 --vdev=net_tap0,iface=ch30tap0,mac=<wire MAC> --vdev=net_tap1,iface=ch30tap1,mac=<wire MAC> -- --ip0 10.30.1.1 --ip1 10.30.2.1 --pdump --mbufs 2047 < ctl &
+$ ls /dev/hugepages | grep -c ch30-opsmap_
+64
+$ ip netns exec ch30nsr dpdk-dumpcap --file-prefix=ch30-ops -D
+ETHDEV: Device 0000:00:08.0 is not driven by the primary process
+EAL: Failed to probe device 0000:00:08.0
+0. net_af_packet0
+1. net_af_packet1
+2. net_tap0
+3. net_tap1
+$ ip netns exec ch30nsr dpdk-dumpcap --file-prefix=ch30-ops --lcore=2 -i net_af_packet1 -c 10 -w $TMP/routed.pcapng
+ETHDEV: Device 0000:00:08.0 is not driven by the primary process
+EAL: Failed to probe device 0000:00:08.0
+File: /tmp/ch30.XdDU29/s5/routed.pcapng
+Packets captured: 0 1 2 3 4 5 6 7 8 9 10 
+Packets received/dropped on interface 'net_af_packet1': 10/0 (100.0)
+Capturing on 'net_af_packet1'
+$ python3 -I pcapng_summary.py $TMP/routed.pcapng 4
+IDB name: ch30c
+EPB if=0 len=74 42:6f:35:06:36:22 -> b2:98:ac:3e:8f:cc 10.30.1.2:53554 -> 10.30.2.2:9000 ttl=63
+EPB if=0 len=74 42:6f:35:06:36:22 -> b2:98:ac:3e:8f:cc 10.30.1.2:53554 -> 10.30.2.2:9000 ttl=63
+EPB if=0 len=74 42:6f:35:06:36:22 -> b2:98:ac:3e:8f:cc 10.30.1.2:53554 -> 10.30.2.2:9000 ttl=63
+EPB if=0 len=74 42:6f:35:06:36:22 -> b2:98:ac:3e:8f:cc 10.30.1.2:53554 -> 10.30.2.2:9000 ttl=63
+blocks: {'SHB': 1, 'IDB': 1, 'EPB': 10, 'ISB': 1}
+$ echo /capstone/stats | dpdk-telemetry.py -f ch30-ops
+{"/capstone/stats": {"rx_wire": 614, "fwd": 612, "inject": 1, "ttl_exceeded": 0, "no_route": 0, "tx_drop": 0, "punt_arp": 2, "copp_drop_arp": 0, "punt_icmp": 0, "copp_drop_icmp": 0, "punt_other": 0, "copp_drop_other": 0, "wire0_imissed": 0, "wire1_imissed": 0, "cyc_tap": 2469303944, "cyc_per_pkt_mean": 1028, "cyc_per_pkt_p50": 1024, "cyc_per_pkt_p99": 4096, "tsc_hz": 2700000000, "copp": "on", "lcore1": {"rx_wire": 614, "fwd": 612}}}
+--- router output
+EAL: Detected CPU lcores: 4
+EAL: Detected NUMA nodes: 1
+EAL: Detected static linkage of DPDK
+EAL: Multi-process socket /var/run/dpdk/ch30-ops/mp_socket
+EAL: Selected IOVA mode 'PA'
+port 0: 10.30.1.1 mac 9E:7E:32:48:0C:DC, exception path port 2 = kernel if ch30tap0
+port 1: 10.30.2.1 mac 42:6F:35:06:36:22, exception path port 3 = kernel if ch30tap1
+router: 1 data lcore(s), 1 queue(s) per port, CoPP on
+READY
+[nl] netlink sync thread NOT registered (keeps multi-process for dumpcap)
+[route] add 10.30.1.0/24 dev port 0 (kernel)
+[route] add 10.30.2.0/24 dev port 1 (kernel)
+[neigh] 10.30.1.2 is at B6:D5:BF:53:E1:36 on port 0
+[neigh] 10.30.2.2 is at B2:98:AC:3E:8F:CC on port 1
+show stats
+[shell] rx_wire=614 fwd=612 l2_other=0 bad_ip=0 ttl_exceeded=0 no_route=0 icmp_err_sent=0 tx_drop=0
+[shell] punt arp/icmp/other=2/0/0 copp_drop=0/0/0 inject=1 copp=on
+[shell] wire0 ipackets=606 imissed=0 opackets=8
+[shell] wire1 ipackets=8 imissed=0 opackets=606
+[shell] neigh_learn=2 arp_req=1 pend_queued=1 pend_flushed=1 pend_timeout=0 pend_overflow=0
+quit
+final: rx_wire=614 fwd=612 l2_other=0 bad_ip=0 ttl_exceeded=0 no_route=0 icmp_err_sent=0 tx_drop=0
+final: punt arp/icmp/other=2/0/0 copp_drop=0/0/0 inject=1 copp=on
+final: wire0 ipackets=606 imissed=0 opackets=8
+final: wire1 ipackets=8 imissed=0 opackets=606
+final: neigh_learn=2 arp_req=1 pend_queued=1 pend_flushed=1 pend_timeout=0 pend_overflow=0
+$ ls /dev/hugepages | grep -c ch30-opsmap_    # after a clean exit
+64
+--- acceptance
+  [PASS] first attempt refused: a registered non-EAL thread disables multi-process
+  [PASS] dumpcap (secondary) captured 10 packets from the running router
+  [PASS] the captured packets are routed: TTL 63 out of wire 1
+  [PASS] /capstone/stats answers through dpdk-telemetry.py with fwd > 0
+
+======== 5B: load test, testpmd txonly -> memif -> router -> net_null (5 runs)
+$ ip netns exec ch30nsr ./router -l 0-1 --no-pci --no-huge -m 256 --file-prefix=ch30-load --vdev=net_memif0,role=server,socket=$TMP/s5/memif.sock,socket-abstract=no,mac=02:30:00:00:05:01 --vdev=net_null0,no-rx=1 --vdev=net_tap0,iface=ch30tap0 --vdev=net_tap1,iface=ch30tap1 -- --ip0 10.30.5.1 --ip1 10.30.6.1 --route 198.18.0.0/24,1 --neigh 198.18.0.2,1,02:00:00:00:00:02 --no-shell &
+$ dpdk-testpmd -l 2-3 --no-pci --no-huge -m 256 --file-prefix=ch30-gen --vdev=net_memif0,role=client,socket=$TMP/s5/memif.sock,socket-abstract=no -- --total-num-mbufs=8192 --forward-mode=txonly --eth-peer=0,02:30:00:00:05:01 --tx-ip=198.18.0.1,198.18.0.2 --stats-period 1 &
+run 1: {"fwd_mpps": 18.338, "rx_mpps": 18.338, "cyc_mean": 55, "cyc_p50": 64, "cyc_p99": 64, "tx_drop": 0, "ns_per_pkt": 20.4}
+run 2: {"fwd_mpps": 19.833, "rx_mpps": 19.833, "cyc_mean": 46, "cyc_p50": 64, "cyc_p99": 64, "tx_drop": 0, "ns_per_pkt": 17.0}
+run 3: {"fwd_mpps": 17.369, "rx_mpps": 17.369, "cyc_mean": 48, "cyc_p50": 64, "cyc_p99": 64, "tx_drop": 0, "ns_per_pkt": 17.8}
+run 4: {"fwd_mpps": 16.468, "rx_mpps": 16.468, "cyc_mean": 56, "cyc_p50": 64, "cyc_p99": 128, "tx_drop": 0, "ns_per_pkt": 20.7}
+run 5: {"fwd_mpps": 17.853, "rx_mpps": 17.853, "cyc_mean": 46, "cyc_p50": 64, "cyc_p99": 64, "tx_drop": 0, "ns_per_pkt": 17.0}
+--- testpmd (generator), last statistics of run 5:
+  TX-packets: 54281984       TX-dropped: 43791712      TX-total: 98073696
+  TX-packets: 54281984       TX-dropped: 43791712      TX-total: 98073696
+--- router, run 5:
+port 0: 10.30.5.1 mac 02:30:00:00:05:01, exception path port 2 = kernel if ch30tap0
+port 1: 10.30.6.1 mac E2:21:B1:14:36:06, exception path port 3 = kernel if ch30tap1
+[route] add 198.18.0.0/24 dev port 1 (static)
+[neigh] 198.18.0.2 is at 02:00:00:00:00:02 on port 1
+router: 1 data lcore(s), 1 queue(s) per port, CoPP on
+final: rx_wire=54281984 fwd=54281984 l2_other=0 bad_ip=0 ttl_exceeded=0 no_route=0 icmp_err_sent=0 tx_drop=0
+final: punt arp/icmp/other=0/0/0 copp_drop=0/0/0 inject=0 copp=on
+final: wire0 ipackets=54281984 imissed=0 opackets=0
+final: wire1 ipackets=0 imissed=0 opackets=54281984
+final: neigh_learn=0 arp_req=0 pend_queued=0 pend_flushed=0 pend_timeout=0 pend_overflow=0
+router forwarding rate, Mpps         median   17.853 [min 16.468 .. max 19.833]
+cycles per packet, mean              median       48 [min 46 .. max 56]
+ns per packet, mean                  median     17.8 [min 17.0 .. max 20.7]
+cycles/packet p50 (log2 bucket)      median       64 [min 64 .. max 64]
+cycles/packet p99 (log2 bucket)      median       64 [min 64 .. max 128]
+CHECK load_ok yes
+--- acceptance
+  [PASS] memif load test: the router forwards (median > 0.1 Mpps over 5 runs)
+ops_and_load.sh: 5 passed, 0 failed
+
+################ Exercise solutions (built from router.c + solutions/*.patch)
+$ ip netns exec ch30nsr ./router_ex1 -l 0-1 --no-pci --no-huge -m 256 --file-prefix=ch30-ex1 --vdev=net_af_packet0,iface=ch30a,ignore_outgoing=1 --vdev=net_af_packet1,iface=ch30c,ignore_outgoing=1 --vdev=net_tap0,iface=ch30tap0,mac=<wire MAC> --vdev=net_tap1,iface=ch30tap1,mac=<wire MAC> -- --ip0 10.30.1.1 --ip1 10.30.2.1  < $TMP/ctl &
+$ python3 -I tel.py ch30-ex1 /capstone/stats | (no_route keys only)
+"no_route": 5
+"no_route_port0": 3
+"no_route_port1": 2
+  [PASS] exercise 1: no_route_port0=3 and no_route_port1=2 in /capstone/stats
+$ ip netns exec ch30ns1 python3 -I solutions/vlan_send.py ch30b <router MAC> 100 5
+vlan_send: 5 frames on VLAN 100 to a2:6d:cf:e3:34:b1 from ch30b
+$ ip netns exec ch30ns1 python3 -I solutions/vlan_send.py ch30b <router MAC> 200 3
+vlan_send: 3 frames on VLAN 200 to a2:6d:cf:e3:34:b1 from ch30b
+sink ch30d: 5 datagrams to port 9000, ip_cksum_ok=5 udp_cksum_ok=5 ttl=[63] flows=1
+sink ch30d: L2 5e:2f:4b:3f:6c:3e -> 42:02:81:3b:bc:a6
+sink ch30d: expect 5 with TTL 63 and valid checksums: PASS
+$ python3 -I tel.py ch30-ex2 /capstone/stats | (vlan keys)
+"vlan_routed": 5
+"vlan_punt": 3
+  [PASS] exercise 2: VLAN 100 routed untagged with TTL 63, VLAN 200 punted to the kernel
+
+################ run.sh acceptance summary: 25 passed, 0 failed (stage 5 and exercise 2 report their own)

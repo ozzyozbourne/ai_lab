@@ -17,12 +17,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <getopt.h>
+#include <errno.h>
 
 #include <rte_eal.h>
 #include <rte_common.h>
 #include <rte_lcore.h>
 
 /* Application settings with defaults. */
+#define MAX_COUNT 1000
 static unsigned int app_count = 1;
 static const char *app_name = "world";
 
@@ -50,9 +52,25 @@ parse_app_args(int argc, char **argv)
 	optind = 1;
 	while ((opt = getopt_long(argc, argv, "c:n:h", longopts, NULL)) != -1) {
 		switch (opt) {
-		case 'c':
-			app_count = (unsigned int)strtoul(optarg, NULL, 10);
+		case 'c': {
+			/* Never trust strtoul() alone: "abc" gives 0 and "-1"
+			 * wraps to ULONG_MAX. Check that the whole string was a
+			 * number, that it has no sign, and that it is in range. */
+			char *end;
+			unsigned long v;
+
+			errno = 0;
+			v = strtoul(optarg, &end, 10);
+			if (optarg[0] == '\0' || optarg[0] == '-' ||
+			    *end != '\0' || errno != 0 || v < 1 || v > MAX_COUNT) {
+				printf("invalid --count '%s' (want 1..%u)\n",
+				       optarg, MAX_COUNT);
+				usage(argv[0]);
+				return -1;
+			}
+			app_count = (unsigned int)v;
 			break;
+		}
 		case 'n':
 			app_name = optarg;
 			break;

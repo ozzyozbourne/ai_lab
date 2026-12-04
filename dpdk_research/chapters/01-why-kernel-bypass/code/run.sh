@@ -9,10 +9,8 @@ cd "$(dirname "$0")"
 # --- environment: DPDK_ENV, else the course's common/env.sh -----------------
 if [ -n "${DPDK_ENV:-}" ] && [ -f "$DPDK_ENV" ]; then . "$DPDK_ENV"
 elif [ -f ../../../common/env.sh ]; then . ../../../common/env.sh
-elif [ -f /tmp/claude-0/-home-user-ai-lab/fae9d2b5-bcbe-5be9-a4f0-08ae6c821ee6/scratchpad/dpdk-env.sh ]; then
-	. /tmp/claude-0/-home-user-ai-lab/fae9d2b5-bcbe-5be9-a4f0-08ae6c821ee6/scratchpad/dpdk-env.sh
 fi
-pkg-config --exists libdpdk || { echo "libdpdk not found: set DPDK_ENV or create common/env.sh"; exit 1; }
+pkg-config --exists libdpdk || { echo "libdpdk not found: cp common/env.sh.example common/env.sh and edit it, or set DPDK_ENV"; exit 1; }
 E=${E:-$DPDK_SRC/build/examples}
 
 # --- cleanup on any exit ------------------------------------------------------
@@ -83,12 +81,14 @@ clean < sk.out | grep -v '^EAL'
 rm -f sk.out
 
 echo; echo "== 6. the library map in numbers =="
-show ls \$DPDK_SRC/lib \| wc -l
-ls "$DPDK_SRC/lib" | grep -v meson.build | wc -l
-show "pkg-config --libs --static libdpdk | tr ' ' '\n' | grep -c 'l:librte_'"
+show "ls -d \$DPDK_SRC/lib/*/ | wc -l   # library directories"
+ls -d "$DPDK_SRC"/lib/*/ | wc -l
+show "pkg-config --libs --static libdpdk | tr ' ' '\\n' | grep -c 'l:librte_'   # static archives linked"
 pkg-config --libs --static libdpdk | tr ' ' '\n' | grep -c 'l:librte_'
-show "ls \$DPDK_SRC/drivers/net | wc -l   # Ethernet PMDs in the tree"
+show "ls -d \$DPDK_SRC/drivers/net/*/ | wc -l   # driver directories (intel/ alone holds 9 PMDs)"
 ls -d "$DPDK_SRC"/drivers/net/*/ | wc -l
+show "grep -c \"^ *'\" \$DPDK_SRC/drivers/net/meson.build   # Ethernet drivers the build knows"
+grep -c "^ *'" "$DPDK_SRC/drivers/net/meson.build"
 
 echo; echo "== 7. exercise 1 solution: the budget arithmetic (plain C, no DPDK) =="
 show gcc -O2 -Wall solutions/ex1_budget.c -o solutions/ex1_budget \&\& ./solutions/ex1_budget

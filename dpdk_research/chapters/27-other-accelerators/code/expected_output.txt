@@ -1,0 +1,364 @@
+########## 1. comp_roundtrip: stateless DEFLATE on compress_zlib
+
+$ ./comp_roundtrip -l 0 --no-pci --no-huge -m 128 --file-prefix=ch27-comp --vdev=compress_zlib0
+compressdevs: 1
+dev 0 driver=compress_zlib max_nb_queue_pairs=0
+DEFLATE: window 2^8..2^15, feature flags 0x6800
+  STATEFUL_COMPRESSION     no
+  STATEFUL_DECOMPRESSION   no
+  OOP_SGL_IN_SGL_OUT       no
+  CRC32_CHECKSUM           no
+  ADLER32_CHECKSUM         no
+  NONCOMPRESSED_BLOCKS     yes
+  HUFFMAN_FIXED            yes
+  HUFFMAN_DYNAMIC          yes
+rte_compressdev_stream_create -> -95 (-ENOTSUP: no stateful support, use stateless ops)
+
+level  in(B)  out(B)  ratio   comp_us(med/min/max)  decomp  verify
+    1  16384    3508   21.4%      83 /   66 /  155    SUCCESS match
+    2  16384    3407   20.8%      93 /   80 /  116    SUCCESS match
+    3  16384    3246   19.8%      92 /   84 /  146    SUCCESS match
+    4  16384    3181   19.4%     149 /  122 /  177    SUCCESS match
+    5  16384    2967   18.1%     195 /  163 /  221    SUCCESS match
+    6  16384    2937   17.9%     207 /  193 /  251    SUCCESS match
+    7  16384    2868   17.5%     273 /  248 /  368    SUCCESS match
+    8  16384    2816   17.2%     365 /  348 /  464    SUCCESS match
+    9  16384    2816   17.2%     325 /  262 /  391    SUCCESS match
+level 6, fixed   Huffman: 16384 -> 3665 bytes
+level 6, dynamic Huffman: 16384 -> 2937 bytes
+dst=256 B: status=OUT_OF_SPACE_TERMINATED consumed=0 produced=256
+  -> TERMINATED means: output is unusable, resubmit the whole op with a bigger dst
+  chunk 0 flush=FINAL consumed=4096 produced=853 (independent)
+  chunk 1 flush=FINAL consumed=4096 produced=852 (independent)
+  chunk 2 flush=FINAL consumed=4096 produced=852 (independent)
+  chunk 3 flush=FINAL consumed=4096 produced=863 (independent)
+  chunk 0 flush=SYNC  consumed=4096 produced=857
+  chunk 1 flush=SYNC  consumed=4096 produced=704
+  chunk 2 flush=SYNC  consumed=4096 produced=701
+  chunk 3 flush=FINAL consumed=4096 produced=699
+4 x 4 KB chunks: independent streams 3420 B, one continued stream 2961 B
+decompress continued stream: SUCCESS produced=16384 match
+device stats: enqueued=84 dequeued=84 enq_err=0 deq_err=0
+
+$ python3 -I -c 'zlib.decompress(deflate_l6.bin, wbits=-15)'   # independent decoder
+python zlib (raw DEFLATE) decoded 16384 bytes, starts b'10.27.22.220 - - [03/Dec/2026:10:55:57] '
+
+########## 2. dma_copy: dmadev on dma_skeleton (worker thread on lcore 1)
+
+$ ./dma_copy -l 0-1 --no-pci --no-huge -m 128 --file-prefix=ch27-dma --vdev=dma_skeleton0,lcore=1
+SKELDMA: skeldma_parse_vdev_args(): Parse lcore_id = 1
+SKELDMA: skeldma_probe(): Create dma_skeleton0 dmadev with lcore-id 1
+dmadevs available: 1
+A. dma_skeleton0: max_vchans=1 desc=[32..8192] max_sges=4 nb_priorities=0
+  capa: MEM_TO_MEM SVA OPS_COPY OPS_COPY_SG OPS_FILL
+  missing: MEM_TO_DEV DEV_TO_MEM DEV_TO_DEV SILENT HANDLES_ERRORS M2D_AUTO_FREE PRI_POLICY_SP INTER_PROCESS_DOMAIN INTER_OS_DOMAIN OPS_ENQ_DEQ
+DMADEV: Device 0 don't support enqueue/dequeue
+  configure(flags=ENQ_DEQ)  -> -22
+DMADEV: Device 0 configure too many vchans
+  configure(nb_vchans=2)    -> -22
+  configure(nb_vchans=1)    -> 0
+DMADEV: Device 0 don't support mem2dev transfer
+  vchan_setup(MEM_TO_DEV)   -> -22
+  vchan_setup(MEM_TO_MEM)   -> 0
+DMADEV: Device 0 doesn't support inter-process or inter-os domain
+  access_pair_group_create  -> -22
+
+B. burst_capacity at start = 63 (nb_desc 64 - 1)
+  rte_dma_copy #0 -> ring_idx 0
+  rte_dma_copy #1 -> ring_idx 1
+  rte_dma_copy #7 -> ring_idx 7
+  burst_capacity now = 55
+  after 2 ms without submit: rte_dma_completed -> 0, dst[0]=still zero
+  stats (before submit)        submitted=8 completed=0 errors=0
+  vchan_status = ACTIVE
+C. rte_dma_submit (doorbell)
+  rte_dma_completed -> 1 op(s), last_idx=0, has_error=0
+  rte_dma_completed -> 5 op(s), last_idx=5, has_error=0
+  rte_dma_completed -> 1 op(s), last_idx=6, has_error=0
+  rte_dma_completed -> 1 op(s), last_idx=7, has_error=0
+  verify: 0 mismatches, dst[5*4096]='F'
+
+D. fill + FENCE copy + copy_sg
+  ring_idx: fill=8 fenced copy=9 copy_sg=10 (SUBMIT flag on the last one)
+  completed_status: last_idx=10 status=[0,0,0] (0 = SUCCESSFUL)
+  d2[0]=0x27 (fill pattern reached the fenced copy), sg dst bytes: 'A' 'B' 'C'
+
+E. fill the ring without submitting
+  63 copies accepted, next one -> -28 (-ENOSPC), burst_capacity=0
+  submitted and harvested 63, last_idx=73
+
+F. drain, stats, reset
+  vchan_status became IDLE after 23331 polls (16 ops in flight at start)
+  stats (before harvest)       submitted=90 completed=90 errors=0
+  stats (after harvest)        submitted=90 completed=90 errors=0
+  stats (after reset)          submitted=0 completed=0 errors=0
+
+G. ops/s (NOPS=4096 per run, median of 5 [min..max]; skeleton = 1 CPU thread)
+    size  dmadev(skeleton)              rte_memcpy                    memcpy                      
+      64  6.77M [5.87..7.70]            489.95M [97.78..592.16]       495.35M [437.36..529.35]    
+     256  6.86M [6.07..7.18]            215.39M [181.58..237.21]      332.59M [269.84..390.59]    
+    1024  2.82M [2.75..3.21]            44.33M [42.90..44.86]         43.96M [20.71..46.51]       
+    4096  2.02M [1.98..2.05]            11.36M [10.81..11.81]         11.89M [10.87..12.03]       
+   16384  1.18M [1.11..1.19]            1.17M [1.07..1.21]            1.25M [1.02..1.28]          
+  verify after benchmark: 0 mismatching buffers
+
+rte_dma_dump:
+DMA Dev 0, 'dma_skeleton0' [started]
+  dev_capa: 0x700000011 - mem2mem sva copy copy_sg fill
+  max_vchans_supported: 1
+  nb_vchans_configured: 1
+  silent_mode: off
+  ops_mode: off
+    lcore_id: 1
+    socket_id: 0
+    desc_empty_ring_count: 63
+    desc_pending_ring_count: 0
+    desc_running_ring_count: 0
+    desc_completed_ring_count: 0
+    next_ring_idx: 36954
+    last_ring_idx: 36953
+    submitted_count: 102400
+    completed_count: 102400
+
+########## 3. dma_adapter: eventdev DMA adapter, OP_FORWARD, all software
+
+$ ./dma_adapter -l 0-2 --no-pci --no-huge -m 128 --file-prefix=ch27-dmaev --vdev=event_sw0 --vdev=dma_skeleton0,lcore=2
+SKELDMA: skeldma_parse_vdev_args(): Parse lcore_id = 2
+SKELDMA: skeldma_probe(): Create dma_skeleton0 dmadev with lcore-id 2
+DMA adapter caps=0x0: OP_NEW internal port=no, OP_FWD internal port=no, VCHAN_EV_BIND=no -> software service adapter
+adapter event port = 1 (linked to queue 0); app port 0 linked to queue 1
+app enqueued 64 DMA-request events to queue 0
+first completion event: event_type=5 (DMADEV=5) queue=1 flow=0 op status=0 tag=0
+received 64 completion events, 64 copies verified, per-flow order kept, 63 us
+adapter stats: event_deq=64 dma_enq=64 dma_deq=64 event_enq=64 event_enq_fail=0
+
+########## 4. bbdev_null: baseband loopback, device and queue stats
+
+$ ./bbdev_null -l 0 --no-pci --no-huge -m 128 --file-prefix=ch27-bb --vdev=baseband_null0,max_nb_queues=2
+bbdevs: 1
+dev 0 baseband_null0: driver=baseband_null max_num_queues=2 queue_size_lim=16384 hw_accel=0
+  0 processing capabilities (null = plumbing only)
+BBDEV: Invalid operation type
+queue_configure(q0, LDPC_DEC) -> -22
+queue_configure(q0,q1, NONE, size 16) -> 0
+q0 enc ops: enqueued=8 dequeued=8, tags 100..107 status=0
+q1 dec ops: offered 24 to a size-16 queue -> enqueued=15
+q1 dequeued=15
+  device   enqueued=23 dequeued=23 enq_err=9 deq_err=0
+  queue 0  enqueued=8 dequeued=8 enq_err=0 deq_err=0
+  queue 1  enqueued=15 dequeued=15 enq_err=9 deq_err=0
+
+########## 5. census: device count per class + rawdev self-test
+
+$ ./census -l 0 --no-pci --no-huge -m 128 --file-prefix=ch27-census --vdev=crypto_null0 --vdev=compress_zlib0 --vdev=dma_skeleton0 --vdev=event_sw0 --vdev=baseband_null0 --vdev=rawdev_skeleton0 --vdev=net_null0
+CRYPTODEV: Creating cryptodev crypto_null0
+CRYPTODEV: Initialisation parameters - name: crypto_null0,socket id: 0, max queue pairs: 8
+SKELDMA: skeldma_probe(): Create dma_skeleton0 dmadev with lcore-id -1
+SKELETON_PMD: skeleton_rawdev_probe(): Init rawdev_skeleton0 on NUMA node 0
+class        count call                 count  unit of work
+ethdev       rte_eth_dev_count_avail        1  packet (mbuf burst)
+cryptodev    rte_cryptodev_count            1  rte_crypto_op + session
+compressdev  rte_compressdev_count          1  rte_comp_op + private_xform/stream
+dmadev       rte_dma_count_avail            1  copy/fill descriptor (ring_idx)
+eventdev     rte_event_dev_count            1  rte_event (scheduled)
+bbdev        rte_bbdev_count                1  rte_bbdev_enc/dec/fft_op
+gpudev       rte_gpu_count_avail            0  GPU memory + comm list
+mldev        rte_ml_dev_count               0  rte_ml_op + model
+regexdev     rte_regexdev_count             0  rte_regex_op + rule db
+rawdev       rte_rawdev_count               1  driver-defined buffers
+
+rte_rawdev_selftest(0):
+RAWDEV: rte_rawdev_socket_id(): Invalid dev_id=64
+SKELETON_PMD: Total tests   : 12
+SKELETON_PMD: Passed        : 12
+SKELETON_PMD: Failed        : 0
+SKELETON_PMD: Not supported : 0
+rte_rawdev_selftest -> 0
+GPUDEV: alloc mem for invalid device ID 0
+
+rte_gpu_mem_alloc(dev 0) -> (nil), rte_errno=19 (No such device)
+mldev: count is 0, per-device calls skipped
+regexdev: count is 0, per-device calls skipped
+CRYPTODEV: Closing crypto device crypto_null0
+SKELDMA: skeldma_remove(): Remove dma_skeleton0 dmadev
+SKELETON_PMD: skeleton_rawdev_remove(): Closing rawdev_skeleton0 on NUMA node 0
+
+# there is no ml_null driver in 26.11: the vdev name is rejected by EAL
+
+$ ./census -l 0 --no-pci --no-huge -m 128 --file-prefix=ch27-census --vdev=ml_null0
+EAL: failed to parse device "ml_null0"
+EAL: Unable to parse device 'ml_null0'
+EAL: Error - exiting with code: 1
+EAL init failed
+EAL: Unable to open directory 
+EAL: Unregistering with invalid input parameter
+[exit status 1]
+
+# per-device mldev call with zero ML devices (expected: SIGSEGV, exit 139)
+
+$ ./census -l 0 --no-pci --no-huge -m 128 --file-prefix=ch27-census -- unsafe
+class        count call                 count  unit of work
+ethdev       rte_eth_dev_count_avail        0  packet (mbuf burst)
+cryptodev    rte_cryptodev_count            0  rte_crypto_op + session
+compressdev  rte_compressdev_count          0  rte_comp_op + private_xform/stream
+dmadev       rte_dma_count_avail            0  copy/fill descriptor (ring_idx)
+eventdev     rte_event_dev_count            0  rte_event (scheduled)
+bbdev        rte_bbdev_count                0  rte_bbdev_enc/dec/fft_op
+gpudev       rte_gpu_count_avail            0  GPU memory + comm list
+mldev        rte_ml_dev_count               0  rte_ml_op + model
+regexdev     rte_regexdev_count             0  rte_regex_op + rule db
+rawdev       rte_rawdev_count               0  driver-defined buffers
+GPUDEV: alloc mem for invalid device ID 0
+
+rte_gpu_mem_alloc(dev 0) -> (nil), rte_errno=19 (No such device)
+calling rte_ml_dev_info_get(0) with 0 ML devices...
+[exit status 139]
+
+########## 6. ml_quantize: mldev type conversion without a device
+
+$ ./ml_quantize -l 0 --no-pci --no-huge -m 64 --file-prefix=ch27-ml
+ML devices: 0 (no software mldev driver exists in 26.11)
+
+float32 -> int8, scale=0.05 zero_point=0 (rc=0)
+          x      q       back 
+      0.500     10      0.500 
+     -1.000    -20     -1.000 
+      2.000     40      2.000 
+    100.000    127      6.350 <- saturated
+      0.024      0      0.000 
+      0.026      1      0.050 
+     -7.000   -128     -6.400 <- saturated
+     -9.000   -128     -6.400 <- saturated
+
+float32 -> int8, scale=0.05 zero_point=20 (rc=0)
+          x      q       back 
+      0.500     30      0.500 
+     -1.000      0     -1.000 
+      2.000     60      2.000 
+    100.000    127      5.350 <- saturated
+      0.024     20      0.000 
+      0.026     21      0.050 
+     -7.000   -120     -7.000 
+     -9.000   -128     -7.400 <- saturated
+
+scale=0 -> rc=-22 (-EINVAL)
+float32 -> float16 -> float32: 0.024 -> 0x2625 -> 0.024002, 100 -> 0x5640 -> 100.0
+
+########## 7. solutions/two_vchans (exercise 1)
+
+$ ./solutions/two_vchans -l 0-3 --no-pci --no-huge -m 128 --file-prefix=ch27-ex1 --vdev=dma_skeleton0,lcore=2 --vdev=dma_skeleton1,lcore=3
+SKELDMA: skeldma_parse_vdev_args(): Parse lcore_id = 2
+SKELDMA: skeldma_probe(): Create dma_skeleton0 dmadev with lcore-id 2
+SKELDMA: skeldma_parse_vdev_args(): Parse lcore_id = 3
+SKELDMA: skeldma_probe(): Create dma_skeleton1 dmadev with lcore-id 3
+DMADEV: Device 0 configure too many vchans
+dma_skeleton0 max_vchans=1; configure(nb_vchans=2) -> -22
+-> one vchan per device, two devices
+dma_skeleton0: 100 ops submitted, 0 harvested so far
+dma_skeleton1: 100 ops submitted, 0 harvested so far
+dma_skeleton0 vchan 0: IDLE after 14174 polls, harvested 100, stats submitted=100 completed=100
+dma_skeleton1 vchan 0: IDLE after 1 polls, harvested 100, stats submitted=100 completed=100
+verify: both destinations match
+
+########## 8. solutions/dma_payload (exercise 2)
+
+$ ./solutions/dma_payload -l 0-1 --no-pci --no-huge -m 128 --file-prefix=ch27-ex2 --vdev=dma_skeleton0,lcore=1
+SKELDMA: skeldma_parse_vdev_args(): Parse lcore_id = 1
+SKELDMA: skeldma_probe(): Create dma_skeleton0 dmadev with lcore-id 1
+payload copy ops/s, median of 5 [min..max], 4096 copies per run
+payload  dmadev(skeleton)         rte_memcpy               memcpy                  
+     64  5.34M [4.81..9.90]        57.17M [46.34..58.93]     44.03M [42.75..46.98]   
+    256  3.17M [2.93..4.41]        35.36M [30.90..36.21]     32.09M [29.79..34.94]   
+    512  2.93M [2.69..3.27]        13.06M [10.96..17.40]     22.46M [19.04..23.10]   
+   1024  2.63M [2.51..2.75]        9.53M [9.32..10.16]       12.63M [11.53..12.72]   
+   1458  2.38M [2.35..2.93]        6.79M [6.72..6.95]        9.45M [8.75..9.48]      
+verify: 0 of 256 destination payloads differ
+
+########## 9. perf tools built from app/ sources (one attempt each)
+$ make tools
+tools/dpdk-test-dma-perf: built
+
+$ tools/dpdk-test-dma-perf --config dma_perf.ini --result tools/dma_res.csv
+[exit status 0]  result CSV (summary rows):
+Case 1 : DMA_MEM_COPY,lcore,DMA,DMA ring size,kick batch size,buffer size(B),number of buffers,memory(MB),average cycle,bandwidth(Gbps),MOps
+Scenario 1 Summary, , , , , ,32768,4.00,207.0,6.655,12.999
+Scenario 2 Summary, , , , , ,8192,4.00,403.0,13.708,6.693
+Scenario 3 Summary, , , , , ,2048,4.00,722.0,30.596,3.735
+Scenario 4 Summary, , , , , ,512,4.00,1262.0,70.094,2.139
+Case 2 : CPU_MEM_COPY,lcore,DMA,DMA ring size,kick batch size,buffer size(B),number of buffers,memory(MB),average cycle,bandwidth(Gbps),MOps
+Scenario 1 Summary, , , , , ,32768,4.00,54.0,25.165,49.151
+Scenario 2 Summary, , , , , ,8192,4.00,95.0,57.745,28.196
+Scenario 3 Summary, , , , , ,2048,4.00,250.0,88.425,10.794
+Scenario 4 Summary, , , , , ,512,4.00,827.0,106.856,3.261
+tools/dpdk-test-compress-perf: built
+
+$ tools/dpdk-test-compress-perf -l 0-1 --no-pci --no-huge -m 256 --file-prefix=ch27-tool --vdev=compress_zlib0 -- --driver-name compress_zlib --input-file tools/input.txt --seg-sz 4096 --compress-level 1:3:9 --num-iter 3 --ptest throughput
+USER1: Compress device does not support chained mbufs. Max SGL segments set to 1
+
+USER1: 262144 bytes read from file tools/input.txt
+USER1: Dictionary file not specified
+
+App uses socket: 0
+Burst size = 32
+Input data size = 262144
+
+Warning: for the current input parameters, number of ops is higher than one, which may result in sub-optimal performance.
+To improve the performance (for the current input data) following parameters are suggested:
+	* Segment size: 59460
+	* Number of segments: 5
+
+For the current input parameters (segment size = 4096, maximum segments per SGL = 1):
+	* Total number of buffers: 64
+	* 63 buffer(s) 4096 bytes long, last buffer 8192 byte(s) long
+	* Number of ops: 64
+	* Total memory allocation: 266240
+	* 63 ops: 1 segment(s) in each, segment size 4096
+	* 1 op (the last one): 1 segment 8192 byte(s) long
+
+
+    lcore: 1, driver name: compress_zlib, device name: compress_zlib0, device id: 0, socket id: 0, queue pair id: 0
+
+    lcore id Level   Comp size   Comp ratio [%]    Comp [Gbps]   Decomp [Gbps]
+           1     1      105421            40.21           0.69            1.87
+           1     4       99806            38.07           0.55            1.92
+           1     7       98606            37.62           0.46            1.94
+
+########## 10. dpdk-dma sample: forward packets, copying each one with dmadev
+# two net_null ports, one dma_skeleton per port; stopped by SIGINT after 5 s; last report shown
+
+$ $DPDK_SRC/build/examples/dpdk-dma -l 0-3 --no-pci --no-huge -m 512 --file-prefix=ch27-dmafwd --vdev=net_null0 --vdev=net_null1 --vdev=dma_skeleton0,lcore=2 --vdev=dma_skeleton1,lcore=3 -- -p 0x3 -q 1 -c hw
+Packets sent:                            3740585
+Packets received:                       33552736
+Packets dropped on tx:                         0
+Packets dropped on copy:                29808248
+DMA channel 0
+	 Total submitted ops: 15266558
+	 Total completed ops: 15266558
+	 Total failed ops: 0
+Statistics for port 1 ------------------------------
+Packets sent:                           21824457
+Packets received:                       33552736
+Packets dropped on tx:                         0
+Packets dropped on copy:                11724376
+DMA channel 1
+	 Total submitted ops: 33329609
+	 Total completed ops: 33329609
+	 Total failed ops: 0
+Aggregate statistics ===============================
+Total packets Tx:                4486300 [pkt/s]
+Total packets Rx:                6672576 [pkt/s]
+Total packets dropped:           2186658 [pkt/s]
+Total submitted ops:             5165921 [ops/s]
+Total completed ops:             5165925 [ops/s]
+Total failed ops:                      0 [ops/s]
+====================================================
+Closing port 0
+Stopping dmadev 0
+Closing port 1
+Stopping dmadev 1
+SKELDMA: skeldma_remove(): Remove dma_skeleton0 dmadev
+SKELDMA: skeldma_remove(): Remove dma_skeleton1 dmadev
+Bye...
+[exit status 124: 124 = stopped by SIGINT from timeout, as intended]
+
+########## done

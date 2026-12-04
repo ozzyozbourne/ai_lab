@@ -442,36 +442,43 @@
         S.text(svg, X0, 222, 'legend: grey bar = malloc_elem header (128 B, not to scale)   green = FREE   orange = BUSY', 'svg-label small muted');
         if (ctx.data.ev) S.text(svg, X0, 242, ctx.data.ev, 'svg-label small bold');
       }
+      /* Layout matches the real heap: EAL's own first block (8320 B in run 1b)
+       * was itself cut from the END of the page, so it sits at the top of
+       * page 0 and the free element lies in front of it. */
+      function initial() {
+        return [{ s: 0, z: PAGE - 8, st: 'free' }, { s: PAGE - 8, z: 8, st: 'busy', name: 'EAL' }];
+      }
       new CourseJS.Stepper(root, {
         reset: function (ctx) {
           ctx.data.pages = 1;
-          ctx.data.els = [{ s: 0, z: 8, st: 'busy', name: 'EAL' }, { s: 8, z: PAGE - 8, st: 'free' }];
+          ctx.data.els = initial();
           ctx.data.ev = '';
           draw(ctx);
         },
         steps: [
-          { caption: 'After init: one 2 MB page. EAL\'s own 8 KB block sits at the start; the rest is one FREE element (one header + data).' },
-          { caption: 'a = rte_malloc(512 KB): the block is cut from the END of the free element. The free element shrinks and stays on its list.',
+          { caption: 'After init: one 2 MB page. EAL\'s own 8 KB block was cut from the end of the page, so it sits at the END; in front of it is one FREE element (one header + data). Run 1b shows it: the heap ends at 0x104200000 and EAL\'s 8320-byte element starts at 0x1041fdf80.' },
+          { caption: 'a = rte_malloc(512 KB): the block is cut from the END of the free element, right in front of EAL\'s block. The free element shrinks and stays on its list. (Run 1b: the first user block lands at 0x1041fdf00, just below EAL\'s element.)',
             predict: { question: 'Where in the free element does the new 512 KB block go?', options: ['At its start', 'At its end'], answer: 1,
               explain: 'malloc_elem_alloc() places the new element at the end (elem_start_pt aligns down from the end), so only the free element\'s size changes.' },
-            run: function (ctx, cur) { var f = ctx.data.els[1]; f.z -= 512; ctx.data.els.push({ s: f.s + f.z, z: 512, st: 'busy', name: 'a' }); if (cur) draw(ctx); } },
+            run: function (ctx, cur) { var f = ctx.data.els[0]; f.z -= 512; ctx.data.els.splice(1, 0, { s: f.s + f.z, z: 512, st: 'busy', name: 'a' }); if (cur) draw(ctx); } },
           { caption: 'b = rte_malloc(256 KB): again from the end of the free element, right in front of a.',
-            run: function (ctx, cur) { var f = ctx.data.els[1]; f.z -= 256; ctx.data.els.splice(2, 0, { s: f.s + f.z, z: 256, st: 'busy', name: 'b' }); if (cur) draw(ctx); } },
-          { caption: 'rte_free(a): a becomes FREE. Its only neighbour, b, is busy, so nothing merges: two free elements now.',
-            run: function (ctx, cur) { ctx.data.els[3].st = 'free'; ctx.data.els[3].name = ''; if (cur) draw(ctx); } },
+            run: function (ctx, cur) { var f = ctx.data.els[0]; f.z -= 256; ctx.data.els.splice(1, 0, { s: f.s + f.z, z: 256, st: 'busy', name: 'b' }); if (cur) draw(ctx); } },
+          { caption: 'rte_free(a): a becomes FREE. Its neighbours, b and EAL\'s block, are both busy, so nothing merges: two free elements now.',
+            run: function (ctx, cur) { ctx.data.els[2].st = 'free'; ctx.data.els[2].name = ''; if (cur) draw(ctx); } },
           { caption: 'rte_free(b): b merges with the free elements on both sides. Two free elements are never neighbours.',
             predict: { question: 'How many free elements are there after rte_free(b)?', options: ['1', '2', '3'], answer: 0,
               explain: 'malloc_elem_join_adjacent_free() merges b with the free element before it and the one after it.' },
-            run: function (ctx, cur) { var e = ctx.data.els; e.splice(1, 3, { s: 8, z: PAGE - 8, st: 'free' }); if (cur) draw(ctx); } },
-          { caption: 'big = rte_malloc(3 MB): no free element is big enough, so the heap grows. The size to map is the request plus its header, rounded up to whole pages: 4 MB = 2 pages. The new pages join the adjacent free element.',
+            run: function (ctx, cur) { ctx.data.els.splice(0, 3, { s: 0, z: PAGE - 8, st: 'free' }); if (cur) draw(ctx); } },
+          { caption: 'big = rte_malloc(3 MB): no free element is big enough, so the heap grows. The size to map is the request plus its header, rounded up to whole pages: 4 MB = 2 pages. The new pages follow page 0, after EAL\'s busy block, so they become a new free element (EAL\'s block keeps it apart from the old one), and big is cut from its end.',
             predict: { question: 'How many new 2 MB pages does the heap map for 3 MB?', options: ['1 (2 MB are already free)', '2', '3'], answer: 1,
               explain: 'alloc_more_mem_on_socket() rounds request + overhead up to whole pages without counting the free space already there: ceil(3 MB + 128 B, 2 MB) = 2 pages. Run 5a shows the same rule: 5 MB mapped 3 pages (6144 KB).' },
             run: function (ctx, cur) {
-              ctx.data.pages = 3; var f = ctx.data.els[1]; f.z = 3 * PAGE - 8 - 3072;
+              ctx.data.pages = 3;
+              ctx.data.els.push({ s: PAGE, z: 2 * PAGE - 3072, st: 'free' });
               ctx.data.els.push({ s: 3 * PAGE - 3072, z: 3072, st: 'busy', name: 'big' });
               ctx.data.ev = '[mem event] ALLOC len=4096 KB (2 pages)'; if (cur) draw(ctx); } },
-          { caption: 'rte_free(big): everything after EAL\'s block is one free element again. The pages that are completely free and were not pinned by -m are unmapped: the heap shrinks back to one page.',
-            run: function (ctx, cur) { ctx.data.pages = 1; ctx.data.els = [{ s: 0, z: 8, st: 'busy', name: 'EAL' }, { s: 8, z: PAGE - 8, st: 'free' }];
+          { caption: 'rte_free(big): big merges with the free element in front of it, which now covers pages 1 and 2 completely. Whole free pages that were not pinned by -m are unmapped: the heap shrinks back to one page, with EAL\'s block still at its end.',
+            run: function (ctx, cur) { ctx.data.pages = 1; ctx.data.els = initial();
               ctx.data.ev = '[mem event] FREE len=4096 KB (2 pages)'; if (cur) draw(ctx); } }
         ],
         onStep: function (i, ctx) { draw(ctx); }

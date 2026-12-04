@@ -19,6 +19,10 @@
   .ch01-seg button { border: 0; background: var(--surface); color: var(--text); padding: .25rem .7rem; font: inherit; font-size: .85rem; cursor: pointer; }
   .ch01-seg button[aria-pressed="true"] { background: var(--accent); color: #fff; }
   .ch01-note { font-size: .82rem; color: var(--text-muted); padding: 0 1rem .7rem; }
+  /* wide text-heavy figures: keep labels >= ~11px on phones, scroll sideways instead */
+  .scroll-x.ch01-wide > svg { min-width: 720px; }
+  /* budget widget: narrow layout is drawn at its own viewBox, no forced min-width */
+  #w-budget .scroll-x > svg.ch01-narrow { min-width: 0; }
   .ch01-tally { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: .5rem; margin-top: .6rem; }
 </style>
 </head>
@@ -446,6 +450,7 @@ int main(int argc, char **argv)
     <p>The <strong>Data Plane Development Kit</strong> is a set of C libraries and drivers that lets an ordinary Linux process own a network card and move packets itself. In the words of its programmer's guide, its goal is "to provide a simple, complete framework for fast packet processing in data plane applications" (<span class="src-path">doc/guides/prog_guide/overview.rst</span>). It gets its speed from five techniques. None is magic; each removes one of the costs you just counted.</p>
 
     <figure class="diagram">
+      <div class="scroll-x ch01-wide">
       <svg viewBox="0 0 720 380" role="img" aria-labelledby="f-five-t">
         <title id="f-five-t">The five DPDK techniques, the kernel cost each removes, the library that implements it and the chapter that teaches it.</title>
         <text class="svg-label bold" x="20" y="22">technique</text>
@@ -453,6 +458,7 @@ int main(int argc, char **argv)
         <text class="svg-label bold" x="510" y="22">lives in (taught in)</text>
         <g id="five-rows"></g>
       </svg>
+      </div>
       <figcaption><span class="fig-num"></span>Each technique removes one cost. Chapter numbers show where the course teaches it in depth.</figcaption>
     </figure>
 
@@ -461,7 +467,7 @@ int main(int argc, char **argv)
       <li><strong>Polling instead of interrupts.</strong> A dedicated core calls <code>rte_eth_rx_burst()</code> in a tight loop. There are no interrupts, no context switches and no wake-up latency. The price is that this core runs at 100% even when no traffic arrives. <a href="#intr-poll">Section 5</a> measures that price.</li>
       <li><strong>Hugepages.</strong> All packet memory comes from 2 MB or 1 GB pages instead of 4 KB ones. A few TLB entries then cover every buffer, so address translation stays cheap, and the memory does not move, so the NIC can DMA into it (ch4).</li>
       <li><strong>Lock-free rings and pools with per-core caches.</strong> Packet buffers are preallocated in a <span class="key-term">mempool</span>, and each core keeps a small private cache of free buffers, so getting and freeing a buffer needs no lock and usually no atomic operation. Cores hand packets to each other through <code>rte_ring</code>, a lock-free FIFO of pointers (ch5, ch6).</li>
-      <li><strong>Bursts, cache awareness and SIMD.</strong> Every fast-path call works on an array of up to 32 (or more) packets, so its fixed cost is shared by all of them. Data structures are cache-line aligned, drivers prefetch the next descriptors, and many PMDs have vector (SSE/AVX/NEON) receive paths that handle 4 to 8 descriptors per instruction (ch7, ch22, ch23).</li>
+      <li><strong>Bursts, cache awareness and SIMD.</strong> Every fast-path call works on an array of up to 32 (or more) packets, so its fixed cost is shared by all of them. Data structures are cache-line aligned, drivers prefetch the next descriptors, and many PMDs have vector (SSE/AVX/NEON) receive paths that use SIMD loads to process 4 or 8 descriptors per loop iteration (ch7, ch22, ch23).</li>
     </ol>
     <p>Two habits complete the picture: <strong>core pinning</strong> (each DPDK thread, an <span class="key-term">lcore</span>, is fixed to one CPU and ideally isolated from the kernel scheduler, ch3, ch29) and <strong>NUMA awareness</strong> (allocate memory on the socket the NIC and core sit on, ch4, ch22).</p>
     <p>One more fact about packet movement: when the application has finished with a burst, <code>rte_eth_tx_burst()</code> writes the descriptors and then one doorbell register write tells the NIC "there is new work". One expensive device write per burst instead of per packet: another way bursts pay.</p>
@@ -582,6 +588,7 @@ int main(int argc, char **argv)
     <h2 id="models"><span class="sec-num">6</span>Three ways to organise the work</h2>
     <p>Once packets reach your code, you have to decide which core does what. DPDK supports three broad designs, and the course builds all of them:</p>
     <figure class="diagram">
+      <div class="scroll-x ch01-wide">
       <svg viewBox="0 0 720 330" role="img" aria-labelledby="f-models-t">
         <title id="f-models-t">Run-to-completion, pipeline and event-driven execution models.</title>
         <text class="svg-title" x="20" y="24">run-to-completion</text>
@@ -621,6 +628,7 @@ int main(int argc, char **argv)
         <text class="svg-label small" x="360" y="294">keeping per-flow order (atomic/ordered queues)</text>
         <text class="svg-label small muted" x="360" y="312">+ automatic load balancing; &minus; scheduler cost (ch25)</text>
       </svg>
+      </div>
       <figcaption><span class="fig-num"></span>The three execution models. Most real applications start with run-to-completion and add pipeline stages or an event scheduler only when one core cannot do all the work for a flow.</figcaption>
     </figure>
 
@@ -715,6 +723,7 @@ main(int argc, char **argv)
       <li><strong><code>rte_eal_cleanup()</code></strong> (line 73) gives the memory and threads back. Call it before exiting.</li>
     </ul>
 <pre><code class="language-bash">cd chapters/01-why-kernel-bypass/code
+cp ../../../common/env.sh.example ../../../common/env.sh   # once; edit DPDK_SRC / DPDK_PREFIX
 source ../../../common/env.sh      # or your own script that sets PKG_CONFIG_PATH
 make
 ./hello_dpdk -l 0 --no-pci --no-huge -m 64 --file-prefix=ch01-hello --vdev=net_null0 --vdev=net_ring0</code></pre>
@@ -789,6 +798,7 @@ Two back-to-back rte_rdtsc() calls: 30 cycles apart (best of 1000)</pre>
 	}</code></pre>
     </div>
     <figure class="diagram">
+      <div class="scroll-x ch01-wide">
       <svg viewBox="0 0 720 200" role="img" aria-labelledby="f-xray-t">
         <title id="f-xray-t">The skeleton loop: receive a burst from port p, transmit it on port p xor 1, free what was not sent, repeat forever.</title>
         <rect class="svg-box c4" x="20" y="70" width="90" height="60"/><text class="svg-label center bold" x="65" y="92">port 0</text><text class="svg-label center small muted" x="65" y="112">ch8, ch9</text>
@@ -807,6 +817,7 @@ Two back-to-back rte_rdtsc() calls: 30 cycles apart (best of 1000)</pre>
         <path class="svg-arrow dashed" d="M200,160 C200,190 520,190 520,160"/>
         <text class="svg-label center small muted" x="360" y="194">for (;;) &mdash; and the same for port 1 &rarr; port 0</text>
       </svg>
+      </div>
       <figcaption><span class="fig-num"></span>The skeleton loop and the chapter that explains each part.</figcaption>
     </figure>
     <div class="terminal" data-copy>
@@ -823,7 +834,8 @@ Core 1 forwarding packets. [Ctrl+C to quit]</pre>
 
     <!-- ===================================================== 8 -->
     <h2 id="map"><span class="sec-num">8</span>The DPDK architecture map</h2>
-    <p>DPDK 26.11 is about sixty libraries plus drivers. They stack in layers: the EAL at the bottom talks to the operating system; core libraries (rings, pools, packet buffers) build on it; <span class="key-term">device-class</span> libraries such as <code>ethdev</code> (Ethernet) or <code>cryptodev</code> define one generic API per kind of device; <span class="key-term">drivers</span> implement those APIs for specific hardware or software devices; and applications sit on top. Click (or tab to) any box.</p>
+    <p>DPDK 26.11 is about sixty libraries plus drivers. They stack in layers: the EAL near the bottom talks to the operating system; core libraries (rings, pools, packet buffers) build on it; <span class="key-term">device-class</span> libraries such as <code>ethdev</code> (Ethernet) or <code>cryptodev</code> define one generic API per kind of device; <span class="key-term">drivers</span> implement those APIs for specific hardware or software devices; and applications sit on top. Click (or tab to) any box.</p>
+    <p class="muted">One warning about the picture: the stack is drawn by <em>distance from the hardware</em>, not strictly by dependency. The Drivers row sits low because drivers touch the hardware, but in code a PMD depends on the layers above it in the drawing: it registers with a bus from the EAL, implements the driver-side API of a device class such as <code>ethdev</code>, and fills <code>rte_mbuf</code>s from a mempool. The dashed arrow on the left, from Drivers up to Device classes, shows that "plugs into" relationship.</p>
 
     <div class="widget" id="w-cake">
       <div class="widget-head"><span class="widget-title">DPDK layer cake</span><span class="badge">interactive</span></div>
@@ -840,16 +852,19 @@ Core 1 forwarding packets. [Ctrl+C to quit]</pre>
     </ul>
     <div class="terminal" data-copy>
       <div class="term-bar"><span class="title">code/expected_output.txt (section 6)</span></div>
-<pre><span class="prompt">$ </span><span class="cmd">ls $DPDK_SRC/lib | wc -l</span>
+<pre><span class="prompt">$ </span><span class="cmd">ls -d $DPDK_SRC/lib/*/ | wc -l   # library directories</span>
 <span class="hl">59</span>
 
-<span class="prompt">$ </span><span class="cmd">pkg-config --libs --static libdpdk | tr ' ' '\n' | grep -c 'l:librte_'</span>
+<span class="prompt">$ </span><span class="cmd">pkg-config --libs --static libdpdk | tr ' ' '\n' | grep -c 'l:librte_'   # static archives linked</span>
 <span class="hl">83</span>
 
-<span class="prompt">$ </span><span class="cmd">ls $DPDK_SRC/drivers/net | wc -l   # Ethernet PMDs in the tree</span>
-<span class="hl">57</span></pre>
+<span class="prompt">$ </span><span class="cmd">ls -d $DPDK_SRC/drivers/net/*/ | wc -l   # driver directories (intel/ alone holds 9 PMDs)</span>
+<span class="hl">57</span>
+
+<span class="prompt">$ </span><span class="cmd">grep -c "^ *'" $DPDK_SRC/drivers/net/meson.build   # Ethernet drivers the build knows</span>
+<span class="hl">65</span></pre>
     </div>
-    <p class="output-caption">The source tree has 59 library directories; this installation links 83 static archives (libraries plus the drivers that were built), and the tree contains 57 Ethernet drivers. <span class="src-path">doc/guides/prog_guide/source_org.rst</span> describes the layout.</p>
+    <p class="output-caption">The source tree has 59 library directories; this installation links 83 static archives (libraries plus the drivers that were built), and <code>drivers/net/</code> has 57 driver directories. Directories are not drivers, though: <code>drivers/net/intel/</code> alone holds nine PMDs (cpfl, e1000, fm10k, i40e, iavf, ice, idpf, ipn3ke, ixgbe) plus shared code, which is why the driver list in <span class="src-path">drivers/net/meson.build</span> has 65 entries (one of them, <code>vdev_netvsc</code>, is a helper that creates <code>netvsc</code> ports rather than a PMD of its own). <span class="src-path">doc/guides/prog_guide/source_org.rst</span> describes the layout.</p>
 
     <!-- ===================================================== 9 -->
     <h2 id="history"><span class="sec-num">9</span>Where DPDK came from</h2>
@@ -918,7 +933,7 @@ Core 1 forwarding packets. [Ctrl+C to quit]</pre>
       <li><strong>Binding the NIC that carries your SSH session to DPDK.</strong> The interface vanishes from Linux and your session dies. On this course's machine <code>eth0</code> is never touched; all examples use virtual devices.</li>
       <li><strong>"My DPDK app uses 100% CPU while idle, is it broken?"</strong> No: polling cores always look busy. Measure useful work with DPDK's own counters (ch13), not <code>top</code>.</li>
       <li><strong>Treating <code>net_null</code> numbers as NIC numbers.</strong> They measure framework overhead only. Likewise, <code>net_tap</code> and <code>net_af_packet</code> make system calls, so they are not kernel bypass.</li>
-      <li><strong>Forgetting <code>--file-prefix</code>.</strong> Two DPDK processes with the default prefix fight over <code>/var/run/dpdk/rte/</code>; the second one may fail or attach to the first as a "secondary" process (ch16).</li>
+      <li><strong>Forgetting <code>--file-prefix</code>.</strong> Two DPDK processes with the default prefix fight over <code>/var/run/dpdk/rte/</code>; the second one fails at start-up, because another primary process already holds the lock on <code>/var/run/dpdk/rte/config</code>. (Started with <code>--proc-type=auto</code>, it would instead silently attach to the first as a "secondary" process, ch16.)</li>
       <li><strong>Losing output when a sample is killed.</strong> When stdout is a file or pipe, it is fully buffered; a program stopped by <code>timeout</code> loses what it printed. Run it under <code>stdbuf -oL</code>, as <code>run.sh</code> does for <code>dpdk-skeleton</code>.</li>
       <li><strong>Expecting sockets.</strong> DPDK gives you raw frames; there is no <code>connect()</code> or <code>accept()</code>.</li>
     </ul>
@@ -1103,7 +1118,7 @@ CourseJS.ready(function () {
     var svg = root.querySelector('svg');
     var SPEEDS = [1, 10, 25, 40, 50, 100, 200, 400, 800];
     var COSTS = [
-      { n: 'L1 cache hit', ns: 1.2, src: 'typical' },
+      { n: 'L1 cache hit', ns: 1.6, src: 'typical, 4-5 cycles' },
       { n: 'last-level cache hit', ns: 14, src: 'typical' },
       { n: 'DPDK rx+tx burst/pkt (net_null)', ns: CH01_BB.dpdk_ns, src: 'measured here' },
       { n: 'DRAM access (cache miss)', ns: 80, src: 'typical' },
@@ -1111,24 +1126,43 @@ CourseJS.ready(function () {
       { n: 'kernel UDP sendto()+recv()', ns: CH01_BB.kernel_ns, src: 'measured here' },
       { n: 'context switch', ns: 2000, src: 'typical' }
     ];
-    var X0 = 250, X1 = 600, LMIN = Math.log10(0.5), LMAX = Math.log10(5000);
+    var LMIN = Math.log10(0.5), LMAX = Math.log10(5000);
+    var X0, X1, bars, line, lineLbl, narrow = null, clampLo, clampHi;
     function X(ns) { return X0 + (Math.log10(Math.max(ns, 0.5)) - LMIN) / (LMAX - LMIN) * (X1 - X0); }
-    [0.5, 1, 10, 100, 1000, 5000].forEach(function (v) {
-      S.line(svg, X(v), 20, X(v), 250, 'svg-grid');
-      S.text(svg, X(v), 266, v >= 1000 ? (v / 1000) + ' µs' : v + ' ns', 'svg-label small center muted');
-    });
-    S.text(svg, X0, 290, 'cost of one operation (log scale)', 'svg-label small muted');
-    var bars = COSTS.map(function (c, i) {
-      var y = 28 + i * 32;
-      var g = S.group(svg);
-      S.text(g, X0 - 8, y + 9, c.n, 'svg-label small', { 'text-anchor': 'end' });
-      S.text(g, X0 - 8, y + 21, c.src, 'svg-label small muted', { 'text-anchor': 'end', style: 'font-size:9.5px' });
-      var r = S.rect(g, X0, y, X(c.ns) - X0, 18, 'bar svg-fade', { rx: 3, style: 'fill:' + (c.src === 'measured here' ? 'var(--c1)' : 'var(--c7)') });
-      var t = S.text(g, X(c.ns) + 6, y + 13, '', 'svg-label small mono');
-      return { g: g, r: r, t: t, c: c };
-    });
-    var line = S.line(svg, X0, 14, X0, 252, 'svg-line', { style: 'stroke:var(--c3);stroke-width:3' });
-    var lineLbl = S.text(svg, X0, 10, '', 'svg-label small bold center', { style: 'fill:var(--c3)' });
+    /* Two layouts: wide (labels left of the bars, 680 wide) and narrow (labels
+       above the bars, 360 wide) so the budget line stays visible on a phone. */
+    function draw(nar) {
+      narrow = nar;
+      S.clear(svg);
+      var rowH = nar ? 40 : 32, top = nar ? 30 : 28, n = COSTS.length;
+      var bottom = top + n * rowH - (nar ? 6 : 10);
+      X0 = nar ? 12 : 250; X1 = nar ? 296 : 600;
+      clampLo = nar ? 60 : 300; clampHi = nar ? 300 : 620;
+      var W = nar ? 360 : 680, H = bottom + 50;
+      svg.setAttribute('viewBox', '0 0 ' + W + ' ' + H);
+      svg.classList.toggle('ch01-narrow', nar);
+      [0.5, 1, 10, 100, 1000, 5000].forEach(function (v) {
+        S.line(svg, X(v), 20, X(v), bottom, 'svg-grid');
+        /* no label at 0.5 ns: it is the left edge and would collide with "1 ns" */
+        if (v >= 1) S.text(svg, X(v), bottom + 16, v >= 1000 ? (v / 1000) + ' µs' : v + ' ns', 'svg-label small center muted');
+      });
+      S.text(svg, X0, bottom + 40, 'cost of one operation (log scale)', 'svg-label small muted');
+      bars = COSTS.map(function (c, i) {
+        var y = top + i * rowH, by = nar ? y + 6 : y;
+        var g = S.group(svg);
+        if (nar) {
+          S.text(g, X0, y, c.n + ' \u00b7 ' + c.src, 'svg-label small');
+        } else {
+          S.text(g, X0 - 8, y + 9, c.n, 'svg-label small', { 'text-anchor': 'end' });
+          S.text(g, X0 - 8, y + 21, c.src, 'svg-label small muted', { 'text-anchor': 'end', style: 'font-size:9.5px' });
+        }
+        var r = S.rect(g, X0, by, X(c.ns) - X0, nar ? 14 : 18, 'bar svg-fade', { rx: 3, style: 'fill:' + (c.src === 'measured here' ? 'var(--c1)' : 'var(--c7)') });
+        var t = S.text(g, X(c.ns) + 6, by + (nar ? 11 : 13), '', 'svg-label small mono');
+        return { g: g, r: r, t: t, c: c };
+      });
+      line = S.line(svg, X0, 14, X0, bottom + 2, 'svg-line', { style: 'stroke:var(--c3);stroke-width:3' });
+      lineLbl = S.text(svg, X0, 10, '', 'svg-label small bold center', { style: 'fill:var(--c3)' });
+    }
     var sp = document.getElementById('b-speed'), sz = document.getElementById('b-size'), gh = document.getElementById('b-ghz');
     function update() {
       var R = SPEEDS[+sp.value] * 1e9, size = +sz.value, ghz = +gh.value;
@@ -1139,12 +1173,19 @@ CourseJS.ready(function () {
       document.getElementById('b-dram').textContent = (ns / 80).toFixed(2);
       var x = X(ns);
       line.setAttribute('x1', x); line.setAttribute('x2', x);
-      lineLbl.setAttribute('x', CourseJS.clamp(x, 300, 620)); lineLbl.textContent = 'budget ' + (ns < 10 ? ns.toFixed(2) : fmt(ns, 1)) + ' ns';
+      lineLbl.setAttribute('x', CourseJS.clamp(x, clampLo, clampHi)); lineLbl.textContent = 'budget ' + (ns < 10 ? ns.toFixed(2) : fmt(ns, 1)) + ' ns';
       bars.forEach(function (b) {
         b.g.classList.toggle('ch01-over', b.c.ns > ns);
         b.t.textContent = fmt(b.c.ns * ghz, 0) + ' cyc';
       });
     }
+    var box = svg.parentNode;
+    function layout() {
+      var nar = (box.clientWidth || 680) < 540;
+      if (nar !== narrow) { draw(nar); if (sp.value !== undefined) update(); }
+    }
+    draw((box.clientWidth || 680) < 540);
+    window.addEventListener('resize', layout);
     CourseJS.bindRange(sp, '#b-speed-o', function (v) { return SPEEDS[v] + ' GbE'; }, update);
     CourseJS.bindRange(sz, '#b-size-o', function (v) { return v + ' B'; }, update);
     CourseJS.bindRange(gh, '#b-ghz-o', function (v) { return v.toFixed(1) + ' GHz'; }, update);
@@ -1440,7 +1481,7 @@ CourseJS.ready(function () {
         ['atomics, locks, cycles', 'rte_rdtsc, spinlocks, memory ordering.', 'lib/eal/include/generic/rte_cycles.h', 14],
         ['log / trace / services', 'Logging, tracing, service cores.', 'lib/log/rte_log.h', 11]] },
       { name: 'Drivers', cls: 'c4', items: [
-        ['net PMDs', '57 Ethernet drivers: ixgbe, ice, mlx5 ... and null, ring, tap, af_xdp.', 'drivers/net/', 23],
+        ['net PMDs', 'About 65 Ethernet drivers in 57 directories (intel/ holds ixgbe, i40e, ice and six more): mlx5, bnxt ... and software ones such as null, ring, tap, af_xdp.', 'drivers/net/', 23],
         ['bus/pci, bus/vdev', 'How devices are found.', 'drivers/bus/pci/, drivers/bus/vdev/', 9],
         ['crypto / event / dma', 'Drivers for the other device classes.', 'drivers/crypto/, drivers/event/', 26],
         ['mempool drivers', 'ring, stack, bucket backends for mempool.', 'drivers/mempool/', 6]] },
@@ -1449,7 +1490,7 @@ CourseJS.ready(function () {
         ['hugetlbfs', 'Large pages for packet memory.', 'doc/guides/linux_gsg/sys_reqs.rst', 4],
         ['NIC / accelerators', 'The hardware.', 'doc/guides/nics/', 23]] }
     ];
-    var SLUG = { 1: '01-why-kernel-bypass', 2: '02-build-and-first-app', 3: '03-eal-fundamentals', 4: '04-memory-hugepages', 5: '05-rings', 6: '06-mempools', 7: '07-mbufs', 8: '08-ethdev-first-port', 9: '09-virtual-devices-testpmd', 10: '10-packet-headers-l2fwd', 11: '11-eal-services-timers', 13: '13-observability-debugging', 14: '14-concurrency-atomics-rcu', 16: '16-multi-process-capture', 17: '17-hash-exact-match', 19: '19-offloads-gso-gro-frag', 21: '21-qos-meter-sched', 23: '23-inside-a-pmd', 24: '24-virtio-vhost-memif', 25: '25-eventdev-pipelines', 26: '26-cryptodev-ipsec', 27: '27-other-accelerators', 28: '28-graph-bpf-swx' };
+    var SLUG = { 1: '01-why-kernel-bypass', 2: '02-build-and-first-app', 3: '03-eal-fundamentals', 4: '04-memory-hugepages', 5: '05-rings', 6: '06-mempools', 7: '07-mbufs', 8: '08-ethdev-first-port', 9: '09-virtual-devices-testpmd', 10: '10-packet-headers-l2fwd', 11: '11-eal-services-timers', 12: '12-port-control-stats-events', 13: '13-observability-debugging', 14: '14-concurrency-atomics-rcu', 15: '15-scale-out-rss-pipelines', 16: '16-multi-process-capture', 17: '17-hash-exact-match', 18: '18-lpm-fib-acl', 19: '19-offloads-gso-gro-frag', 20: '20-rte-flow-steering', 21: '21-qos-meter-sched', 22: '22-performance-engineering', 23: '23-inside-a-pmd', 24: '24-virtio-vhost-memif', 25: '25-eventdev-pipelines', 26: '26-cryptodev-ipsec', 27: '27-other-accelerators', 28: '28-graph-bpf-swx', 29: '29-production-operations', 30: '30-capstone-ip-router' };
     var all = [];
     L.forEach(function (layer, li) {
       var y = 6 + li * 56;
@@ -1477,6 +1518,9 @@ CourseJS.ready(function () {
         all.push(g);
       });
     });
+    /* drivers are drawn low (near the hardware) but plug into the device classes above */
+    var plug = S.path(svg, 'M118,302 L118,150', 'svg-arrow c4 dashed');
+    S.el('title', {}, plug).textContent = 'Drivers implement the device-class APIs: they depend on ethdev, cryptodev, mbuf and the EAL, not the other way round';
   })();
 });
 </script>

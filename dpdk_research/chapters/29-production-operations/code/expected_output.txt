@@ -1,0 +1,476 @@
+
+################ 0. build (make: static, -Wall; fuzz drivers with -fsanitize=address,undefined)
+[make exit status 0]
+corpus/: 11 seed inputs
+in.pcap: 12 frames
+
+################ 1. sysprep.sh: read-only host report + recommended kernel command line
+
+=== CPU layout (usertools/cpu_layout.py)
+cores =  [0, 1, 2, 3]
+sockets =  [0]
+numa =  [0]
+                    Socket 0    
+                    --------    
+Core 0    NUMA 0         [0]    
+Core 1                   [1]    
+Core 2                   [2]    
+Core 3                   [3]    
+vendor: GenuineIntel, Intel(R) Xeon(R) Processor
+hypervisor flag: yes (we are a VM)
+1 GB page support (pdpe1gb): yes
+
+=== Hugepages (usertools/dpdk-hugepages.py -s)
+Node  Pages  Size  Total  
+0      1024   2Mb    2Gb  
+
+Huge page filesystems mounted at: /dev/hugepages
+hugepages-1048576kB: total=0 free=0
+hugepages-2048kB: total=1024 free=1024
+transparent hugepages: always [madvise] never
+RAM: 15 GiB
+
+=== Kernel command line (/proc/cmdline), DPDK-relevant parameters only
+  (none of the usual DPDK parameters are set)
+isolated CPUs: ''  nohz_full: 'n/a'
+default IRQ affinity mask: f
+irqbalance: not installed   tuned: not installed
+
+=== IOMMU and VFIO
+IOMMU groups: 0 (no IOMMU enabled: vfio-pci would need no-IOMMU mode)
+vfio-pci module: not loaded
+/dev/vfio: 
+locked-memory limit (ulimit -l): 8192 KiB
+
+=== Network devices (usertools/dpdk-devbind.py --status)
+'lspci' not found - please install relevant package, e.g. 'pciutils'
+fallback from sysfs:
+  eth0: pci=0000:00:08.0 driver=virtio_net numa=-1 mtu=1400 queues=rx-0 tx-0 
+
+=== Recommendation for THIS machine (not applied)
+default_hugepagesz=1G hugepagesz=1G hugepages=3 isolcpus=1-3 nohz_full=1-3 rcu_nocbs=1-3 irqaffinity=0 intel_iommu=on iommu=pt
+  default_hugepagesz=1G hugepagesz=1G hugepages=3
+      reserve hugepages at boot, before memory fragments (1/4 of 15 GiB RAM)
+  isolcpus=1-3
+      the scheduler puts no ordinary tasks on CPUs 1-3: they are for lcores
+  nohz_full=1-3   rcu_nocbs=1-3
+      no periodic timer tick and no RCU callbacks on those CPUs (less jitter)
+  irqaffinity=0
+      device interrupts go to CPU 0, the housekeeping CPU (with the main lcore)
+  intel_iommu=on iommu=pt
+      turn the IOMMU on for vfio-pci DMA isolation; pass-through for host devices
+Persist it: add to GRUB_CMDLINE_LINUX in /etc/default/grub, then update-grub (Debian/Ubuntu)
+or grubby --update-kernel=ALL --args="..." (RHEL/Fedora), and reboot.
+
+################ 2. vm_probe.sh: what this guest offers DPDK (read-only)
+### 1. Are we a guest?
+cpu 'hypervisor' flag: present
+DMI product: n/a (no DMI: microVM such as Firecracker)
+
+### 2. IOMMU inside the guest (vIOMMU)
+IOMMU groups: 0
+-> no vIOMMU: vfio-pci could only run with
+   'modprobe vfio enable_unsafe_noiommu_mode=1' (no DMA isolation, taints the kernel)
+vfio noiommu parameter: vfio module not loaded (no /sys/module/vfio)
+
+### 3. The NIC (eth0) - read from sysfs because ethtool/lspci are not installed
+(ethtool: not installed here; 'ethtool -i eth0' / 'ethtool -l eth0' would show driver and channels)
+eth0 -> virtio7 on PCI 0000:00:08.0, driver virtio_net
+PCI id 0x1af4:0x1041 (0x1af4:0x1041 = virtio 1.0 network device)
+queues: rx-0 tx-0  -> a single queue pair: no RSS to spread over cores
+MTU: 1400
+virtio feature bits negotiated (sysfs features): 11000101101110110000000000000100100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+  CSUM(0)=yes GUEST_CSUM(1)=yes MAC(5)=yes MRG_RXBUF(15)=yes CTRL_VQ(17)=no MQ(22)=no VERSION_1(32)=yes
+
+### 4. dpdk-devbind.py --status
+'lspci' not found - please install relevant package, e.g. 'pciutils'
+(on a host with lspci it would list eth0 under 'Network devices using kernel driver'
+ marked *Active* because the routing table uses it: devbind will not touch it without --force)
+
+################ 3. nonroot.sh: running as an unprivileged uid
+### who are we going to be?
+uid 29029 has no account: no passwd entry (fine for setpriv)
+locked-memory limit (ulimit -l) for this shell: 8192 KiB
+/dev/hugepages: drwxr-xr-x root:root   /run/dpdk: drwx------ root:root
+
+--- 1. hugepages through the shared /dev/hugepages mount (root-owned, 0755)
+$ <as uid 29029> ./hello_dpdk -l 0 --no-pci --file-prefix=ch29-nr --vdev=net_null0 -m 32
+    EAL: get_seg_fd(): open '/dev/hugepages/ch29-nrmap_0_0' failed: Permission denied
+    EAL: Couldn't get fd on hugepage file
+    EAL: Cannot init memory
+    hello_dpdk: rte_eal_init failed: Cannot allocate memory
+
+--- 2. runtime directory that the user cannot write (XDG_RUNTIME_DIR=/run)
+$ env XDG_RUNTIME_DIR=/run <as uid 29029> ./hello_dpdk -l 0 --no-pci --file-prefix=ch29-nr --vdev=net_null0 --no-huge -m 32
+    EAL: Error creating '/run/dpdk/ch29-nr': Permission denied
+    EAL: Cannot create runtime directory
+    EAL: Error parsing command line arguments.
+    hello_dpdk: rte_eal_init failed: Invalid argument
+
+--- 3. --no-huge: plain anonymous memory, no hugetlbfs needed
+$ <as uid 29029> ./hello_dpdk -l 0 --no-pci --file-prefix=ch29-nr --vdev=net_null0 --no-huge -m 32
+    DPDK 26.11.0 (built against 26.11), 1 lcore(s), 1 port(s)
+    runtime dir: /tmp/dpdk/ch29-nr  hugepages: no  IOVA: VA
+    BUDGET init_us=107855 ports_us=1813 total_us=109668
+    (no XDG_RUNTIME_DIR set, so the EAL fell back to /tmp/dpdk/<prefix>)
+
+--- 4. --in-memory with hugepages: memfd hugepages, no hugetlbfs files, no runtime files
+$ <as uid 29029> ./hello_dpdk -l 0 --no-pci --file-prefix=ch29-nr --vdev=net_null0 --in-memory -m 32
+    DPDK 26.11.0 (built against 26.11), 1 lcore(s), 1 port(s)
+    runtime dir: /tmp/dpdk/ch29-nr  hugepages: yes  IOVA: VA
+    BUDGET init_us=110322 ports_us=193 total_us=110515
+
+--- 5. a private hugetlbfs mount owned by the service user (+ its own runtime dir)
+    mount: nodev on /mnt/ch29huge type hugetlbfs (rw,relatime,uid=29029,gid=29029,mode=700,pagesize=2M,size=67108864)
+    files the service owns while it runs:
+      /mnt/ch29huge:
+      -rw------- 1 29029 29029 2097152 Dec  3 21:56 ch29-nrmap_0_0
+      -rw------- 1 29029 29029 2097152 Dec  3 21:56 ch29-nrmap_0_1
+      ... 16 hugepage files in all
+      /tmp/ch29-xdg/dpdk/ch29-nr:
+      -rw------- 1 29029 29029   25344 Dec  3 21:56 config
+      srwxr-xr-x 1 29029 29029       0 Dec  3 21:56 dpdk_telemetry.v2
+      -rw------- 1 29029 29029 1581056 Dec  3 21:56 fbarray_memseg-2048k-0-0
+      -rw------- 1 29029 29029  188416 Dec  3 21:56 fbarray_memzone
+      -rw------- 1 29029 29029   12720 Dec  3 21:56 hugepage_info
+      srwxr-xr-x 1 29029 29029       0 Dec  3 21:56 mp_socket
+    runtime dir: /tmp/ch29-xdg/dpdk/ch29-nr  hugepages: yes  IOVA: VA
+    BUDGET init_us=111923 ports_us=97 total_us=112020
+
+### outside the namespace the private mount is gone: 0 mounts named ch29huge
+
+################ 4. service_lint.sh: systemd unit lint + prestart.sh after SIGKILL
+### PID 1 is 'process_api', not systemd: units can be linted, not started
+
+$ systemd-analyze verify dpdk-app.service        # as shipped
+dpdk-app.service: Command /usr/local/libexec/dpdk-app/prestart.sh is not executable: No such file or directory
+dpdk-app.service: Command /usr/local/bin/hello_dpdk is not executable: No such file or directory
+[exit status 1]
+
+$ systemd-analyze verify <copy with ExecStart paths pointing at this folder>
+[exit status 0]
+
+$ systemd-analyze verify <copy with two typos: Restart=sometimes, LimitMEMLOCK=lots>
+bad.service:32: Failed to parse service restart specifier, ignoring: sometimes
+bad.service:40: Failed to parse resource value, ignoring: lots
+[exit status 0  <- typos are warnings, not errors!]
+
+$ systemd-analyze security --offline=yes dpdk-app.service | tail -4
+✓ CapabilityBoundingSet=~CAP_MAC_*                            Service cannot adjust SMACK MAC
+✗ UMask=                                                      Files created by service are group-readable by default                  0.1
+
+→ Overall exposure level for dpdk-app.service: 5.1 MEDIUM :-|
+
+### prestart.sh against a primary killed with SIGKILL
+$ timeout -s KILL 3 ./hello_dpdk -l 0 --no-pci -m 32 --file-prefix=ch29-svc --vdev=net_null0 -- --hold 30 &
+$ ./prestart.sh ch29-svc          # while it is still running
+prestart: prefix 'ch29-svc' is still in use by pid(s): 30965 -> refusing to clean
+[exit status 1]
+(killed by SIGKILL: no handler ran, no rte_eal_cleanup)
+$ ls /run/dpdk/ch29-svc; ls /dev/hugepages | grep -c ch29-svcmap_
+config dpdk_telemetry.v2 fbarray_memseg-2048k-0-0 fbarray_memzone hugepage_info mp_socket 
+16
+$ ./prestart.sh ch29-svc          # after the crash
+prestart: stale state for 'ch29-svc': runtime dir present, 16 hugepage file(s)
+prestart: removed; 0 hugepage files left
+[exit status 0]
+$ ./prestart.sh ch29-svc          # idempotent
+prestart: nothing to clean for 'ch29-svc'
+[exit status 0]
+$ ./prestart.sh '../etc'      # input validation
+prestart: refusing suspicious prefix '../etc'
+[exit status 2]
+
+################ 5. container_unshare.sh: container-style isolation without Docker
+(docker: no daemon running -> unshare instead)
+### host view before: hugetlbfs mounts=1, /run/dpdk entries=71, interfaces=4
+### inside: hostname=ch29-container  my PID=1
+$ ps -e -o pid,comm
+        PID COMMAND
+          1 bash
+          6 ps
+          7 sed
+$ ip -br link     # new network namespace: no eth0, only a down lo
+    lo               DOWN           00:00:00:00:00:00 <LOOPBACK> 
+$ mount | grep -E "hugetlbfs|/run/dpdk"
+    nodev on /dev/hugepages type hugetlbfs (rw,relatime,pagesize=2M)
+    nodev on /dev/hugepages type hugetlbfs (rw,relatime,mode=700,pagesize=2M,size=67108864)
+    tmpfs on /run/dpdk type tmpfs (rw,relatime,size=8192k,mode=755)
+$ ls /dev/hugepages /run/dpdk   # the host files are invisible
+    /dev/hugepages: 0 files, /run/dpdk: 0 entries
+
+$ hello_dpdk -l 0 --no-pci -m 32 --file-prefix=ch29-ctr --vdev=net_null0 -- --hold 1 &
+    while running: /dev/hugepages has 16 files; /run/dpdk/ch29-ctr: config dpdk_telemetry.v2 fbarray_memseg-2048k-0-0 fbarray_memzone hugepage_info mp_socket 
+    DPDK 26.11.0 (built against 26.11), 1 lcore(s), 1 port(s)
+    runtime dir: /var/run/dpdk/ch29-ctr  hugepages: yes  IOVA: PA
+    BUDGET init_us=112146 ports_us=96 total_us=112242
+$ hello_dpdk ... -m 80 (more than the 64 MiB volume)
+    EAL: Cannot init memory
+    hello_dpdk: rte_eal_init failed: Cannot allocate memory
+    a FAILED init still leaves: /run/dpdk/ch29-ctr: config fbarray_memseg-2048k-0-0 fbarray_memzone hugepage_info mp_socket 
+
+$ hello_dpdk -l 0 --no-pci -m 32 --in-memory --vdev=net_null0 -- --hold 1 &
+    while running: /dev/hugepages has 0 files; files under /run/dpdk: ./rte/dpdk_telemetry.v2 
+    DPDK 26.11.0 (built against 26.11), 1 lcore(s), 1 port(s)
+    BUDGET init_us=111824 ports_us=158 total_us=111982
+
+### host view after: hugetlbfs mounts=1, leftover ch29-ctr files: 0
+
+################ 6. perms.sh: who may connect to the telemetry socket
+### 1. defaults (umask 022)
+    drwx------ root:root $BASE/dpdk
+    drwx------ root:root $BASE/dpdk/ch29-perm
+    -rw------- root:root $BASE/dpdk/ch29-perm/config
+    srwxr-xr-x root:root $BASE/dpdk/ch29-perm/mp_socket
+    srwxr-xr-x root:root $BASE/dpdk/ch29-perm/dpdk_telemetry.v2
+    monitor: connect failed: Permission denied
+### 2. open the directories to group dpdkmon (chgrp 29030, chmod 0750), umask still 022
+    drwxr-x--- root:UNKNOWN $BASE/dpdk
+    drwxr-x--- root:UNKNOWN $BASE/dpdk/ch29-perm
+    -rw------- root:root $BASE/dpdk/ch29-perm/config
+    srwxr-xr-x root:root $BASE/dpdk/ch29-perm/mp_socket
+    srwxr-xr-x root:UNKNOWN $BASE/dpdk/ch29-perm/dpdk_telemetry.v2
+    monitor: connect failed: Permission denied
+### 3. service started with umask 007, same chgrp/chmod
+    drwxr-x--- root:UNKNOWN $BASE/dpdk
+    drwxr-x--- root:UNKNOWN $BASE/dpdk/ch29-perm
+    -rw------- root:root $BASE/dpdk/ch29-perm/config
+    srwxrwx--- root:root $BASE/dpdk/ch29-perm/mp_socket
+    srwxrwx--- root:UNKNOWN $BASE/dpdk/ch29-perm/dpdk_telemetry.v2
+    monitor: connected, /eal/params -> {"/eal/params":["./hello_dpdk","-l","0","--no-pci","--no-hug...
+    (the monitor can now also reach mp_socket? no: mp_socket kept its root group)
+
+################ 7. abi_inspect.sh: sonames, pmds-27.0, symbol versions, ABI markers
+$ cat $DPDK_SRC/VERSION $DPDK_SRC/ABI_VERSION
+    26.11.0   ABI 27.0
+$ pkg-config --modversion libdpdk
+    26.11.0
+
+$ ls -l $LIBDIR/librte_eal.so*      # dev link -> soname link -> real file
+    $LIBDIR/librte_eal.so -> librte_eal.so.27
+    $LIBDIR/librte_eal.so.27 -> librte_eal.so.27.0
+    $LIBDIR/librte_eal.so.27.0  
+$ readelf -d librte_eal.so.27.0 | grep -E 'SONAME|NEEDED.*rte'
+    (NEEDED)             Shared library: [librte_kvargs.so.27]
+    (NEEDED)             Shared library: [librte_log.so.27]
+    (NEEDED)             Shared library: [librte_telemetry.so.27]
+    (NEEDED)             Shared library: [librte_argparse.so.27]
+    (SONAME)             Library soname: [librte_eal.so.27]
+
+$ ls $LIBDIR/dpdk/        # PMD plugins live in a directory named after the ABI
+    pmds-27.0
+    25 driver .so links, e.g. librte_baseband_null.so librte_bus_pci.so librte_bus_vdev.so librte_compress_zlib.so 
+
+$ objdump -T <lib> | count symbols per version tag
+    library                 DPDK_27  EXPERIMENTAL  INTERNAL
+    librte_eal.so               327            43        80
+    librte_ethdev.so            285            12        35
+    librte_mbuf.so               43             5         0
+    librte_mempool.so            32            15         3
+    librte_net.so                10             0         0
+    librte_ring.so               11            30         0
+$ objdump -T librte_net.so | grep -E ' rte_net_get_ptype$| rte_pktmbuf'   ; objdump -T librte_mbuf.so | grep __rte_pktmbuf_read
+    DPDK_27 rte_net_get_ptype
+    DPDK_27 __rte_pktmbuf_read
+$ objdump -T librte_ethdev.so | grep -m3 EXPERIMENTAL
+    EXPERIMENTAL __rte_eth_trace_call_rx_callbacks_empty
+    EXPERIMENTAL __rte_eth_trace_call_rx_callbacks_nonempty
+    EXPERIMENTAL __rte_eth_trace_tx_queue_count
+
+### what the compiler does with the markers (lib/eal/include/rte_compat.h)
+$ gcc -Wall -c abi_markers.c                                  # calls an __rte_experimental API
+    abi_markers.c:15:9: warning: 'rte_eth_link_connector_to_str' is deprecated: Symbol is not yet part of stable ABI [-Wdeprecated-declarations]
+    [exit status 0]
+$ gcc -Wall -DALLOW_EXPERIMENTAL_API -c abi_markers.c
+    [exit status 0]
+$ gcc -Wall -DALLOW_EXPERIMENTAL_API -DUSE_INTERNAL -c abi_markers.c   # calls an __rte_internal API
+    abi_markers.c:26:16: error: call to 'rte_mempool_event_callback_register' declared with attribute error: Symbol is not public ABI
+    [exit status 1]
+
+### run-time version of a static binary
+DPDK 26.11.0 (built against 26.11), 1 lcore(s), 0 port(s)
+
+################ 8. fuzzing the packet parser (gcc ASan+UBSan, replay + mutation)
+$ ls corpus/
+arp.bin frag4.bin ip4_options.bin ip6_hbh_tcp.bin qinq_tcp4.bin runt.bin tcp4_opts.bin udp4.bin udp4_2seg.bin udp6.bin vlan_udp4.bin 
+$ ./fuzz_replay corpus 200000          # fixed parser
+replayed 11 input(s): 11 distinct paths, pool=11
+  new path 0xc01 (ok) via vlan-insert, pool=12
+  new path 0x001 (bad-length) via ip-length, pool=13
+  new path 0x800 (truncated) via truncate, pool=14
+  new path 0x801 (bad-length) via tcp-doff, pool=15
+  new path 0xc00 (ok) via extend, pool=16
+  new path 0x8b1 (ok) via vlan-insert, pool=17
+  new path 0x047 (ok) via vlan-insert, pool=18
+  new path 0x00b (ok) via vlan-insert, pool=19
+done: 200000 mutations, 80 distinct paths, pool=80
+results: ok=92043 truncated=28824 bad-version=814 bad-ihl=8352 bad-length=48607 bad-l4-length=21371 ext-chain=0
+
+$ ./fuzz_replay_bug corpus 200000      # -DBUG=1: trusts IHL and the first segment
+==PID==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x... at pc 0x... bp 0x... sp 0x...
+READ of size 2 at 0x... thread T0
+    #0 0x... in parse_ipv4 fuzz_parse.c:107
+    #1 0x... in parse_pkt fuzz_parse.c:189
+    #2 0x... in LLVMFuzzerTestOneInput fuzz_parse.c:268
+0x... is located 5 bytes after 29-byte region [0x...,0x...)
+    #0 0x... in malloc ../../../../src/libsanitizer/asan/asan_malloc_linux.cpp:69
+    #1 0x... in fake_chain fuzz_parse.c:216
+    #2 0x... in LLVMFuzzerTestOneInput fuzz_parse.c:266
+SUMMARY: AddressSanitizer: heap-buffer-overflow fuzz_parse.c:107 in parse_ipv4
+== fuzz_replay: input of 60 bytes saved to crash.bin
+[exit status 1]
+$ cmp crash.bin corpus/udp4_2seg.bin && echo same
+same: an unmodified, VALID seed (UDP split over 2 mbuf segments) crashed the BUG build
+
+$ ./fuzz_replay_bug corpus-without-2seg 200000   # now the mutator has to find one
+  new path 0x803 (bad-l4-length) via tcp-doff, pool=13
+==PID==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x... at pc 0x... bp 0x... sp 0x...
+READ of size 2 at 0x... thread T0
+    #0 0x... in parse_ipv4 fuzz_parse.c:107
+    #1 0x... in parse_pkt fuzz_parse.c:189
+    #2 0x... in LLVMFuzzerTestOneInput fuzz_parse.c:268
+0x... is located 15 bytes after 27-byte region [0x...,0x...)
+    #0 0x... in malloc ../../../../src/libsanitizer/asan/asan_malloc_linux.cpp:69
+    #1 0x... in fake_chain fuzz_parse.c:216
+    #2 0x... in LLVMFuzzerTestOneInput fuzz_parse.c:266
+SUMMARY: AddressSanitizer: heap-buffer-overflow fuzz_parse.c:107 in parse_ipv4
+== fuzz_replay: input of 55 bytes saved to crash.bin
+[exit status 1]
+$ od -A d -t x1 crash.bin
+0000000 a7 02 00 00 00 00 01 02 00 00 00 00 02 81 00 00
+0000016 8c 81 00 00 64 08 00 45 00 81 2f 29 00 00 00 d6
+0000032 11 3c 92 0a 1d 00 01 0a 1d 01 01 13 88 13 89 00
+0000048 0c 00 00 76 6c 61 6e
+0000055
+$ ./fuzz_replay_bug crash.bin           # the saved input reproduces the bug
+SUMMARY: AddressSanitizer: heap-buffer-overflow fuzz_parse.c:107 in parse_ipv4
+$ ./fuzz_replay crash.bin               # the fixed parser handles it
+replayed 1 input(s): 1 distinct paths, pool=1
+done: 0 mutations, 1 distinct paths, pool=1
+results: ok=0 truncated=0 bad-version=0 bad-ihl=0 bad-length=1 bad-l4-length=0 ext-chain=0
+$ cp crash.bin regress/mutated_overread.bin; ./fuzz_replay regress    # what CI replays on every commit
+replayed 2 input(s): 2 distinct paths, pool=2
+done: 0 mutations, 2 distinct paths, pool=2
+results: ok=1 truncated=0 bad-version=0 bad-ihl=0 bad-length=1 bad-l4-length=0 ext-chain=0
+
+$ ./fuzz_replay_odd corpus 2000         # -DODD_SPLIT=1: harness splits mbufs at odd offsets
+fuzz_parse.c:182:8: runtime error: member access within misaligned address 0x502000001f33 for type 'const struct rte_vlan_hdr', which requires 2 byte alignment
+
+$ make libfuzzer                        # clang -fsanitize=fuzzer,address,undefined
+    /usr/bin/ld: cannot find /usr/lib/llvm-18/lib/clang/18/lib/linux/libclang_rt.fuzzer-x86_64.a: No such file or directory
+    /usr/bin/ld: cannot find /usr/lib/llvm-18/lib/clang/18/lib/linux/libclang_rt.asan_static-x86_64.a: No such file or directory
+    /usr/bin/ld: cannot find /usr/lib/llvm-18/lib/clang/18/lib/linux/libclang_rt.asan-x86_64.a: No such file or directory
+[clang's sanitizer/fuzzer runtimes are not installed here: gcc + replay_main.c instead]
+
+################ 9. golden_pcap_test.sh: CI regression test over net_pcap
+$ ./l3_lite -l 0 --no-pci --no-huge -m 64 --in-memory --log-level=lib.*:warning --vdev=net_pcap0,rx_pcap=in.pcap,tx_pcap=out.pcap
+l3_lite: rx=12 tx=9 drop_l2=2 drop_hdr=0 drop_ttl=1
+PASS: 9 output frames match golden/l3_lite.txt
+[exit status 0]
+
+$ BUG=1 ./golden_pcap_test.sh
+$ ./l3_lite_bug -l 0 --no-pci --no-huge -m 64 --in-memory --log-level=lib.*:warning --vdev=net_pcap0,rx_pcap=in.pcap,tx_pcap=out.pcap
+l3_lite (BUG build): rx=12 tx=9 drop_l2=2 drop_hdr=0 drop_ttl=1
+FAIL: output differs from golden/l3_lite.txt:
+    --- golden/l3_lite.txt
+    +++ actual
+    @@ -1,9 +1,9 @@
+    - 1 02:00:00:00:00:fe 02:70:63:61:70:00 0x0800 10.29.0.1 > 10.29.1.1 proto=17 ttl=63 cksum=ok len=45
+    - 2 02:00:00:00:00:fe 02:70:63:61:70:00 0x0800 10.29.0.1 > 10.29.1.2 proto=17 ttl=62 cksum=ok len=45
+    - 3 02:00:00:00:00:fe 02:70:63:61:70:00 0x0800 10.29.0.1 > 10.29.1.3 proto=17 ttl=61 cksum=ok len=45
+    - 4 02:00:00:00:00:fe 02:70:63:61:70:00 0x0800 10.29.0.1 > 10.29.1.4 proto=17 ttl=60 cksum=ok len=45
+    - 5 02:00:00:00:00:fe 02:70:63:61:70:00 0x0800 10.29.0.1 > 10.29.1.5 proto=17 ttl=59 cksum=ok len=45
+    - 6 02:00:00:00:00:fe 02:70:63:61:70:00 0x0800 10.29.0.1 > 10.29.1.6 proto=17 ttl=58 cksum=ok len=45
+    - 7 02:00:00:00:00:fe 02:70:63:61:70:00 0x0800 10.29.0.1 > 10.29.1.7 proto=17 ttl=57 cksum=ok len=45
+    - 8 02:00:00:00:00:fe 02:70:63:61:70:00 0x0800 10.29.0.1 > 10.29.1.8 proto=17 ttl=56 cksum=ok len=45
+    - 9 02:00:00:00:00:fe 02:70:63:61:70:00 0x0800 10.29.0.1 > 10.29.1.1 proto=6 ttl=63 cksum=ok len=70
+    + 1 02:00:00:00:00:fe 02:70:63:61:70:00 0x0800 10.29.0.1 > 10.29.1.1 proto=17 ttl=63 cksum=BAD len=45
+    + 2 02:00:00:00:00:fe 02:70:63:61:70:00 0x0800 10.29.0.1 > 10.29.1.2 proto=17 ttl=62 cksum=BAD len=45
+    + 3 02:00:00:00:00:fe 02:70:63:61:70:00 0x0800 10.29.0.1 > 10.29.1.3 proto=17 ttl=61 cksum=BAD len=45
+    + 4 02:00:00:00:00:fe 02:70:63:61:70:00 0x0800 10.29.0.1 > 10.29.1.4 proto=17 ttl=60 cksum=BAD len=45
+    + 5 02:00:00:00:00:fe 02:70:63:61:70:00 0x0800 10.29.0.1 > 10.29.1.5 proto=17 ttl=59 cksum=BAD len=45
+    + 6 02:00:00:00:00:fe 02:70:63:61:70:00 0x0800 10.29.0.1 > 10.29.1.6 proto=17 ttl=58 cksum=BAD len=45
+    + 7 02:00:00:00:00:fe 02:70:63:61:70:00 0x0800 10.29.0.1 > 10.29.1.7 proto=17 ttl=57 cksum=BAD len=45
+    + 8 02:00:00:00:00:fe 02:70:63:61:70:00 0x0800 10.29.0.1 > 10.29.1.8 proto=17 ttl=56 cksum=BAD len=45
+    + 9 02:00:00:00:00:fe 02:70:63:61:70:00 0x0800 10.29.0.1 > 10.29.1.1 proto=6 ttl=63 cksum=BAD len=70
+[exit status 1]
+
+################ 10. rates_demo.sh: golden signals from live telemetry (seeded mbuf leak)
+$ ./mon_app -l 0 --no-pci --no-huge -m 128 --file-prefix=ch29-mon --vdev=net_pcap0,rx_pcap=big.pcap,tx_pcap=/dev/null -- --leak 32 --seconds 9 &
+$ python3 -I rates.py ch29-mon 6 1
+socket /run/dpdk/ch29-mon/dpdk_telemetry.v2 (max_output_len 16384)
+t        rx pps  missed/s    nombuf/s   txerr/s   pool %  busy %  alerts
+1.0       31693         0           0         0     25.5     1.0  -
+2.0       31623         0           0         0     49.7     1.1  -
+3.0       31623         0           0         0     73.8     1.2  -
+4.0       31532         0           0         0     97.9     1.2  pool in use
+5.0        2750         0         943         0    100.0     0.1  rx_nombuf/s, pool in use
+6.0           0         0         996         0    100.0     0.0  rx_nombuf/s, pool in use, rx stalled
+FIRING rx_nombuf/s  first step: no mbufs for Rx: pool undersized or LEAKING -> watch pool in_use over time
+FIRING pool in use  first step: mempool almost empty -> if it only grows, it is a leak (ch13 mbuf history)
+FIRING rx stalled   first step: link up but nothing received -> upstream, rx_nombuf, port stopped?
+
+$ dpdk-telemetry-exporter.py -o openmetrics://127.0.0.1:29290 -p $DPDK_PREFIX/share/dpdk/telemetry-endpoints -s /run/dpdk/ch29-mon/dpdk_telemetry.v2 &   # then one scrape
+    dpdk_counters_rx_packets{port="net_pcap0"} 131040
+    dpdk_counters_rx_packets{port="net_pcap0"} 131040
+    dpdk_counters_rx_missed{port="net_pcap0"} 0
+    dpdk_counters_rx_nombuf{port="net_pcap0"} 2990
+    dpdk_counters_tx_errors{port="net_pcap0"} 0
+    dpdk_cpu_total_cycles{cpu="0", numa="0"} 19188806484
+    dpdk_cpu_busy_cycles{cpu="0", numa="0"} 122698682
+    dpdk_memory_used_bytes 17003968
+mon_app: pool=4095 mbufs, leaking 1 frame in 32, poll every 1000 us, 9 s
+mon_app: rx=131040 tx=126945 rx_nombuf=4865 leaked=4095 pool_in_use=4095
+
+################ 11. restart_budget.sh: rte_eal_init + port setup time vs -m (median of 5)
+mode                         -m   rte_eal_init ms        port setup ms         
+--no-huge                    16    106.8 [106.8..107.0]     1.8 [  1.7..  1.8] 
+--no-huge                    32    107.1 [107.1..107.4]     1.8 [  1.7..  1.9] 
+--no-huge                    64    107.4 [107.2..107.4]     1.7 [  1.7..  1.8] 
+hugepages                    16    110.1 [109.8..113.3]     0.1 [  0.1..  0.1] 
+hugepages                    32    113.0 [112.5..116.1]     0.1 [  0.1..  0.1] 
+hugepages                    64    116.9 [116.7..117.7]     0.1 [  0.1..  0.1] 
+hugepages --in-memory        16    109.7 [109.6..110.0]     0.2 [  0.1..  0.2] 
+hugepages --in-memory        32    112.2 [112.0..112.4]     0.2 [  0.2..  0.2] 
+hugepages --in-memory        64    116.5 [116.5..116.7]     0.2 [  0.2..  0.2] 
+
+Where do ~100 ms of rte_eal_init go? strace the sleeps:
+$ strace -f -e trace=clock_nanosleep,nanosleep -T ./hello_dpdk ... | grep -v 'tv_nsec=1000}'
+    clock_nanosleep(CLOCK_REALTIME, 0, {tv_sec=0, tv_nsec=100000000}, NULL) = 0 <0.100159>
+-> one 100 ms nanosleep: TSC calibration in get_tsc_freq() (lib/eal/linux/eal_timer.c),
+   taken because this VM's CPUID does not report the TSC frequency.
+
+################ 12. atlas.py: every example, app and usertool
+$ python3 -I atlas.py $DPDK_SRC ../.. > atlas.json
+example    50 total,  46 built,  38 runnable here,  19 run by a course chapter
+app        23 total,   8 built,  14 runnable here,  13 run by a course chapter
+usertool   10 total,  10 built,   9 runnable here,   6 run by a course chapter
+not in the table: none
+  bpf                        example   ch28  BPF program sources (t1.c...), not an application
+  flow_filtering             example   ch20  net_tap/null refuse most rte_flow rules
+  l2fwd-cat                  example   ch22  not built: needs Intel CAT (libpqos)
+  l2fwd-macsec               example   ch26  needs inline MACsec hardware
+  l3fwd-power                example   ch22  no cpufreq or Rx interrupts on this VM
+  link_status_interrupt      example   ch12  needs a NIC with link interrupts
+  ntb                        example   ch23  not built: needs a Non-Transparent Bridge
+  ptpclient                  example   ch19  needs a NIC with IEEE 1588 timestamps
+  vdpa                       example   ch24  needs a vDPA device
+  vm_power_manager           example   ch22  not built: needs libvirt
+  vmdq                       example   ch20  needs a NIC with VMDq pools
+  vmdq_dcb                   example   ch20  needs a NIC with VMDq+DCB
+  dpdk-fips_validation       app       ch26  not built
+  dpdk-test                  app       ch29  not built: tests=false in this build
+  dpdk-test-bbdev            app       ch27  not built here (needs test vectors)
+  dpdk-test-cmdline          app       ch11  not built (interactive cmdline unit test)
+  dpdk-test-gpudev           app       ch27  no gpudev driver here
+  dpdk-test-mldev            app       ch27  no mldev driver with models here
+  dpdk-test-regex            app       ch27  no regexdev driver here
+  dpdk-test-security-perf    app       ch26  not built: needs inline/lookaside security HW
+  dpdk-wycheproof_validation app       ch26  not built
+  dpdk-devbind.py            usertool  ch9   --status needs lspci (not installed); never bind eth0
+
+################ 13. exercise 3 solution: QinQ (802.1ad) and an IPv6 extension-header chain
+$ python3 -I solutions/ex3_seeds.py $TMP/extra && ./fuzz_replay $TMP/extra 50000
+replayed 2 input(s): 2 distinct paths, pool=2
+done: 50000 mutations, 32 distinct paths, pool=32
+results: ok=29652 truncated=6090 bad-version=110 bad-ihl=7 bad-length=7834 bad-l4-length=1806 ext-chain=4503

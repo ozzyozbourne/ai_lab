@@ -1,0 +1,32 @@
+; SPDX-License-Identifier: BSD-3-Clause
+; Chapter 28: app/graph/examples/l2fwd_pcap.cli adapted to this machine.
+; Three changes against the shipped file, each found by reading the error
+; it caused (see run.sh section 7 and lib/node/ethdev_ctrl.c):
+;   1. coremask 0xff -> 0x3   only lcores 0-1 exist in "-l 0-1" ("coremask is Invalid")
+;   2. txq 8 -> txq 2         net_pcap gets one Tx queue per tx_pcap= devarg
+;                             ("nb_tx_queues=8 > 1"); 2 = popcount(coremask),
+;                             which rte_node_eth_config() requires (txq >= graphs)
+;   3. size 8192 -> 10240     dpdk-graph configures MTU 9000-18, so a pcap Rx queue
+;                             needs > 8996 bytes per mbuf without scatter
+;                             ("RxQ mbuf pool object size is too small")
+;   Failures 2 and 3 both end in the same message,
+;   "rte_node_eth_config: err=-22" (EINVAL). The label is misleading: with
+;   the ports not configured, rte_node_eth_config() itself returns 0 (it got
+;   zero ports); the -EINVAL comes from ethdev_rx_to_tx_node_link() in
+;   app/graph/l2fwd.c, which finds no "ethdev forward" mapping for port 0
+;   and reuses the same error text. lib/node/ethdev_ctrl.c has the other
+;   EINVAL cases: invalid port, mbuf priv size < NODE_MBUF_PRIV2_SIZE,
+;   fewer Tx queues than graphs.
+graph l2fwd coremask 0x3 bsz 32 tmo 10 model default pcap_enable 1 num_pcap_pkts 100000 pcap_file ./dg_trace
+
+mempool mempool0 size 10240 buffers 2048 cache 256 numa 0
+
+ethdev net_pcap0 rxq 1 txq 2 mempool0
+ethdev net_pcap1 rxq 1 txq 2 mempool0
+
+; packets received on net_pcap0 leave on net_pcap1
+ethdev forward net_pcap1 net_pcap0
+
+ethdev_rx map port net_pcap0 queue 0 core 1
+
+graph start

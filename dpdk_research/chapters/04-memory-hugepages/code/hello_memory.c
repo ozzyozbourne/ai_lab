@@ -90,6 +90,13 @@ int main(int argc, char **argv)
 	char *b = rte_malloc("demo", 100, 4096);   /* page aligned */
 	char *z = rte_zmalloc("demo", 1500, 0);    /* zeroed, like calloc */
 	int  *c = rte_calloc("demo", 256, sizeof(int), 0);
+	if (a == NULL || b == NULL || z == NULL || c == NULL) {
+		/* rte_malloc*() signal failure only by returning NULL */
+		fprintf(stderr, "an rte_malloc call returned NULL: heap exhausted\n");
+		rte_free(a); rte_free(b); rte_free(z); rte_free(c);   /* NULL is fine */
+		rte_eal_cleanup();
+		return 1;
+	}
 	heap_line("after 4 allocations");
 
 	printf("\nbuffers:\n");
@@ -108,6 +115,10 @@ int main(int argc, char **argv)
 	strcpy(a, "kept across realloc");
 	char *a2 = rte_realloc(a, 64 * 1024, 0);
 	show("rte_realloc(a, 64K, 0)", a2);
+	if (a2 == NULL) {          /* on failure the old block a is left intact */
+		fprintf(stderr, "rte_realloc failed\n");
+		a2 = a;
+	}
 	printf("  content after realloc: \"%s\" (%s)\n", a2, a2 == a ? "same address" : "moved");
 	a = a2;
 
@@ -125,8 +136,14 @@ int main(int argc, char **argv)
 		printf("  rte_malloc_socket(..., socket 1) = %p  (accepted: no-huge memory has no node)\n",
 		       remote);
 	void *any = rte_malloc_socket("demo", 4096, 0, SOCKET_ID_ANY);
-	printf("  rte_malloc_socket(..., SOCKET_ID_ANY) = %p (ok, node %d)\n",
-	       any, rte_socket_id());
+	/* SOCKET_ID_ANY tries the caller's node first and may fall back to
+	 * another one, so ask the memseg list where the block really lives. */
+	const struct rte_memseg_list *msl = any ? rte_mem_virt2memseg_list(any) : NULL;
+	if (msl != NULL)
+		printf("  rte_malloc_socket(..., SOCKET_ID_ANY) = %p (ok, block on node %d)\n",
+		       any, msl->socket_id);
+	else
+		printf("  rte_malloc_socket(..., SOCKET_ID_ANY) = %p\n", any);
 
 	/* 4. Free everything with rte_free (never with free()). */
 	rte_free(any);

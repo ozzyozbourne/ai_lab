@@ -7,7 +7,8 @@
  *
  * Tour mode (default) shows, in order:
  *   1. what rte_eal_init() returned and the basic lcore facts
- *   2. the lcore table: lcore id -> CPU, NUMA socket, role, state
+ *   2. the lcore table: lcore id -> rte_lcore_to_cpu_id(), the real cpuset
+ *      (rte_lcore_cpuset()), NUMA socket, role, state
  *   3. rte_eal_remote_launch() + rte_eal_wait_lcore() collecting return values
  *   4. the WAIT/RUNNING state machine and the -EBUSY error
  *   5. rte_eal_mp_remote_launch(CALL_MAIN) and per-lcore TLS (RTE_DEFINE_PER_LCORE)
@@ -73,21 +74,30 @@ state_name(enum rte_lcore_state_t s)
 	return s == WAIT ? "WAIT" : s == RUNNING ? "RUNNING" : "?";
 }
 
+/* Format a CPU set as "1" or "0,3" (rte_cpuset_t is cpu_set_t on Linux). */
+static const char *
+cpus_str(const rte_cpuset_t *set, char *buf, size_t len)
+{
+	size_t n = 0;
+
+	buf[0] = '\0';
+	for (int c = 0; c < CPU_SETSIZE && n + 5 < len; c++)
+		if (CPU_ISSET(c, set))
+			n += snprintf(buf + n, len - n, "%s%d", n ? "," : "", c);
+	return buf;
+}
+
 /* Print the CPUs the *calling thread* may run on, e.g. "1" or "0,3". */
 static void
 print_my_cpus(const char *who)
 {
-	cpu_set_t set;
-	char buf[64] = "";
-	int n = 0;
+	rte_cpuset_t set;
+	char buf[64];
 
 	CPU_ZERO(&set);
 	sched_getaffinity(0, sizeof(set), &set);   /* 0 = this thread */
-	for (int c = 0; c < CPU_SETSIZE && n < (int)sizeof(buf) - 4; c++)
-		if (CPU_ISSET(c, &set))
-			n += snprintf(buf + n, sizeof(buf) - n, "%s%d", n ? "," : "", c);
 	printf("  %-28s lcore_id=%-3d allowed CPUs=%s\n", who,
-	       (int)rte_lcore_id(), buf);
+	       (int)rte_lcore_id(), cpus_str(&set, buf, sizeof(buf)));
 }
 
 /* ---- work functions (lcore_function_t: int f(void *)) ------------------ */
@@ -206,13 +216,21 @@ main(int argc, char **argv)
 	printf("  main lcore=%u  lcore count=%u  TSC hz=%" PRIu64 "\n",
 	       rte_get_main_lcore(), rte_lcore_count(), rte_get_tsc_hz());
 
+	/* to_cpu_id is rte_lcore_to_cpu_id(): the core id EAL recorded for
+	 * CPU number <lcore id> at start-up. -R and '@' do NOT update it.
+	 * The CPUs an lcore really runs on are its cpuset. */
 	printf("\n== 2. lcore table (RTE_LCORE_FOREACH)\n");
-	printf("  lcore  cpu  socket  role     state\n");
-	RTE_LCORE_FOREACH(id)
-		printf("  %5u  %3d  %6u  %-7s  %s\n", id, rte_lcore_to_cpu_id(id),
+	printf("  lcore  to_cpu_id  cpuset  socket  role     state\n");
+	RTE_LCORE_FOREACH(id) {
+		rte_cpuset_t cs = rte_lcore_cpuset(id);
+		char buf[64];
+
+		printf("  %5u  %9d  %-6s  %6u  %-7s  %s\n", id,
+		       rte_lcore_to_cpu_id(id), cpus_str(&cs, buf, sizeof(buf)),
 		       rte_lcore_to_socket_id(id), role_name(rte_eal_lcore_role(id)),
 		       id == rte_get_main_lcore() ? "(main)" :
 		       state_name(rte_eal_get_lcore_state(id)));
+	}
 	print_my_cpus("main thread:");
 
 	if (serve_secs > 0) {
@@ -223,7 +241,9 @@ main(int argc, char **argv)
 		printf("\n== serve mode: pid %d, polling for up to %d s (SIGINT stops)\n",
 		       (int)getpid(), serve_secs);
 		fflush(stdout);
-		rte_thread_create_control(&ctl, "ch03-ctl", control_thread, &one);
+		ret = rte_thread_create_control(&ctl, "ch03-ctl", control_thread, &one);
+		if (ret != 0)
+			printf("  rte_thread_create_control failed: %d\n", ret);
 		rte_eal_mp_remote_launch(work_poll, NULL, SKIP_MAIN);
 		end = rte_get_tsc_cycles() + (uint64_t)serve_secs * rte_get_tsc_hz();
 		while (!rte_atomic_load_explicit(&quit, rte_memory_order_relaxed) &&
@@ -231,7 +251,8 @@ main(int argc, char **argv)
 			usleep(10 * 1000);       /* main just supervises */
 		rte_atomic_store_explicit(&quit, 1, rte_memory_order_relaxed);
 		rte_eal_mp_wait_lcore();          /* every worker back in WAIT */
-		rte_thread_join(ctl, NULL);
+		if (ret == 0)                     /* join only a thread that exists */
+			rte_thread_join(ctl, NULL);
 		printf("  all lcores stopped; cleanup=%d\n", rte_eal_cleanup());
 		return 0;
 	}

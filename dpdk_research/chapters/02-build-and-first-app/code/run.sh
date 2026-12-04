@@ -17,7 +17,7 @@ PMDCOPY=$PWD/.ch02-pmds
 
 cleanup() {
 	pkill -INT -f 'file-prefix=ch02-' 2>/dev/null
-	rm -rf /var/run/dpdk/ch02-* "$PMDCOPY" mesonapp/build-bad mesonapp/build-shared
+	rm -rf /var/run/dpdk/ch02-* "$PMDCOPY" mesonapp/build-bad mesonapp/build-shared mesonapp/build-sdep
 	rmdir /run/ch02-tmp 2>/dev/null
 	true
 }
@@ -47,6 +47,8 @@ echo "--- forgetting the -- separator: EAL sees --count and exits the process"
 run $T ./args -l 0 $EAL --file-prefix=ch02-args --count 3 --name demo
 echo "--- plain words (no leading dash) are not EAL options: EAL moves them behind its own"
 run $T ./args foo -l 0 $EAL --file-prefix=ch02-args bar
+echo "--- a bad application value is rejected by the app's own check (not by EAL)"
+run $T ./args -l 0 $EAL --file-prefix=ch02-args -- --count -1
 echo "--- --help after -- reaches the application, not EAL"
 run $T ./args -l 0 $EAL --file-prefix=ch02-args -- --help
 
@@ -110,6 +112,14 @@ echo "--- the pitfall variant: declare_dependency(link_args: ...) reorders the f
   echo "  link args meson generated: $(grep -m1 -o 'LINK_ARGS = .\{0,110\}' build-bad/build.ninja)..." )
 run $T ./mesonapp/build-bad/app -l 0 $EAL --file-prefix=ch02-mesonbad --vdev=net_null0
 run $T ./mesonapp/build-bad/app -l 0 $EAL --file-prefix=ch02-mesonbad
+echo "--- the third variant: dependency('libdpdk', static: true) fails to link here"
+( cd mesonapp &&
+  echo "\$ meson setup build-sdep -Dlink_mode=static_dep && ninja -C build-sdep" &&
+  meson setup build-sdep -Dlink_mode=static_dep > /dev/null 2>&1 &&
+  ninja -C build-sdep > build-sdep/log.txt 2>&1; echo "[ninja exit code $?]"
+  grep -m1 'FAILED' build-sdep/log.txt
+  grep -v '^\[\|^ninja\|^FAILED\|^cc \|^gcc ' build-sdep/log.txt | head -4 | sed 's/^/  /'
+  echo "  ... $(grep -c 'undefined reference' build-sdep/log.txt) undefined references in total (all cap_* from libcap)" )
 echo "--- an experimental API without -DALLOW_EXPERIMENTAL_API:"
 echo "\$ gcc -Wall -c mesonapp/util.c \$(pkg-config --cflags libdpdk)"
 gcc -Wall -c mesonapp/util.c -o /dev/null $(pkg-config --cflags libdpdk) 2>&1 | head -3 | sed "s|$DPDK_PREFIX|\$DPDK_PREFIX|g"

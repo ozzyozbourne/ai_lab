@@ -3,8 +3,9 @@
  * solutions/overhead.c - Exercise 1: what does an rte_malloc block cost?
  *
  * Allocates N objects of 1 KB and compares heap statistics before and after.
- * The difference per object = requested size + malloc_elem header (64 B,
- * one cache line) + rounding of the size up to a cache-line multiple.
+ * The difference per object = requested size + malloc_elem header (128 B,
+ * two cache lines on x86-64 in 26.11: sizeof(struct malloc_elem) rounded up
+ * to the cache line) + rounding of the size up to a cache-line multiple.
  *
  *   ./solutions/overhead -l 0 --no-pci --no-huge -m 64 --file-prefix=ch04-ex1 [-- N SIZE]
  */
@@ -26,15 +27,29 @@ int main(int argc, char **argv)
 	argv += ret;
 	int n = argc > 1 ? atoi(argv[1]) : 100;
 	size_t size = argc > 2 ? strtoul(argv[2], NULL, 0) : 1024;
-	if (n < 1 || n > 100000)
+	if (n < 2 || n > 100000)  /* need two objects to measure the spacing */
 		n = 100;
 
 	void **obj = calloc(n, sizeof(*obj));
+	if (obj == NULL) {
+		perror("calloc");
+		rte_eal_cleanup();
+		return 1;
+	}
 	struct rte_malloc_socket_stats a, b;
 
 	rte_malloc_get_socket_stats(0, &a);
-	for (int i = 0; i < n; i++)
+	for (int i = 0; i < n; i++) {
 		obj[i] = rte_malloc(NULL, size, 0);
+		if (obj[i] == NULL) {
+			fprintf(stderr, "rte_malloc #%d failed: heap exhausted\n", i);
+			for (int j = 0; j < i; j++)
+				rte_free(obj[j]);
+			free(obj);
+			rte_eal_cleanup();
+			return 1;
+		}
+	}
 	rte_malloc_get_socket_stats(0, &b);
 
 	size_t used = b.heap_allocsz_bytes - a.heap_allocsz_bytes;

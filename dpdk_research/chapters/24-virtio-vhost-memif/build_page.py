@@ -82,6 +82,7 @@ def excerpts(sec):
     x["hs"] = between(s["1"], "--- process A (vhost side)", "virtio is now ready")
     x["hs_end"] = between(s["1"], "virtio is now ready", "--- process A: 'show port xstats")[1:-1]
     x["xstats"] = between(s["1"], "--- process A: 'show port xstats", "TX-total", include_end=True)
+    x["vside"] = between(s["1"], "--- process B (virtio side)")
     x["decode"] = s["2"][1:]
     x["matrix"] = s["3"][1:]
     x["vhostapp"] = s["4"][1:]
@@ -122,6 +123,17 @@ def main():
     js = subprocess.run([sys.executable, "-I", os.path.join(CODE, "perf_to_js.py"),
                          os.path.join(CODE, "expected_output.txt")],
                         check=True, capture_output=True, text=True).stdout
+    # the SET_MEM_TABLE region of the captured handshake, for the GPA->HVA widget
+    reg = {}
+    for key, pat in (("size", r"guest memory region size: (0x[0-9a-f]+)"),
+                     ("gpa", r"guest physical addr: (0x[0-9a-f]+)"),
+                     ("hva", r"host  virtual  addr: (0x[0-9a-f]+)")):
+        m = re.search(pat, text)
+        if m:
+            reg[key] = m.group(1)
+    if len(reg) == 3:
+        js += "window.CH24_REGION = { gpa: %s, size: %s, hva: %s };\n" % (
+            reg["gpa"], reg["size"], reg["hva"])
     open(os.path.join(HERE, "perf_data.js"), "w", encoding="utf-8").write(js)
     print("index.html and perf_data.js refreshed")
 

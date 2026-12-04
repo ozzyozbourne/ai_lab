@@ -16,7 +16,7 @@ meson consumer project, and a first look at `testpmd` and the skeleton.
 | `args.c` | `argc -= ret; argv += ret;` and `getopt_long` for app options after `--` |
 | `ports.c` | built twice: `ports_ok` (pkg-config --static) and `ports_broken` (no `--whole-archive`) |
 | `hello_shared` | `hello.c` linked against the shared libraries (fails here, fixed with `unshare -m`) |
-| `mesonapp/` | two-file meson project linking DPDK statically; `-Dlink_mode=declare_dep` shows the meson pitfall |
+| `mesonapp/` | two-file meson project linking DPDK statically; `-Dlink_mode=declare_dep` shows the meson pitfall; `-Dlink_mode=static_dep` shows `dependency(static: true)` failing to link (libcap) |
 | `first_look.sh` | `dpdk-skeleton` and `testpmd` io forwarding on two `net_null` ports, plus 5 timed runs |
 | `solutions/` | `verbose.c` (exercise 1), `pmdinfo.sh` (exercise 2) |
 | `Makefile` | `make` builds all; `make pitfall`, `make shared` |

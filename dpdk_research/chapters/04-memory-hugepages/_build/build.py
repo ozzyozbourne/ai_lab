@@ -154,6 +154,15 @@ def segdata():
 src = open(SRC).read()
 src = re.sub(r'\{\{CODE:([^}]+)\}\}', lambda m: code(m.group(1)), src)
 src = re.sub(r'\{\{TERM:([a-z0-9_]+)\}\}', lambda m: term(TERMS[m.group(1)]()), src)
+def tlb():
+    """medians of the two tlb_bench runs, so the prose always quotes the embedded output"""
+    m4 = re.search(r'median ([0-9.]+)', OUT[find('4 KB pages: median')]).group(1)
+    m2 = re.search(r'median ([0-9.]+)', OUT[find('2 MB pages: median')]).group(1)
+    return m4, m2, '%.1f' % (float(m4) / float(m2))
+
+
+T4K, T2M, TRATIO = tlb()
+src = src.replace('{{TLB_4K}}', T4K).replace('{{TLB_2M}}', T2M).replace('{{TLB_RATIO}}', TRATIO)
 src = src.replace('{{ERRDATA}}', errdata()).replace('{{SEGDATA}}', segdata())
 left = re.findall(r'\{\{[^}]*\}\}', src)
 if left:

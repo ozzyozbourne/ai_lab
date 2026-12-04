@@ -595,6 +595,28 @@ int main(int argc, char **argv)
 	       " tx_retry=%" PRIu64 "\n", txs.tx_packets, txs.tx_dropped, txs.tx_retry);
 	print_xstats();
 
+	/* ---- drain: stop the SOURCE first and let the pipeline empty ----
+	 * The Rx adapter keeps an internal buffer of events it could not
+	 * enqueue yet (rx_packets - rx_enq_count). rte_event_eth_rx_adapter_free()
+	 * frees that buffer WITHOUT freeing the mbufs in it, so stop the
+	 * ethdev Rx queue, keep services and workers running, and wait until
+	 * the adapter has pushed everything into the eventdev. */
+	ret = rte_eth_dev_rx_queue_stop(eth_port, 0);
+	printf("drain: rte_eth_dev_rx_queue_stop() = %d%s\n", ret,
+	       ret == -ENOTSUP ? " (-ENOTSUP: this PMD cannot stop Rx alone)" : "");
+	if (ret == 0 && !use_vector && !rx_vector) {
+		/* (with Rx vectors rx_enq_count counts vectors, not mbufs) */
+		uint64_t until = rte_get_timer_cycles() + hz / 2;
+		do {
+			rte_delay_ms(10);
+			rte_event_eth_rx_adapter_stats_get(RXA_ID, &rxs);
+		} while (rxs.rx_enq_count < rxs.rx_packets &&
+			 rte_get_timer_cycles() < until);
+		printf("drain: Rx adapter buffer now holds %" PRIu64 " events\n",
+		       rxs.rx_packets - rxs.rx_enq_count);
+	}
+	rte_delay_ms(20);              /* let workers finish what is queued */
+
 	/* ---- teardown in the safe order ---- */
 	rte_atomic_store_explicit(&quit, 1, rte_memory_order_relaxed);
 	rte_eal_mp_wait_lcore();                 /* workers quiesce their ports */
@@ -612,8 +634,10 @@ int main(int argc, char **argv)
 	}
 	ret = rte_service_lcore_stop(SVC_LCORE);
 	printf("rte_service_lcore_stop() after disabling the services = %d\n", ret);
-	if (!use_vector)
+	if (!use_vector) {
 		rte_event_eth_rx_adapter_stop(RXA_ID);
+		rte_event_eth_rx_adapter_stats_get(RXA_ID, &rxs);  /* final */
+	}
 	rte_event_eth_tx_adapter_stop(TXA_ID);
 	rte_event_dev_stop(evdev);               /* -> stop_flush_cb per event */
 
@@ -648,9 +672,17 @@ int main(int argc, char **argv)
 	rte_event_dev_close(evdev);
 	rte_eth_dev_stop(eth_port);
 	rte_eth_dev_close(eth_port);
-	printf("mbuf pool: %u of %u mbufs back in the pool%s\n",
-	       rte_mempool_avail_count(mbuf_pool), NB_MBUFS,
-	       rte_mempool_avail_count(mbuf_pool) == NB_MBUFS ? " (no leak)" : " (LEAK!)");
+	unsigned int avail = rte_mempool_avail_count(mbuf_pool);
+	printf("mbuf pool: %u of %u mbufs back in the pool%s\n", avail, NB_MBUFS,
+	       avail == NB_MBUFS ? " (no leak)" : " (LEAK!)");
+	if (avail != NB_MBUFS && rx_vector)
+		printf("  missing %u; broken vector events %" PRIu64 " x 16 mbufs = %" PRIu64
+		       ": those vectors never reached a worker\n", NB_MBUFS - avail,
+		       bad_events, bad_events * 16);
+	else if (avail != NB_MBUFS && !use_vector)
+		printf("  missing %u; still in the Rx adapter's buffer when it was freed: %"
+		       PRIu64 " (rx_packets - rx_enq_count)\n", NB_MBUFS - avail,
+		       rxs.rx_packets - rxs.rx_enq_count);
 	rte_eal_cleanup();
 	return 0;
 }

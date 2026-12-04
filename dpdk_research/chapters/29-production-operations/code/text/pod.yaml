@@ -1,0 +1,49 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Chapter 29: a Kubernetes Pod for a DPDK workload (TEXT ONLY).
+# Needs: hugepages pre-allocated on the node, the kubelet CPU manager
+# "static" policy (exclusive cores for Guaranteed pods), and either the
+# SR-IOV network device plugin (VF + vfio-pci) or the AF_XDP device plugin.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: dpdk-app
+  annotations:
+    # Multus attaches the SR-IOV network; the device plugin injects the VF
+    k8s.v1.cni.cncf.io/networks: sriov-dpdk-net
+spec:
+  securityContext:
+    runAsUser: 10001
+    runAsGroup: 10001
+    fsGroup: 10001            # hugepage volume and /dev/vfio/N group-owned
+  containers:
+    - name: app
+      image: registry.example/dpdk-app:26.11
+      args: ["-a", "$(PCIDEVICE_INTEL_COM_SRIOV_DPDK)", "--", "--hold", "86400"]
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]
+          add: ["IPC_LOCK"]   # mlock for VFIO DMA mappings (RLIMIT_MEMLOCK)
+      resources:
+        # requests == limits and whole CPUs -> Guaranteed QoS -> the static
+        # CPU manager gives this container 4 EXCLUSIVE cores
+        requests: &res
+          cpu: "4"
+          memory: 2Gi
+          hugepages-1Gi: 2Gi
+          intel.com/sriov_dpdk: "1"
+        limits: *res
+      volumeMounts:
+        - { name: hugepages, mountPath: /dev/hugepages }
+        - { name: run-dpdk, mountPath: /run/dpdk }
+  volumes:
+    - name: hugepages
+      emptyDir: { medium: HugePages-1Gi }   # a private hugetlbfs, sized by the limit
+    - name: run-dpdk
+      emptyDir: { medium: Memory }          # private runtime dir (sockets, config)
+---
+# AF_XDP variant (no VF, no vfio): the AF_XDP device plugin hands the pod a
+# netdev queue and, with use_cni, the BPF map fd over a UNIX socket, so the
+# pod needs no CAP_NET_ADMIN/CAP_BPF. The app then uses:
+#   --vdev=net_af_xdp0,iface=$(AFXDP_IFACE),use_cni=1
+# (doc/guides/howto/af_xdp_dp.rst, doc/guides/nics/af_xdp.rst)

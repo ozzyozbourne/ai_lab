@@ -176,7 +176,7 @@
     <p><code>tlb_bench.c</code> builds a single random cycle through a 64 MB buffer that touches one cache line in each 4 KB page, and follows it with dependent loads (<code>pos = mem[pos]</code>). The 16384 lines it touches are only 1 MB, so the data stays in the CPU caches; what changes between the two runs is the translation: 16384 pages with 4 KB pages, 32 with 2 MB pages. Each run does 5 rounds of 4 million loads and prints the median, minimum and maximum.</p>
     {{CODE:tlb_bench.c:59-82:81}}
     {{TERM:tlb}}
-    <p class="output-caption">Same code, same data, same CPU: about 3.7&times; more cycles per load with 4 KB pages (medians of 5 rounds, the spread is under 4%), because nearly every load needs a page walk. These are numbers from a VM, where a walk is especially expensive; on bare metal the gap is smaller, but it does not go away. A pitfall worth remembering from the comment in the source: if every page uses the same line offset, the 2 MB version gets <em>slower</em>, because cache-set conflicts then dominate. Benchmarks lie easily.</p>
+    <p class="output-caption">Same code, same data, same CPU: about {{TLB_RATIO}}&times; more cycles per load with 4 KB pages in the run shown ({{TLB_4K}} against {{TLB_2M}} cycles per load, medians of 5 rounds), because nearly every load needs a page walk. The exact numbers move from run to run on this shared VM (we have seen roughly 3.5&ndash;4&times;, and the individual rounds can scatter when other jobs run), but the gap is always large. These are numbers from a VM, where a walk is especially expensive; on bare metal the gap is smaller, but it does not go away. A pitfall worth remembering from the comment in the source: if every page uses the same line offset, the 2 MB version gets <em>slower</em>, because cache-set conflicts then dominate. Benchmarks lie easily.</p>
 
     <!-- ============================================================ 3 -->
     <h2 id="linux-hugepages"><span class="sec-num">3</span>Hugepages on Linux</h2>
@@ -573,8 +573,8 @@ nodev on /dev/hugepages type hugetlbfs (rw,relatime,pagesize=2M)</code></pre>
       <li><strong>Mixing <code>free()</code> and <code>rte_free()</code></strong>: heap corruption or a crash, sometimes much later.</li>
       <li><strong><code>rte_malloc</code> on the fast path</strong>: a lock and a list search per packet. Use mempools (ch6).</li>
       <li><strong>Allocating inside a memory event callback</strong>: deadlock on the hotplug lock.</li>
-      <li><strong>Benchmarking with <code>--no-huge</code></strong>: Section 2 measured 3.7&times; more cycles per load on a page-hopping workload. Use hugepages for any number you publish.</li>
-      <li><strong>PA mode as non-root</strong>: physical addresses are not readable, and init fails. On real hardware use VFIO with an IOMMU (VA mode).</li>
+      <li><strong>Benchmarking with <code>--no-huge</code></strong>: Section 2 measured about {{TLB_RATIO}}&times; more cycles per load on a page-hopping workload. Use hugepages for any number you publish.</li>
+      <li><strong>PA mode as non-root</strong>: forcing <code>--iova-mode=pa</code> when physical addresses cannot be read (non-root, or <code>--no-huge</code>) fails init (E8). Without the flag EAL silently picks VA instead (<code>lib/eal/linux/eal.c</code>), and init succeeds; the danger comes later, because a real NIC can only use VA-mode IOVAs through an IOMMU with VFIO. Without one it would DMA to the wrong addresses.</li>
     </ul>
 
     <!-- ============================================================ check -->
@@ -626,7 +626,7 @@ nodev on /dev/hugepages type hugetlbfs (rw,relatime,pagesize=2M)</code></pre>
       <div class="review-card"><div class="rq">A program prints "Detected 0 ports" although you passed <code>--vdev=net_null0</code>. Which chapter's lesson applies, and what is the likely cause?</div><details><summary>Reveal</summary><p>ch2: the static link dropped the driver constructors because the <code>-Wl,--whole-archive</code> bracket from <code>pkg-config --libs --static</code> was lost.</p></details></div>
       <div class="review-card"><div class="rq"><code>./app -l 0-1 --no-pci --count 3</code>: what happens?</div><details><summary>Reveal</summary><p>The EAL parser sees <code>--count</code>, does not know it, and the process exits. Application options go after <code>--</code> (ch2, and E2 in Section 11).</p></details></div>
       <div class="review-card"><div class="rq">Two DPDK programs, both without <code>--file-prefix</code>, both with hugepages. What happens to the second?</div><details><summary>Reveal</summary><p>It fails with "Cannot create lock on '/var/run/dpdk/rte/config'" (E3). Use unique prefixes or <code>--in-memory</code>.</p></details></div>
-      <div class="review-card"><div class="rq">Your benchmark runs with <code>--no-huge</code>. Will the numbers transfer to production?</div><details><summary>Reveal</summary><p>No: with 4 KB pages every page hop can cost a TLB miss; Section 2 measured 42 against 11 cycles per load. Measure with hugepages (and the methodology of ch3, deepened in ch22).</p></details></div>
+      <div class="review-card"><div class="rq">Your benchmark runs with <code>--no-huge</code>. Will the numbers transfer to production?</div><details><summary>Reveal</summary><p>No: with 4 KB pages every page hop can cost a TLB miss; Section 2 measured {{TLB_4K}} against {{TLB_2M}} cycles per load. Measure with hugepages (and the methodology of ch3, deepened in ch22).</p></details></div>
     </div>
 
     <!-- ============================================================ exercises -->
@@ -662,7 +662,7 @@ nodev on /dev/hugepages type hugetlbfs (rw,relatime,pagesize=2M)</code></pre>
     <section class="summary-box">
       <div class="box-title">Summary</div>
       <ul>
-        <li>A NIC writes packets to an IOVA; your code reads them through a VA. DPDK memory is pinned, translated cheaply (hugepages, measured 42 vs 11 cycles per load here) and recorded with its IOVA so drivers can hand it to devices.</li>
+        <li>A NIC writes packets to an IOVA; your code reads them through a VA. DPDK memory is pinned, translated cheaply (hugepages, measured {{TLB_4K}} vs {{TLB_2M}} cycles per load here) and recorded with its IOVA so drivers can hand it to devices.</li>
         <li>Hugepages are reserved in a kernel pool and used through hugetlbfs files or memfd. <code>-m</code> pins a minimum, <code>--numa-limit</code> caps, <code>--in-memory</code> leaves nothing behind, <code>--no-huge</code> is for tests. A unique <code>--file-prefix</code> keeps processes apart.</li>
         <li><code>rte_malloc</code> and friends are libc-like, cache-line aligned, NUMA-aware, and for set-up time only; each block has a 128-byte header. Memzones are named heap blocks that anyone can look up.</li>
         <li>IOVA mode is PA (physical addresses, root, contiguity is luck) or VA (IOMMU, recommended). Ask for <code>RTE_MEMZONE_IOVA_CONTIG</code> when a device needs one range.</li>

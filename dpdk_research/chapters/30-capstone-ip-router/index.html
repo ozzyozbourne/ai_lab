@@ -1,0 +1,1514 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>30 Capstone: A Tiny IP Router | DPDK from Zero to Expert</title>
+<meta name="description" content="Build, in five tested stages, a small DPDK IPv4 router that routes between two networks and hands everything else to the Linux kernel next to it.">
+<link rel="stylesheet" href="../../assets/course.css">
+<link rel="stylesheet" href="ch30.css">
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <button class="btn small toc-toggle" type="button" aria-label="Table of contents">&#9776;</button>
+  <a class="brand" href="../../index.html"><span>DPDK</span> Zero to Expert</a>
+  <span class="crumb">Chapter 30 &middot; Capstone: a tiny IP router</span>
+  <button class="btn small theme-toggle" type="button">Theme</button>
+  <div class="progress-bar"></div>
+</header>
+
+<div class="page">
+  <nav class="sidebar" data-auto-toc aria-label="On this page"></nav>
+
+  <main id="main" class="content">
+    <nav class="chapter-nav" aria-label="Chapter navigation">
+      <a class="prev" href="../29-production-operations/index.html"><span class="dir">&larr; Previous</span><span class="ttl">29 &middot; Running DPDK in Production</span></a>
+      <a class="index" href="../../index.html">Course index</a>
+      <span class="placeholder"></span>
+    </nav>
+
+    <header class="chapter-header">
+      <div class="chapter-kicker">Chapter 30 &middot; capstone &middot; end of the course</div>
+      <h1>Capstone: A Tiny IP Router That Lives Next to the Kernel</h1>
+      <p class="chapter-subtitle">Build a user-space IPv4 router in five stages, each with an automatic PASS/FAIL test: it forwards between two networks at DPDK speed, hands everything it does not understand to the Linux kernel next to it, copies the kernel's routes into its own table, protects that kernel from floods, scales out over two cores, and can be watched, captured and load-tested while it runs.</p>
+      <ul class="meta-row">
+        <li><span class="badge level-advanced">Expert</span></li>
+        <li><span class="badge">~180 min</span></li>
+        <li><span class="badge">Prerequisites: ch10, ch11, ch12, ch13, ch15, ch16, ch17, ch18, ch19, ch21, ch22, ch24</span></li>
+        <li><span class="tag api">rte_lpm_lookup</span></li>
+        <li><span class="tag api">rte_hash_lookup_data</span></li>
+        <li><span class="tag api">rte_lpm_rcu_qsbr_add</span></li>
+        <li><span class="tag api">rte_meter_srtcm_color_blind_check</span></li>
+        <li><span class="tag api">rte_eth_tx_prepare</span></li>
+        <li><span class="tag api">rte_telemetry_register_cmd</span></li>
+      </ul>
+    </header>
+
+    <section class="objectives">
+      <div class="box-title">Learning objectives</div>
+      <ul>
+        <li>Design a small DPDK application end to end: which lcore owns which queue, how big the mbuf pool must be, where addresses come from, and how the pieces from earlier chapters fit together.</li>
+        <li>Make a packet responder robust: an ARP cache with timer-driven aging, TX checksum offload with a software fallback behind <code>rte_eth_tx_prepare()</code>, and an explicit policy for IP fragments.</li>
+        <li>Implement the IPv4 forwarding path from first principles: validate, look up the longest prefix, decrement TTL with the RFC 1624 incremental checksum, rewrite MAC addresses, and send ICMP errors.</li>
+        <li>Choose and implement a policy for packets whose next hop has no known MAC address yet.</li>
+        <li>Run a DPDK fast path next to the Linux kernel: punt control traffic to a tap interface, inject the kernel's replies, mirror kernel routes into the LPM over netlink under RCU, and police the punt path per class with <code>rte_meter</code>.</li>
+        <li>Scale the router to two cores with af_packet fanout queues and a lock-free hash, and keep every flow on one core.</li>
+        <li>Operate it: telemetry, packet capture from a secondary process, a command shell, and a reproducible load test reported as median, min and max.</li>
+      </ul>
+    </section>
+
+    <section class="tools-box">
+      <div class="box-title">Tools for this chapter</div>
+      <ul>
+        <li><code>code/run.sh</code>: builds every program and runs all stages with their acceptance tests (about 100 seconds, needs root). Its real output is <code>code/expected_output.txt</code>; every terminal block on this page is cut from that file.</li>
+        <li><code>code/topo.sh</code>: creates and deletes the namespaces and veth pairs (all named <code>ch30*</code>, addresses <code>10.30.x.y</code>). The host namespace and <code>eth0</code> are never touched.</li>
+        <li><code>net_tap</code> (exception path and stage 1/2 port), <code>net_af_packet</code> on veths (the "wires"), <code>net_memif</code> and <code>net_null</code> (load test).</li>
+        <li>Python helpers run with <code>python3 -I</code>: <code>udp_client.py</code>, <code>icmp_ping.py</code>, <code>sink.py</code>, <code>arp_flood.py</code>, <code>tcp_check.py</code>, <code>tel.py</code>, <code>vethtool.py</code>, <code>pcapng_summary.py</code>. There is no tcpdump, ping or ethtool binary on this machine, so each of those is about 50 lines of Python.</li>
+        <li><code>dpdk-testpmd</code>, <code>dpdk-dumpcap</code>, <code>dpdk-telemetry.py</code> from the DPDK install.</li>
+      </ul>
+    </section>
+
+    <!-- ============================================================ 1 -->
+    <h2 id="design"><span class="sec-num">1</span>What we are building, and the design decisions</h2>
+    <p>A <span class="key-term">router</span> joins networks. A packet arrives on one interface, the router looks at the destination IPv4 address, finds the <em>next hop</em> in its routing table, and sends the packet out of another interface after three small edits: it lowers the time-to-live (TTL) by one, fixes the IPv4 header checksum that this change breaks, and writes new Ethernet addresses (its own as the source, the next hop's as the destination). That is the whole <span class="key-term">data plane</span> or <span class="key-term">fast path</span>, and it is exactly the kind of tight per-packet loop DPDK is good at.</p>
+    <p>A real router also has a <span class="key-term">control plane</span>: it answers ARP, replies to ping, runs SSH and routing protocols, and learns routes. Writing all of that again in user space would be a huge job, and the Linux kernel already does it well. So our router does what production systems such as VPP's linux-cp or SONiC do: the fast path handles transit traffic, and anything addressed to the router itself is <span class="key-term">punted</span> to the kernel through a tap interface. The kernel's answers come back through the same tap and are <span class="key-term">injected</span> on the wire. The kernel also owns the routing table: we copy its routes into DPDK's LPM table as they change.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x">
+      <svg viewBox="0 0 760 380" role="img" aria-labelledby="f-arch-t">
+        <title id="f-arch-t">Architecture: two client namespaces connected by veth pairs to the router namespace; inside it the DPDK router with two af_packet wire ports, two tap ports to the kernel, a netlink thread, telemetry and a shell</title>
+        <rect class="svg-box c7 dashed" x="10" y="20" width="140" height="120"/>
+        <text class="svg-label center bold" x="80" y="42">netns ch30ns1</text>
+        <text class="svg-label center small" x="80" y="64">ch30b 10.30.1.2/24</text>
+        <text class="svg-label center small" x="80" y="82">default via 10.30.1.1</text>
+        <text class="svg-label center small muted" x="80" y="104">udp_client.py</text>
+        <text class="svg-label center small muted" x="80" y="120">arp_flood.py</text>
+        <rect class="svg-box c7 dashed" x="610" y="20" width="140" height="120"/>
+        <text class="svg-label center bold" x="680" y="42">netns ch30ns2</text>
+        <text class="svg-label center small" x="680" y="64">ch30d 10.30.2.2/24</text>
+        <text class="svg-label center small" x="680" y="82">lo 10.30.99.1/32</text>
+        <text class="svg-label center small muted" x="680" y="104">sink.py</text>
+        <rect class="svg-box c7 dashed" x="170" y="10" width="420" height="360"/>
+        <text class="svg-label small bold" x="180" y="28">netns ch30nsr: "the router box"</text>
+        <rect class="svg-box c4" x="180" y="50" width="96" height="44"/>
+        <text class="svg-label center bold" x="228" y="68">port 0</text>
+        <text class="svg-label center small" x="228" y="84">af_packet ch30a</text>
+        <rect class="svg-box c4" x="484" y="50" width="96" height="44"/>
+        <text class="svg-label center bold" x="532" y="68">port 1</text>
+        <text class="svg-label center small" x="532" y="84">af_packet ch30c</text>
+        <rect class="svg-box c1" x="300" y="44" width="160" height="110"/>
+        <text class="svg-label center bold" x="380" y="64">data lcore(s)</text>
+        <text class="svg-label center small" x="380" y="84">validate, LPM, TTL--,</text>
+        <text class="svg-label center small" x="380" y="100">checksum, neighbour,</text>
+        <text class="svg-label center small" x="380" y="116">MAC rewrite, ICMP,</text>
+        <text class="svg-label center small" x="380" y="132">CoPP meters, punt</text>
+        <path class="svg-arrow c3 both" d="M150,72 L176,72"/>
+        <path class="svg-arrow c3 both" d="M584,72 L606,72"/>
+        <path class="svg-arrow c3 both" d="M280,72 L296,72"/>
+        <path class="svg-arrow c3 both" d="M464,72 L480,72"/>
+        <rect class="svg-box c6" x="180" y="196" width="96" height="44"/>
+        <text class="svg-label center bold" x="228" y="214">port 2 = tap</text>
+        <text class="svg-label center small" x="228" y="230">ch30tap0</text>
+        <rect class="svg-box c6" x="484" y="196" width="96" height="44"/>
+        <text class="svg-label center bold" x="532" y="214">port 3 = tap</text>
+        <text class="svg-label center small" x="532" y="230">ch30tap1</text>
+        <path class="svg-arrow c6 both dashed" d="M330,156 L250,194"/>
+        <path class="svg-arrow c6 both dashed" d="M430,156 L510,194"/>
+        <text class="svg-label center small" x="270" y="172">punt / inject</text>
+        <text class="svg-label center small" x="490" y="172">punt / inject</text>
+        <rect class="svg-box c6" x="180" y="270" width="400" height="44"/>
+        <text class="svg-label center bold" x="380" y="288">Linux kernel of ch30nsr</text>
+        <text class="svg-label center small" x="380" y="304">10.30.1.1 on ch30tap0, 10.30.2.1 on ch30tap1: ARP, ICMP echo, TCP, routes</text>
+        <path class="svg-line" d="M228,240 L228,270 M532,240 L532,270"/>
+        <rect class="svg-box c2" x="300" y="186" width="160" height="62"/>
+        <text class="svg-label center bold" x="380" y="204">nl_sync thread</text>
+        <text class="svg-label center small" x="380" y="220">netlink RTM_NEWROUTE</text>
+        <text class="svg-label center small" x="380" y="236">-> LPM under RCU</text>
+        <path class="svg-arrow c2" d="M380,268 L380,252"/>
+        <path class="svg-arrow c2" d="M380,184 L380,158"/>
+        <rect class="svg-box c5" x="186" y="326" width="120" height="34"/>
+        <text class="svg-label center small" x="246" y="347">telemetry socket</text>
+        <rect class="svg-box c5" x="320" y="326" width="120" height="34"/>
+        <text class="svg-label center small" x="380" y="347">cmdline shell</text>
+        <rect class="svg-box c5" x="454" y="326" width="120" height="34"/>
+        <text class="svg-label center small" x="514" y="347">pdump (dumpcap)</text>
+        <text class="svg-label small muted" x="12" y="170">tc ingress drop on ch30a/ch30c:</text>
+        <text class="svg-label small muted" x="12" y="186">the netns kernel never</text>
+        <text class="svg-label small muted" x="12" y="202">processes wire frames itself</text>
+      </svg>
+      </div>
+      <figcaption><span class="fig-num"></span>The finished router (stage 3). Transit traffic (orange) crosses the data lcore only. Traffic for the router itself goes to the kernel through a tap that mirrors the wire port (same MAC, the router's IP), and the kernel's routes flow back into the LPM through the netlink thread (green).</figcaption>
+    </figure>
+
+    <h3 id="decisions">Design decisions, made once</h3>
+    <div class="table-wrap">
+      <table class="compact">
+        <thead><tr><th>Question</th><th>Decision</th><th>Why (chapter)</th></tr></thead>
+        <tbody>
+          <tr><td>Who owns which queue?</td><td>Data lcore <em>i</em> owns queue <em>i</em> of every port (Rx and Tx). The main lcore only runs the shell; a separate thread talks netlink.</td><td>No queue is ever shared, so no locks on the fast path (ch8, ch15).</td></tr>
+          <tr><td>How big is the mbuf pool?</td><td>8191 mbufs: 4 ports &times; 1024 Rx descriptors (4096) + Tx rings partly full + 16 &times; 4 parked packets + per-lcore caches of 256 + slack. Stage 5 uses 2047 with smaller hugepage memory.</td><td>A pool smaller than the sum of all rings starves Rx silently (ch6, ch8).</td></tr>
+          <tr><td>Where do addresses come from?</td><td>Router IPs from the command line (<code>--ip0</code>, <code>--ip1</code>), MACs from <code>rte_eth_macaddr_get()</code> on the wire ports, the tap MAC set equal to its wire with the tap <code>mac=</code> devarg.</td><td>The kernel must answer ARP with the wire's MAC, or neighbours would send to an address nobody receives (ch9).</td></tr>
+          <tr><td>Which tables?</td><td><code>rte_lpm</code> for routes (next hop = index into a small array), <code>rte_hash</code> with lock-free readers for neighbours.</td><td>ch18 (LPM), ch17 (hash).</td></tr>
+          <tr><td>How do tables change while lcores read them?</td><td>One writer per table; readers never lock; deleted next hops are freed only after an RCU QSBR grace period.</td><td>ch14.</td></tr>
+          <tr><td>What does the kernel see?</td><td>Only what we punt. The wire veths get a tc ingress drop so the router namespace's own kernel does not also process them.</td><td>af_packet copies frames; it does not steal them (ch9).</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3 id="powers">Which chapter powers this line</h3>
+    <p>Nothing in this chapter is new in isolation. The value is in the combination. The widget below shows the heart of the router, <code>route_one()</code>, as blocks. Click a block or a chapter tag to see which earlier chapter taught it and the concepts it relies on.</p>
+    <div class="widget" id="w-powers">
+      <div class="widget-head"><span class="widget-title">route_one(): every block traced to its chapter</span><span class="badge">interactive</span></div>
+      <div class="widget-body">
+        <div class="pw-grid">
+          <div class="pw-code" role="list"></div>
+          <div class="pw-panel" aria-live="polite"></div>
+        </div>
+      </div>
+      <div class="controls"><span class="small muted">Filter by chapter:</span> <span class="pw-filters"></span></div>
+    </div>
+
+    <!-- ============================================================ 2 -->
+    <h2 id="stage1"><span class="sec-num">2</span>Stage 1: the ch10 responder, as a recap</h2>
+    <p>Stage 1 is deliberately short: it is the ARP, ICMP echo and UDP echo responder from ch10, cut down to its dispatch loop. It runs on one <code>net_tap</code> port. The tap's kernel side, <code>ch30tap1</code> with 10.30.0.1/24, plays "the rest of the network": the kernel ARPs for 10.30.0.2, pings it and sends UDP to it.</p>
+    <figure class="diagram">
+      <svg viewBox="0 0 720 230" role="img" aria-labelledby="f-disp-t">
+        <title id="f-disp-t">Responder dispatch: EtherType selects ARP or IPv4; ARP request for us becomes a reply; IPv4 for us selects ICMP echo or UDP; everything else is freed and counted</title>
+        <rect class="svg-box c3" x="10" y="90" width="100" height="44"/>
+        <text class="svg-label center bold" x="60" y="116">rx_burst</text>
+        <rect class="svg-box c1" x="140" y="90" width="110" height="44"/>
+        <text class="svg-label center bold" x="195" y="108">ether_type?</text>
+        <text class="svg-label center small" x="195" y="124">(be16)</text>
+        <rect class="svg-box c1" x="290" y="20" width="150" height="44"/>
+        <text class="svg-label center small" x="365" y="38">ARP: opcode=request</text>
+        <text class="svg-label center small" x="365" y="54">and tip == our IP?</text>
+        <rect class="svg-box c1" x="290" y="150" width="150" height="44"/>
+        <text class="svg-label center small" x="365" y="168">IPv4: dst == our IP,</text>
+        <text class="svg-label center small" x="365" y="184">not a fragment?</text>
+        <rect class="svg-box c2" x="480" y="20" width="220" height="44"/>
+        <text class="svg-label center small" x="590" y="38">swap sha/tha, sip/tip, op=2</text>
+        <text class="svg-label center small" x="590" y="54">counter arp_replies</text>
+        <rect class="svg-box c2" x="480" y="120" width="220" height="40"/>
+        <text class="svg-label center small" x="590" y="137">ICMP 8 -> 0, new ICMP checksum</text>
+        <text class="svg-label center small" x="590" y="152">counter icmp_echo</text>
+        <rect class="svg-box c2" x="480" y="170" width="220" height="40"/>
+        <text class="svg-label center small" x="590" y="187">UDP: swap ports</text>
+        <text class="svg-label center small" x="590" y="202">counter udp_echo</text>
+        <path class="svg-arrow" d="M110,112 L136,112"/>
+        <path class="svg-arrow" d="M250,104 L288,48"/>
+        <path class="svg-arrow" d="M250,120 L288,170"/>
+        <path class="svg-arrow c2" d="M440,42 L476,42"/>
+        <path class="svg-arrow c2" d="M440,164 L476,140"/>
+        <path class="svg-arrow c2" d="M440,178 L476,190"/>
+        <path class="svg-arrow c4 dashed" d="M195,136 L195,210"/>
+        <text class="svg-label small" x="60" y="222">anything else: free, ignored++</text>
+        <text class="svg-label small muted" x="480" y="226">then for IPv4: swap IPs, TTL 64, checksums, swap MACs, tx</text>
+      </svg>
+      <figcaption><span class="fig-num"></span>The per-packet dispatch of stage 1. Every reply is built in the received mbuf ("in place"), so the responder never allocates.</figcaption>
+    </figure>
+    <p>The one change from ch10 is the MAC address. A tap port reports the <em>same</em> MAC as its kernel interface, because the two are the two ends of one virtual cable. If the responder used that MAC, the kernel would be talking to itself. So the responder plays a separate host with its own address, 02:30:00:00:00:02:</p>
+    <div class="code-block"><div class="code-head"><span class="file">code/responder.c</span><span class="lang">C</span></div>
+<pre data-lines data-start="23"><code class="language-c">/* ARP request for our IP -&gt; turn the same buffer into the reply */
+static int
+handle_arp(struct rte_ether_hdr *eth)
+{
+	struct rte_arp_hdr *arp = (struct rte_arp_hdr *)(eth + 1);
+
+	if (arp-&gt;arp_opcode != rte_cpu_to_be_16(RTE_ARP_OP_REQUEST) ||
+	    arp-&gt;arp_data.arp_tip != my_ip)
+		return 0;
+	arp-&gt;arp_opcode = rte_cpu_to_be_16(RTE_ARP_OP_REPLY);
+	arp-&gt;arp_data.arp_tha = arp-&gt;arp_data.arp_sha;   /* asker becomes target */
+	arp-&gt;arp_data.arp_tip = arp-&gt;arp_data.arp_sip;
+	arp-&gt;arp_data.arp_sha = my_mac;                  /* we are the sender */
+	arp-&gt;arp_data.arp_sip = my_ip;
+	eth-&gt;dst_addr = eth-&gt;src_addr;
+	eth-&gt;src_addr = my_mac;
+	n_arp++;
+	return 1;
+}</code></pre></div>
+    <div class="terminal" data-copy><div class="term-bar"><span class="title">code/expected_output.txt</span></div>
+<pre><span class="hl">################ Stage 1: the ch10 responder on net_tap (recap)</span>
+<span class="prompt">$ </span><span class="cmd">ip netns exec ch30ns0 ./responder -l 1 --no-pci --no-huge -m 128 --file-prefix=ch30-s1 --vdev=net_tap0,iface=ch30tap1 -- 10.30.0.2 &amp;</span>
+<span class="prompt">$ </span><span class="cmd">ip netns exec ch30ns0 ip addr add 10.30.0.1/24 dev ch30tap1; ip link set ch30tap1 up</span>
+<span class="prompt">$ </span><span class="cmd">ip netns exec ch30ns0 python3 -I udp_client.py 10.30.0.2 9000 5</span>
+reply 1: 32 bytes from 10.30.0.2:9000 rtt 149 us
+reply 2: 32 bytes from 10.30.0.2:9000 rtt 35 us
+reply 3: 32 bytes from 10.30.0.2:9000 rtt 31 us
+reply 4: 32 bytes from 10.30.0.2:9000 rtt 45 us
+reply 5: 32 bytes from 10.30.0.2:9000 rtt 32 us
+udp_client: sent 5 x 32 B to 10.30.0.2:9000, 5 echoed, median rtt 35 us
+<span class="prompt">$ </span><span class="cmd">ip netns exec ch30ns0 python3 -I icmp_ping.py 10.30.0.2 3</span>
+echo reply seq=1 from 10.30.0.2 ttl=64 rtt=89 us icmp_cksum=ok
+echo reply seq=2 from 10.30.0.2 ttl=64 rtt=74 us icmp_cksum=ok
+echo reply seq=3 from 10.30.0.2 ttl=64 rtt=75 us icmp_cksum=ok
+icmp_ping: 3 sent, 3 received, median rtt 75 us
+<span class="prompt">$ </span><span class="cmd">ip netns exec ch30ns0 ip neigh show dev ch30tap1</span>
+10.30.0.2 lladdr 02:30:00:00:00:02 REACHABLE 
+<span class="hl">--- responder output</span>
+<span class="dim">EAL: Detected CPU lcores: 4</span>
+<span class="dim">EAL: Detected NUMA nodes: 1</span>
+<span class="dim">EAL: Detected static linkage of DPDK</span>
+<span class="dim">EAL: Multi-process socket /var/run/dpdk/ch30-s1/mp_socket</span>
+<span class="dim">EAL: Selected IOVA mode 'VA'</span>
+stage1 responder: ip 10.30.0.2 mac 02:30:00:00:00:02, Ctrl-C to stop
+stage1 counters: arp_replies=1 icmp_echo=3 udp_echo=5 ignored=0
+<span class="hl">--- acceptance</span>
+<span class="ok">  [PASS] 5 UDP echoes answered</span>
+<span class="ok">  [PASS] 3 pings answered</span>
+<span class="ok">  [PASS] counters: arp_replies&gt;=1 icmp_echo=3 udp_echo=5</span></pre></div>
+    <p class="output-caption">Acceptance: five UDP echoes and three pings answered, and the kernel's neighbour table shows our chosen MAC. The first RTT is always the slowest (ARP and cold caches).</p>
+
+    <!-- ============================================================ 3 -->
+    <h2 id="stage2"><span class="sec-num">3</span>Stage 2: making the responder robust</h2>
+    <p>Stage 1 trusts the world. It swaps addresses to reply, so it never needs to know anyone's MAC; it recomputes every checksum in software; and it ignores fragments. A host or a router cannot work like that. <code>responder_plus.c</code> fixes four things, each from an earlier chapter.</p>
+
+    <h3 id="arp-cache">An ARP cache with aging (ch17 + ch11)</h3>
+    <p>The <span class="key-term">ARP cache</span> maps IPv4 addresses to MAC addresses. It lives in an <code>rte_hash</code> keyed by the 4-byte address, whose data pointer is an index into a small array of entries holding the MAC and the TSC time it was last confirmed. It is filled by the RFC 826 "merge" rule: whoever sends us ARP is put in the cache. Replies are now addressed from the cache, not by swapping MACs.</p>
+    <p>Entries must expire, because hosts change their address or disappear. A periodic <code>rte_timer</code> runs every 250 ms on the data lcore and deletes entries older than <code>--age-ms</code>. Running the timer on the same lcore as the data path is a design choice: the cache then has exactly one writer and needs no locks at all. Note how deletion is done in two passes, because a hash must not be modified while <code>rte_hash_iterate()</code> walks it:</p>
+    <div class="code-block"><div class="code-head"><span class="file">code/responder_plus.c</span><span class="lang">C</span></div>
+<pre data-lines data-start="116"><code class="language-c">/* periodic timer: forget hosts we have not heard from for age_ms */
+static void
+age_cb(struct rte_timer *t __rte_unused, void *arg __rte_unused)
+{
+	uint64_t now = rte_get_timer_cycles();
+	uint64_t max_age = age_ms * rte_get_timer_hz() / 1000;
+	const void *key;
+	void *data;
+	uint32_t iter = 0;
+	rte_be32_t stale[ARP_SLOTS];
+	unsigned int n = 0, i;
+	char ip_s[16];
+
+	/* collect first: deleting while iterating is not allowed */
+	while (rte_hash_iterate(arp_hash, &amp;key, &amp;data, &amp;iter) &gt;= 0)
+		if (now - arp_tbl[(uintptr_t)data].last_seen &gt; max_age)
+			stale[n++] = *(const rte_be32_t *)key;
+	for (i = 0; i &lt; n; i++) {
+		void *d;
+
+		rte_hash_lookup_data(arp_hash, &amp;stale[i], &amp;d);
+		arp_tbl[(uintptr_t)d].used = false;
+		rte_hash_del_key(arp_hash, &amp;stale[i]);
+		st.arp_aged++;
+		printf("[arp] aged out %s (silent for more than %" PRIu64 " ms)\n",
+		       cap_ipstr(stale[i], ip_s), age_ms);
+	}
+	fflush(stdout);
+}</code></pre></div>
+    <p>A second, one-shot timer sends a <span class="key-term">gratuitous ARP</span> one second after start: an ARP request for our own address. Neighbours that accept it (Linux does with <code>arp_accept=1</code>) learn our MAC before they ever need it, and a duplicate-address owner would answer it.</p>
+    <p>And what happens when a reply must go to a host that is <em>not</em> in the cache? Stage 2 uses the simplest possible <span class="key-term">unresolved-neighbour policy</span>: send an ARP request and drop the packet. The sender's retry will find the cache filled. The output shows the cost: the first datagram after the gratuitous ARP is lost, and so is the first ping after the entry aged out.</p>
+
+    <figure class="diagram">
+      <svg viewBox="0 0 720 150" role="img" aria-labelledby="f-age-t">
+        <title id="f-age-t">ARP cache entry timeline: learned, refreshed, aged out after 1.5 s of silence, a packet misses and triggers an ARP request and is dropped, then the entry is learned again</title>
+        <path class="svg-line" d="M20,80 L700,80"/>
+        <rect class="svg-box c2" x="60" y="64" width="250" height="32"/>
+        <text class="svg-label center small" x="185" y="84">entry valid (hits)</text>
+        <rect class="svg-box c4 dashed" x="310" y="64" width="160" height="32"/>
+        <text class="svg-label center small" x="390" y="84">silent &gt; 1500 ms</text>
+        <rect class="svg-box c2" x="560" y="64" width="140" height="32"/>
+        <text class="svg-label center small" x="630" y="84">valid again</text>
+        <text class="svg-label center small" x="60" y="40">learn</text>
+        <path class="svg-arrow c2" d="M60,46 L60,62"/>
+        <text class="svg-label center small" x="190" y="40">refresh (ARP seen)</text>
+        <path class="svg-arrow c2" d="M190,46 L190,62"/>
+        <text class="svg-label center small" x="470" y="40">age_cb deletes</text>
+        <path class="svg-arrow c4" d="M470,46 L470,62"/>
+        <text class="svg-label center small" x="515" y="122">miss: ARP request, packet dropped</text>
+        <path class="svg-arrow c4" d="M515,112 L515,98"/>
+        <text class="svg-label center small" x="610" y="122">reply: learn</text>
+        <path class="svg-arrow c2" d="M560,112 L560,98"/>
+      </svg>
+      <figcaption><span class="fig-num"></span>The life of one ARP cache entry in stage 2. Stage 3 replaces "drop" with "park the packet until the reply arrives".</figcaption>
+    </figure>
+
+    <h3 id="tx-cksum">TX checksum offload, with a software fallback (ch19)</h3>
+    <p>Computing checksums costs cycles per byte. Most NICs can do it on transmit, but not all, and not for every protocol. The portable pattern has three parts: ask <code>rte_eth_dev_info_get()</code> what the port can do and enable only that in <code>txmode.offloads</code>; per packet, either set the offload flags and header lengths or compute the checksum yourself; and pass every burst through <code>rte_eth_tx_prepare()</code>, which checks the requests and adjusts headers the way this particular PMD needs (some NICs want the pseudo-header sum pre-filled in the UDP field, which is why we write it there).</p>
+    <div class="code-block"><div class="code-head"><span class="file">code/cap.h</span><span class="lang">C</span></div>
+<pre data-lines data-start="148"><code class="language-c">/* Prepare the IPv4 (+ UDP when udp != NULL) checksums of an outgoing
+ * frame. With hw=true we only set the mbuf offload flags and the header
+ * lengths (and the pseudo-header sum some NICs expect in the UDP field);
+ * rte_eth_tx_prepare() and the PMD do the rest. With hw=false we compute
+ * both checksums here. Returns 1 if offload was requested, 0 otherwise. */
+static inline int
+cap_set_tx_cksum(struct rte_mbuf *m, struct rte_ipv4_hdr *ip,
+		 struct rte_udp_hdr *udp, bool hw)
+{
+	ip-&gt;hdr_checksum = 0;
+	if (hw) {
+		/* keep only the flags that describe the buffer itself */
+		m-&gt;ol_flags &amp;= RTE_MBUF_F_INDIRECT | RTE_MBUF_F_EXTERNAL;
+		m-&gt;l2_len = sizeof(struct rte_ether_hdr);
+		m-&gt;l3_len = rte_ipv4_hdr_len(ip);
+		m-&gt;ol_flags |= RTE_MBUF_F_TX_IPV4 | RTE_MBUF_F_TX_IP_CKSUM;
+		if (udp) {
+			m-&gt;ol_flags |= RTE_MBUF_F_TX_UDP_CKSUM;
+			udp-&gt;dgram_cksum = rte_ipv4_phdr_cksum(ip, m-&gt;ol_flags);
+		}
+		return 1;
+	}
+	ip-&gt;hdr_checksum = rte_ipv4_cksum(ip);
+	if (udp) {
+		udp-&gt;dgram_cksum = 0;
+		udp-&gt;dgram_cksum = rte_ipv4_udptcp_cksum_mbuf(m, ip,
+				sizeof(struct rte_ether_hdr) + rte_ipv4_hdr_len(ip));
+	}
+	return 0;
+}</code></pre></div>
+    <div class="callout note"><div class="callout-title">What "offload" means on a tap</div><p><code>net_tap</code> advertises IPv4/UDP/TCP checksum offload, but there is no hardware: the PMD computes the checksums itself in <code>tap_write_mbufs()</code> (<span class="src-path">drivers/net/tap/rte_eth_tap.c</span>). That is still useful here: run A exercises the offload code path end to end, run B (<code>--no-offload</code>) the software path, and the kernel accepting every reply proves both produce valid checksums. ICMP has no checksum offload at all, so the echo reply patches its checksum with the RFC 1624 update you will meet again in stage 3.</p></div>
+
+    <h3 id="frag-policy">A fragment policy (ch19)</h3>
+    <p>A 3000-byte UDP datagram does not fit a 1500-byte MTU, so the sender's kernel splits it into three <span class="key-term">IP fragments</span>. Every fragment has the same IP ID; only the first carries the UDP header. A host has two choices, and <code>--frag</code> selects one: <strong>drop</strong> (count it and move on; many appliances do this on purpose because reassembly costs memory and is a denial-of-service target), or <strong>reassemble</strong> with <code>lib/ip_frag</code>: keep fragments in a table keyed by (source, destination, ID) until the datagram is complete, then process it as one chained mbuf. Our echo reply is 3000 bytes again, so it must be fragmented on the way out with <code>rte_ipv4_fragment_packet()</code>, which wants the packet to start at the IP header and leaves <code>hdr_checksum = 0</code> in each piece:</p>
+    <div class="code-block"><div class="code-head"><span class="file">code/responder_plus.c</span><span class="lang">C</span></div>
+<pre data-lines data-start="180"><code class="language-c">/* Fragment a too-big reply. rte_ipv4_fragment_packet() wants the packet to
+ * start at the IP header, so strip L2, fragment, then put an Ethernet
+ * header in front of every piece. */
+static uint16_t
+fragment_reply(struct rte_mbuf *m, struct rte_mbuf **out, uint16_t max)
+{
+	struct rte_ether_hdr eth = *rte_pktmbuf_mtod(m, struct rte_ether_hdr *);
+	int32_t n, i;
+
+	rte_pktmbuf_adj(m, sizeof(eth));
+	n = rte_ipv4_fragment_packet(m, out, max, MTU, pool, indirect_pool);
+	rte_pktmbuf_free(m);                 /* the fragments hold references */
+	if (n &lt; 0)
+		return 0;
+	for (i = 0; i &lt; n; i++) {
+		struct rte_ether_hdr *e = (struct rte_ether_hdr *)
+			rte_pktmbuf_prepend(out[i], sizeof(eth));
+		struct rte_ipv4_hdr *ip = (struct rte_ipv4_hdr *)(e + 1);
+
+		*e = eth;
+		/* the library leaves hdr_checksum = 0 in every fragment */
+		if (cap_set_tx_cksum(out[i], ip, NULL, hw_cksum))
+			st.hw_cksum++;
+		else
+			st.sw_cksum++;
+	}
+	st.frag_out += n;
+	return n;
+}</code></pre></div>
+    <p>Each run of stage 2 checks the kernel neighbour table before any traffic (did the gratuitous ARP work?), sends three small and two 3000-byte datagrams, pings, waits for the entry to age out and pings again:</p>
+    <div class="terminal" data-copy><div class="term-bar"><span class="title">code/expected_output.txt</span></div>
+<pre><span class="hl">======== stage 2, run A: --frag reassemble</span>
+<span class="prompt">$ </span><span class="cmd">ip netns exec ch30ns0 ./responder_plus -l 0-1 --no-pci --no-huge -m 128 --file-prefix=ch30-plus --vdev=net_tap0,iface=ch30tap2 -- --ip 10.30.3.2 --age-ms 1500 --frag reassemble &amp;</span>
+<span class="prompt">$ </span><span class="cmd">ip netns exec ch30ns0 ip neigh show dev ch30tap2      # before any traffic</span>
+10.30.3.2 lladdr 02:30:00:00:00:03 STALE 
+<span class="prompt">$ </span><span class="cmd">ip netns exec ch30ns0 python3 -I udp_client.py 10.30.3.2 9000 3</span>
+reply 1: timeout
+reply 2: 32 bytes from 10.30.3.2:9000 rtt 130 us
+reply 3: 32 bytes from 10.30.3.2:9000 rtt 4415 us
+udp_client: sent 3 x 32 B to 10.30.3.2:9000, 2 echoed, median rtt 4415 us
+<span class="prompt">$ </span><span class="cmd">ip netns exec ch30ns0 python3 -I udp_client.py 10.30.3.2 9000 2 --size 3000   # 3 fragments each</span>
+reply 1: 3000 bytes from 10.30.3.2:9000 rtt 159 us
+reply 2: 3000 bytes from 10.30.3.2:9000 rtt 48 us
+udp_client: sent 2 x 3000 B to 10.30.3.2:9000, 2 echoed, median rtt 159 us
+<span class="prompt">$ </span><span class="cmd">ip netns exec ch30ns0 python3 -I icmp_ping.py 10.30.3.2 2</span>
+echo reply seq=1 from 10.30.3.2 ttl=64 rtt=61 us icmp_cksum=ok
+echo reply seq=2 from 10.30.3.2 ttl=64 rtt=80 us icmp_cksum=ok
+icmp_ping: 2 sent, 2 received, median rtt 80 us
+<span class="prompt">$ </span><span class="cmd">sleep 2; ip netns exec ch30ns0 python3 -I icmp_ping.py 10.30.3.2 2   # after the ARP entry aged out</span>
+seq=1: timeout
+echo reply seq=2 from 10.30.3.2 ttl=64 rtt=2504 us icmp_cksum=ok
+icmp_ping: 2 sent, 1 received, median rtt 2504 us
+<span class="hl">--- responder_plus output</span>
+<span class="dim">EAL: Detected CPU lcores: 4</span>
+<span class="dim">EAL: Detected NUMA nodes: 1</span>
+<span class="dim">EAL: Detected static linkage of DPDK</span>
+<span class="dim">EAL: Multi-process socket /var/run/dpdk/ch30-plus/mp_socket</span>
+<span class="dim">EAL: Selected IOVA mode 'VA'</span>
+<span class="dim">IPFRAG: rte_ip_frag_table_create: allocated of 131200 bytes at socket 0</span>
+stage2 responder: ip 10.30.3.2 mac 02:30:00:00:00:03
+  tx checksum: offload (port supports IPV4_CKSUM+UDP_CKSUM); fragments: reassemble; ARP age 1500 ms
+[arp] gratuitous ARP sent for our own address
+[arp] learned 10.30.3.1 is at 86:71:6F:B7:90:99
+[arp] aged out 10.30.3.1 (silent for more than 1500 ms)
+[arp] learned 10.30.3.1 is at 86:71:6F:B7:90:99
+stage2 counters: rx=15 tx=14 arp_reply=0 arp_learn=2 arp_aged=1 garp=1 arp_req_sent=2 arp_miss_drop=2
+                 icmp_echo=3 udp_echo=4 hw_cksum=11 sw_cksum=0 frag_in=6 frag_drop=0 reassembled=2 frag_out=6 prep_fail=0</pre></div>
+    <div class="terminal" data-copy><div class="term-bar"><span class="title">code/expected_output.txt</span></div>
+<pre><span class="hl">======== stage 2, run B: --no-offload --frag drop</span>
+<span class="prompt">$ </span><span class="cmd">ip netns exec ch30ns0 ./responder_plus -l 0-1 --no-pci --no-huge -m 128 --file-prefix=ch30-plus --vdev=net_tap0,iface=ch30tap2 -- --ip 10.30.3.2 --age-ms 1500 --no-offload --frag drop &amp;</span>
+<span class="prompt">$ </span><span class="cmd">ip netns exec ch30ns0 ip neigh show dev ch30tap2      # before any traffic</span>
+10.30.3.2 lladdr 02:30:00:00:00:03 STALE 
+<span class="prompt">$ </span><span class="cmd">ip netns exec ch30ns0 python3 -I udp_client.py 10.30.3.2 9000 3</span>
+reply 1: timeout
+reply 2: 32 bytes from 10.30.3.2:9000 rtt 126 us
+reply 3: 32 bytes from 10.30.3.2:9000 rtt 30 us
+udp_client: sent 3 x 32 B to 10.30.3.2:9000, 2 echoed, median rtt 126 us
+<span class="prompt">$ </span><span class="cmd">ip netns exec ch30ns0 python3 -I udp_client.py 10.30.3.2 9000 2 --size 3000   # 3 fragments each</span>
+reply 1: timeout
+reply 2: timeout
+udp_client: sent 2 x 3000 B to 10.30.3.2:9000, 0 echoed, median rtt 0 us
+<span class="prompt">$ </span><span class="cmd">ip netns exec ch30ns0 python3 -I icmp_ping.py 10.30.3.2 2</span>
+seq=1: timeout
+echo reply seq=2 from 10.30.3.2 ttl=64 rtt=128 us icmp_cksum=ok
+icmp_ping: 2 sent, 1 received, median rtt 128 us
+<span class="prompt">$ </span><span class="cmd">sleep 2; ip netns exec ch30ns0 python3 -I icmp_ping.py 10.30.3.2 2   # after the ARP entry aged out</span>
+echo reply seq=1 from 10.30.3.2 ttl=64 rtt=136 us icmp_cksum=ok
+echo reply seq=2 from 10.30.3.2 ttl=64 rtt=71 us icmp_cksum=ok
+icmp_ping: 2 sent, 2 received, median rtt 136 us
+<span class="hl">--- responder_plus output</span>
+<span class="dim">EAL: Detected CPU lcores: 4</span>
+<span class="dim">EAL: Detected NUMA nodes: 1</span>
+<span class="dim">EAL: Detected static linkage of DPDK</span>
+<span class="dim">EAL: Multi-process socket /var/run/dpdk/ch30-plus/mp_socket</span>
+<span class="dim">EAL: Selected IOVA mode 'VA'</span>
+<span class="dim">IPFRAG: rte_ip_frag_table_create: allocated of 131200 bytes at socket 0</span>
+stage2 responder: ip 10.30.3.2 mac 02:30:00:00:00:03
+  tx checksum: software (--no-offload); fragments: drop; ARP age 1500 ms
+[arp] gratuitous ARP sent for our own address
+[arp] learned 10.30.3.1 is at AE:FF:7B:12:0D:CE
+[arp] aged out 10.30.3.1 (silent for more than 1500 ms)
+[arp] learned 10.30.3.1 is at AE:FF:7B:12:0D:CE
+[arp] aged out 10.30.3.1 (silent for more than 1500 ms)
+[arp] learned 10.30.3.1 is at AE:FF:7B:12:0D:CE
+stage2 counters: rx=16 tx=9 arp_reply=1 arp_learn=3 arp_aged=2 garp=1 arp_req_sent=2 arp_miss_drop=2
+                 icmp_echo=3 udp_echo=2 hw_cksum=0 sw_cksum=5 frag_in=6 frag_drop=6 reassembled=0 frag_out=0 prep_fail=0</pre></div>
+    <p class="output-caption">Run A: offload path only (<code>hw_cksum=11 sw_cksum=0</code>), both big datagrams reassembled and echoed in three fragments each. Run B: software path only, the six fragments dropped by policy. In both runs the first small datagram is lost to the drop-on-miss policy. Aging is driven by real time, so the exact moment an entry expires differs between runs (run B also lost its first ping).</p>
+    <div class="terminal" data-copy><div class="term-bar"><span class="title">code/expected_output.txt</span></div>
+<pre><span class="ok">  [PASS] gratuitous ARP: kernel knew 10.30.3.2 -&gt; 02:30:00:00:00:03 before traffic</span>
+<span class="ok">  [PASS] drop-on-miss policy: first datagram lost, then 2 echoed (run A)</span>
+<span class="ok">  [PASS] run A uses TX checksum offload only (hw_cksum&gt;0 sw_cksum=0)</span>
+<span class="ok">  [PASS] run B uses the software fallback only (hw_cksum=0 sw_cksum&gt;0)</span>
+<span class="ok">  [PASS] reassemble policy: 2 x 3000-byte datagrams echoed (run A)</span>
+<span class="ok">  [PASS] drop policy: 0 of 2 echoed and frag_drop=6 (run B)</span>
+<span class="ok">  [PASS] ARP aging ran (arp_aged&gt;=1 in both runs)</span></pre></div>
+
+    <!-- ============================================================ 4 -->
+    <h2 id="stage3-topo"><span class="sec-num">4</span>Stage 3: the topology of a real two-port router</h2>
+    <p>From here on the program is <code>router.c</code>. It needs two networks to join, a kernel to work next to, and traffic generators. <code>topo.sh</code> builds all of it from network namespaces, so nothing touches the host:</p>
+    <figure class="diagram">
+      <div class="scroll-x">
+      <svg viewBox="0 0 760 270" role="img" aria-labelledby="f-topo-t">
+        <title id="f-topo-t">Stage 3 topology with namespaces, veth pairs, af_packet ports, tc drop filters, tap interfaces and addresses</title>
+        <rect class="svg-box c7 dashed" x="10" y="30" width="150" height="200"/>
+        <text class="svg-label center bold" x="85" y="50">ch30ns1</text>
+        <rect class="svg-box c3" x="40" y="110" width="100" height="40"/>
+        <text class="svg-label center small bold" x="90" y="127">ch30b</text>
+        <text class="svg-label center small" x="90" y="142">10.30.1.2/24</text>
+        <text class="svg-label center small muted" x="85" y="190">gw 10.30.1.1</text>
+        <rect class="svg-box c7 dashed" x="600" y="30" width="150" height="200"/>
+        <text class="svg-label center bold" x="675" y="50">ch30ns2</text>
+        <rect class="svg-box c3" x="620" y="110" width="100" height="40"/>
+        <text class="svg-label center small bold" x="670" y="127">ch30d</text>
+        <text class="svg-label center small" x="670" y="142">10.30.2.2/24</text>
+        <text class="svg-label center small muted" x="675" y="190">+10.30.99.1/32 (lo)</text>
+        <rect class="svg-box c7 dashed" x="190" y="10" width="380" height="250"/>
+        <text class="svg-label center bold" x="380" y="30">ch30nsr</text>
+        <rect class="svg-box c4" x="200" y="110" width="80" height="40"/>
+        <text class="svg-label center small bold" x="240" y="127">ch30a</text>
+        <text class="svg-label center small" x="240" y="142">no IP</text>
+        <rect class="svg-box c4" x="480" y="110" width="80" height="40"/>
+        <text class="svg-label center small bold" x="520" y="127">ch30c</text>
+        <text class="svg-label center small" x="520" y="142">no IP</text>
+        <path class="svg-line" d="M140,130 L200,130 M560,130 L620,130"/>
+        <text class="svg-label center small muted" x="170" y="122">veth</text>
+        <text class="svg-label center small muted" x="590" y="122">veth</text>
+        <rect class="svg-box c1" x="300" y="50" width="160" height="60"/>
+        <text class="svg-label center bold" x="380" y="74">./router</text>
+        <text class="svg-label center small" x="380" y="92">ports 0..3</text>
+        <path class="svg-arrow c4 both" d="M280,118 L298,96"/>
+        <path class="svg-arrow c4 both" d="M480,118 L462,96"/>
+        <text class="svg-label small" x="196" y="78">af_packet0</text>
+        <text class="svg-label small" x="470" y="78">af_packet1</text>
+        <rect class="svg-box c6" x="250" y="190" width="110" height="40"/>
+        <text class="svg-label center small bold" x="305" y="207">ch30tap0</text>
+        <text class="svg-label center small" x="305" y="222">10.30.1.1/24</text>
+        <rect class="svg-box c6" x="400" y="190" width="110" height="40"/>
+        <text class="svg-label center small bold" x="455" y="207">ch30tap1</text>
+        <text class="svg-label center small" x="455" y="222">10.30.2.1/24</text>
+        <path class="svg-arrow c6 both" d="M340,112 L310,188"/>
+        <path class="svg-arrow c6 both" d="M420,112 L450,188"/>
+        <text class="svg-label small c4t" x="200" y="172">tc ingress: drop</text>
+        <text class="svg-label small c4t" x="470" y="172">tc ingress: drop</text>
+      </svg>
+      </div>
+      <figcaption><span class="fig-num"></span>Stage 3. The router process runs inside <code>ch30nsr</code>, so its taps, the kernel routes it mirrors and the TCP server all live there. ns1 can reach ns2 only through DPDK.</figcaption>
+    </figure>
+    <ul>
+      <li><strong>The wires</strong> are veth pairs. DPDK owns <code>ch30a</code> and <code>ch30c</code> through <code>net_af_packet</code> with <code>ignore_outgoing=1</code> (otherwise every frame the router sends on a socket would come back as a received frame on the same socket).</li>
+      <li><strong>The exception path</strong> is one tap per wire. The tap gets the wire's MAC (<code>mac=</code> devarg) and the router's IP, so to the kernel it looks exactly like the wire interface. This is the linux-cp design.</li>
+      <li><strong>The kernel must keep its hands off the wires.</strong> An AF_PACKET socket receives a <em>copy</em> of every frame; the kernel still processes the original. Without a filter, the router namespace's kernel would answer ARP for 10.30.1.1 directly on <code>ch30a</code> and accept pings there too: every ping would be answered twice. <code>topo.sh</code> attaches a tc ingress filter that drops everything, and tc ingress runs <em>after</em> packet sockets got their copy. This kernel has neither the <code>matchall</code> classifier nor the <code>gact</code> action, so the filter is a one-instruction classic BPF program, "return 2", in direct-action mode (2 is <code>TC_ACT_SHOT</code>).</li>
+    </ul>
+    <div class="code-block"><div class="code-head"><span class="file">code/topo.sh</span><span class="lang">bash</span></div>
+<pre data-lines data-start="25"><code class="language-bash">topo_up() {
+	topo_down
+	ip netns add ch30nsr &amp;&amp; ip netns add ch30ns1 &amp;&amp; ip netns add ch30ns2 || return 1
+	ip link add ch30a type veth peer name ch30b || return 1
+	ip link add ch30c type veth peer name ch30d || return 1
+	ip link set ch30a netns ch30nsr; ip link set ch30c netns ch30nsr
+	ip link set ch30b netns ch30ns1; ip link set ch30d netns ch30ns2
+	for ns in "$R" "$N1" "$N2"; do $ns ip link set lo up; done
+	for i in ch30a ch30c; do
+		$R ip link set $i up
+		# af_packet only COPIES frames: without this the router netns'
+		# own kernel would also answer ARP and accept IP on the wires.
+		# tc ingress runs after packet sockets got their copy. The filter
+		# is a one-instruction classic BPF program "return 2" in
+		# direct-action mode: 2 = TC_ACT_SHOT = drop. (This kernel has no
+		# matchall classifier and no gact action, so no "action drop".)
+		$R tc qdisc add dev $i clsact
+		$R tc filter add dev $i ingress bpf da bytecode '1,6 0 0 2,'
+	done
+	$N1 ip addr add 10.30.1.2/24 dev ch30b; $N1 ip link set ch30b up
+	$N1 ip route add default via 10.30.1.1
+	$N2 ip addr add 10.30.2.2/24 dev ch30d; $N2 ip link set ch30d up
+	$N2 ip route add default via 10.30.2.1
+	$N2 ip addr add 10.30.99.1/32 dev lo          # a "remote network" behind ns2
+	return 0
+}</code></pre></div>
+    <div class="callout pitfall"><div class="callout-title">Pitfall: veth checksum offload</div><p>A veth with tx-checksumming on hands its peer packets whose UDP checksum field holds only the pseudo-header sum (the kernel's <code>CHECKSUM_PARTIAL</code>). An AF_PACKET socket sees that unfinished value, the router forwards it unchanged (routers do not touch L4), and the receiving kernel drops the datagram as corrupt. We saw exactly this in the first test run: <code>sink ch30d: 100 datagrams ... udp_cksum_ok=0</code>. Real NICs finish the checksum on the wire, so this is a veth-only trap. There is no <code>ethtool</code> binary here, so <code>vethtool.py</code> sends the same <code>SIOCETHTOOL</code>/<code>ETHTOOL_STXCSUM</code> request that <code>ethtool -K ch30b tx off</code> would.</p></div>
+
+    <!-- ============================================================ 5 -->
+    <h2 id="forwarding"><span class="sec-num">5</span>Stage 3: forwarding mechanics, one packet at a time</h2>
+    <p>Here is the whole per-packet path. Read it top to bottom: every early <code>return</code> is a packet that leaves the fast path.</p>
+    <div class="code-block"><div class="code-head"><span class="file">code/router.c</span><span class="lang">C</span></div>
+<pre data-lines data-start="412"><code class="language-c">static void
+route_one(struct worker *wk, uint16_t wire, struct rte_mbuf *m)
+{
+	struct rte_ether_hdr *eth = rte_pktmbuf_mtod(m, struct rte_ether_hdr *);
+	uint16_t et = rte_be_to_cpu_16(eth-&gt;ether_type);
+	struct rte_ipv4_hdr *ip;
+	struct rte_ether_addr mac;
+	struct nexthop nh;
+	uint32_t nhid;
+	uint16_t ihl, old_w, new_w;
+	rte_be32_t nhip;
+
+	/* 0. L2: a router only takes frames addressed to it (or bcast/mcast) */
+	if (unlikely(!rte_is_same_ether_addr(&amp;eth-&gt;dst_addr, &amp;my_mac[wire]) &amp;&amp;
+		     !rte_is_multicast_ether_addr(&amp;eth-&gt;dst_addr))) {
+		wk-&gt;st.l2_other++;
+		rte_pktmbuf_free(m);
+		return;
+	}
+	if (et == RTE_ETHER_TYPE_ARP) {
+		struct rte_arp_hdr *arp = (struct rte_arp_hdr *)(eth + 1);
+
+		if (rte_pktmbuf_data_len(m) &gt;= sizeof(*eth) + sizeof(*arp))
+			neigh_learn(&amp;wk-&gt;st, arp-&gt;arp_data.arp_sip,
+				    &amp;arp-&gt;arp_data.arp_sha, wire, true);   /* glean */
+		punt(wk, wire, m, C_ARP);          /* the kernel answers ARP */
+		return;
+	}
+	if (et != RTE_ETHER_TYPE_IPV4) {
+		punt(wk, wire, m, C_OTHER);
+		return;
+	}
+
+	/* 1. validate (RFC 1812 5.2.2): length, version, IHL, checksum */
+	ip = (struct rte_ipv4_hdr *)(eth + 1);
+	if (rte_pktmbuf_data_len(m) &lt; sizeof(*eth) + sizeof(*ip) ||
+	    (ip-&gt;version_ihl &gt;&gt; 4) != 4 ||
+	    (ihl = rte_ipv4_hdr_len(ip)) &lt; sizeof(*ip) ||
+	    rte_pktmbuf_data_len(m) &lt; sizeof(*eth) + ihl ||
+	    rte_be_to_cpu_16(ip-&gt;total_length) &lt; ihl ||
+	    rte_pktmbuf_pkt_len(m) &lt; sizeof(*eth) + rte_be_to_cpu_16(ip-&gt;total_length) ||
+	    rte_raw_cksum(ip, ihl) != 0xffff) {
+		wk-&gt;st.bad_ip++;
+		rte_pktmbuf_free(m);
+		return;
+	}
+
+	/* 2. for the router itself (or broadcast/multicast): the kernel's job */
+	if (is_for_me(ip-&gt;dst_addr)) {
+		punt(wk, wire, m, ip-&gt;next_proto_id == IPPROTO_ICMP ? C_ICMP : C_OTHER);
+		return;
+	}
+
+	/* stage 4 instrumentation: which lcore sees which test flow */
+	if (ip-&gt;next_proto_id == IPPROTO_UDP) {
+		struct rte_udp_hdr *u = (struct rte_udp_hdr *)((char *)ip + ihl);
+		uint16_t sp = rte_be_to_cpu_16(u-&gt;src_port) - 10000;
+
+		if (u-&gt;dst_port == rte_cpu_to_be_16(9000) &amp;&amp; sp &lt; 64)
+			wk-&gt;st.flowmask |= 1ULL &lt;&lt; sp;
+	}
+
+	/* 3. TTL: a packet that would leave with TTL 0 dies here */
+	if (ip-&gt;time_to_live &lt;= 1) {
+		icmp_error(wk, m, RTE_ICMP_TYPE_TTL_EXCEEDED, RTE_ICMP_CODE_TTL_EXCEEDED);
+		wk-&gt;st.ttl_exceeded++;
+		rte_pktmbuf_free(m);
+		return;
+	}
+
+	/* 4. longest-prefix match (ch18); nh_tbl[] is RCU-protected */
+	if (rte_lpm_lookup(lpm, rte_be_to_cpu_32(ip-&gt;dst_addr), &amp;nhid) != 0) {
+		icmp_error(wk, m, RTE_ICMP_TYPE_DEST_UNREACHABLE, RTE_ICMP_CODE_UNREACH_NET);
+		wk-&gt;st.no_route++;
+		rte_pktmbuf_free(m);
+		return;
+	}
+	nh = nh_tbl[nhid];
+	nhip = nh.gw ? nh.gw : ip-&gt;dst_addr;
+
+	/* 5. TTL-- and RFC 1624: TTL shares a 16-bit word with the protocol */
+	memcpy(&amp;old_w, &amp;ip-&gt;time_to_live, 2);
+	ip-&gt;time_to_live--;
+	memcpy(&amp;new_w, &amp;ip-&gt;time_to_live, 2);
+	ip-&gt;hdr_checksum = cap_cksum_adjust(ip-&gt;hdr_checksum, old_w, new_w);
+
+	/* 6. neighbour: rewrite MACs, or park the packet until ARP answers */
+	if (!neigh_lookup(nhip, &amp;mac)) {
+		pend_add(wk, nhip, nh.port, m);
+		return;
+	}
+	eth-&gt;dst_addr = mac;
+	eth-&gt;src_addr = my_mac[nh.port];
+	tx_enqueue(wk, nh.port, m);
+	wk-&gt;st.fwd++;
+}</code></pre></div>
+    <ol>
+      <li><strong>L2 check.</strong> A router accepts only frames addressed to its own MAC (or broadcast/multicast). With promiscuous mode on, anything else would otherwise be routed by accident.</li>
+      <li><strong>ARP</strong> is <em>gleaned</em> (the sender's IP and MAC go into the neighbour table, which is how the router learns its neighbours) and then punted: the kernel answers ARP for the router.</li>
+      <li><strong>Validation</strong> (RFC 1812 section 5.2.2): long enough, version 4, a sane header length, a total length that fits the frame, and a correct header checksum. The checksum test is cheap: the one's-complement sum of a valid header including its checksum field is 0xFFFF.</li>
+      <li><strong>For me?</strong> Packets to one of the router's addresses, and broadcast/multicast, go to the kernel. That is how ping, TCP and DHCP to the router work without a single line of TCP in our code.</li>
+      <li><strong>TTL.</strong> A packet arriving with TTL 1 would leave with TTL 0, so it dies here and the sender gets ICMP <em>time exceeded</em> (this is what makes <code>traceroute</code> work).</li>
+      <li><strong>LPM lookup.</strong> <code>rte_lpm_lookup()</code> returns a 24-bit next-hop index. Ours points into <code>nh_tbl[]</code>, which holds the output port and gateway (0 for a directly connected network, where the next hop is the destination itself). No match: ICMP <em>net unreachable</em>.</li>
+      <li><strong>TTL&minus;&minus; and checksum.</strong> Recomputing the whole 20-byte header checksum would work, but only one 16-bit word changed, so RFC 1624 lets us patch the old checksum instead.</li>
+      <li><strong>Neighbour and MAC rewrite.</strong> The next hop's MAC comes from the neighbour hash; the source MAC becomes the output port's MAC. No MAC known yet: park the packet (section 6).</li>
+    </ol>
+
+    <h3 id="rfc1624">The incremental checksum (RFC 1624)</h3>
+    <p>The IPv4 checksum is the one's complement of the one's-complement sum of the header's 16-bit words. TTL is the high byte of the word it shares with the protocol number (bytes 8 and 9). If one word changes from <em>m</em> to <em>m'</em>, RFC 1624 equation 3 gives the new checksum from the old one: <code>HC' = ~(~HC + ~m + m')</code>, with carries folded back in. One's-complement addition does not care about byte order, so we can feed it the words exactly as they sit in the packet:</p>
+    <div class="code-block"><div class="code-head"><span class="file">code/cap.h</span><span class="lang">C</span></div>
+<pre data-lines data-start="103"><code class="language-c">/* RFC 1624, eqn. 3:  HC' = ~(~HC + ~m + m')
+ * hc, old16 and new16 are taken exactly as stored in the packet (network
+ * order). One's-complement addition does not care about byte order as
+ * long as every operand uses the same one, so no swapping is needed. */
+static inline uint16_t
+cap_cksum_adjust(uint16_t hc, uint16_t old16, uint16_t new16)
+{
+	uint32_t s = (uint16_t)~hc;
+
+	s += (uint16_t)~old16;
+	s += new16;
+	s = (s &amp; 0xffff) + (s &gt;&gt; 16);    /* fold the carries back in */
+	s = (s &amp; 0xffff) + (s &gt;&gt; 16);
+	return (uint16_t)~s;
+}</code></pre></div>
+    <p>This is the same equation ch10 derived. RFC 1624 exists because the older shortcut from RFC 1141, <code>HC' = HC + m + ~m'</code>, can produce 0x0000 where the correct answer is 0xFFFF. Equation 3 never does.</p>
+
+    <div class="widget" id="w-fwd">
+      <div class="widget-head"><span class="widget-title">One packet through route_one(), predict then step</span><span class="badge">interactive</span></div>
+      <div class="widget-body">
+        <div class="controls fw-opts">
+          <label>TTL on arrival <select id="fw-ttl"><option value="64">64</option><option value="2">2</option><option value="1">1</option></select></label>
+          <label>destination <select id="fw-dst"><option value="10.30.2.2">10.30.2.2 (ns2)</option><option value="10.30.99.1">10.30.99.1 (via route)</option><option value="10.30.77.7">10.30.77.7 (no route)</option></select></label>
+          <label><input type="checkbox" id="fw-neigh" checked> next hop's MAC already known</label>
+        </div>
+        <svg viewBox="0 0 720 300" role="img" aria-label="Step-through of one IPv4 packet through the router: header fields, LPM, checksum arithmetic, neighbour table and output"></svg>
+      </div>
+    </div>
+
+    <h3 id="icmp-errors">ICMP errors</h3>
+    <p>When the router discards a packet for a reason the sender should know about, it sends an ICMP error to the packet's source: type 11 code 0 (TTL exceeded), type 3 code 0 (no route to the network), type 3 code 1 (the host did not answer ARP). The message carries the offending packet's IP header plus the first 8 bytes of its payload, which is enough for the sender to match it to a socket (the UDP ports are in those 8 bytes). Two rules from RFC 1812 keep this safe: never send an ICMP error about an ICMP error (or errors could ping-pong forever), and rate-limit them, because a flood of TTL=1 packets would otherwise turn the router into an amplifier. Our <code>icmp_error()</code> uses an srTCM meter as the rate limiter (about 100 errors per second per lcore) and sends the error back out of the port the packet came in on, to the MAC it came from.</p>
+    <div class="code-block"><div class="code-head"><span class="file">code/router.c</span><span class="lang">C</span></div>
+<pre data-lines data-start="254"><code class="language-c">/* ICMP error (RFC 792/1812): IP header + 8 bytes of the offending packet,
+ * sent back out the port it came in on, rate-limited by a meter. */
+static void
+icmp_error(struct worker *wk, struct rte_mbuf *orig, uint8_t type, uint8_t code)
+{
+	struct rte_ether_hdr *oeth = rte_pktmbuf_mtod(orig, struct rte_ether_hdr *);
+	struct rte_ipv4_hdr *oip = (struct rte_ipv4_hdr *)(oeth + 1);
+	uint16_t in = orig-&gt;port, qlen, olen;
+	struct rte_ether_hdr *eth;
+	struct rte_ipv4_hdr *ip;
+	struct rte_icmp_hdr *icmp;
+	struct rte_mbuf *m;
+
+	/* never answer an ICMP error with an ICMP error */
+	if (oip-&gt;next_proto_id == IPPROTO_ICMP) {
+		struct rte_icmp_hdr *oi = (struct rte_icmp_hdr *)
+			((char *)oip + rte_ipv4_hdr_len(oip));
+		if (oi-&gt;icmp_type != RTE_ICMP_TYPE_ECHO_REQUEST)
+			return;
+	}
+	if (in &gt;= NB_WIRE ||
+	    rte_meter_srtcm_color_blind_check(&amp;wk-&gt;icmperr, &amp;icmperr_prof,
+					      rte_rdtsc(), 64) == RTE_COLOR_RED) {
+		wk-&gt;st.icmp_err_limited++;
+		return;
+	}
+	m = rte_pktmbuf_alloc(pool);
+	if (m == NULL)
+		return;
+	olen = rte_ipv4_hdr_len(oip) + 8;
+	if (olen &gt; rte_be_to_cpu_16(oip-&gt;total_length))
+		olen = rte_be_to_cpu_16(oip-&gt;total_length);
+	qlen = sizeof(*ip) + sizeof(*icmp) + olen;
+	eth = (struct rte_ether_hdr *)rte_pktmbuf_append(m, sizeof(*eth) + qlen);
+	ip = (struct rte_ipv4_hdr *)(eth + 1);
+	icmp = (struct rte_icmp_hdr *)(ip + 1);
+	eth-&gt;dst_addr = oeth-&gt;src_addr;
+	eth-&gt;src_addr = my_mac[in];
+	eth-&gt;ether_type = rte_cpu_to_be_16(RTE_ETHER_TYPE_IPV4);
+	memset(ip, 0, sizeof(*ip));
+	ip-&gt;version_ihl = RTE_IPV4_VHL_DEF;
+	ip-&gt;type_of_service = 0xc0;                   /* internetwork control */
+	ip-&gt;total_length = rte_cpu_to_be_16(qlen);
+	ip-&gt;time_to_live = 64;
+	ip-&gt;next_proto_id = IPPROTO_ICMP;
+	ip-&gt;src_addr = rte_atomic_load_explicit(&amp;my_ip[in], rte_memory_order_relaxed);
+	ip-&gt;dst_addr = oip-&gt;src_addr;
+	ip-&gt;hdr_checksum = rte_ipv4_cksum(ip);
+	memset(icmp, 0, sizeof(*icmp));
+	icmp-&gt;icmp_type = type;
+	icmp-&gt;icmp_code = code;
+	memcpy(icmp + 1, oip, olen);
+	icmp-&gt;icmp_cksum = ~rte_raw_cksum(icmp, sizeof(*icmp) + olen);
+	tx_enqueue(wk, in, m);
+	wk-&gt;st.icmp_err_sent++;
+}</code></pre></div>
+
+    <!-- ============================================================ 6 -->
+    <h2 id="unresolved"><span class="sec-num">6</span>Stage 3: next hops without a MAC address</h2>
+    <p>The LPM says "send it to 10.30.2.2 on port 1", but the neighbour table has no MAC for 10.30.2.2 yet. This happens for the first packet to every neighbour, after a neighbour's entry expires, and for addresses where nobody lives at all. A router needs a policy:</p>
+    <div class="table-wrap">
+      <table class="compact">
+        <thead><tr><th>Policy</th><th>First packet</th><th>Cost</th><th>Used by</th></tr></thead>
+        <tbody>
+          <tr><td>Drop and send ARP</td><td>lost</td><td>nothing to store; the sender must retry</td><td>stage 2; many hardware routers for the "glean" case</td></tr>
+          <tr><td>Park up to N packets per next hop, flush on reply, give up after a timeout</td><td>delayed by one ARP round trip</td><td>a small table and timers; a cap per next hop or an ARP storm fills memory</td><td>Linux (<code>unres_qlen</code>), our router</td></tr>
+          <tr><td>Punt to the kernel</td><td>delayed, handled by the kernel</td><td>the kernel needs forwarding enabled and the slow path carries data traffic</td><td>some linux-cp setups</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>Our router parks up to 4 packets per next hop in a per-lcore table of 16 entries, sends an ARP request immediately, repeats it every 250 ms, flushes the packets as soon as the neighbour appears in the hash (ARP replies are gleaned by any lcore), and after 1 second sends ICMP host unreachable and frees them. Overflow and timeouts have their own counters, because a policy you cannot observe is a policy you cannot tune.</p>
+    <div class="code-block"><div class="code-head"><span class="file">code/router.c</span><span class="lang">C</span></div>
+<pre data-lines data-start="345"><code class="language-c">static void
+pend_check(struct worker *wk, uint64_t now)
+{
+	uint64_t hz = rte_get_timer_hz();
+	struct rte_ether_addr mac;
+	unsigned int i, k;
+
+	for (i = 0; i &lt; PEND_MAX; i++) {
+		struct pend *p = &amp;wk-&gt;pend[i];
+
+		if (!p-&gt;used)
+			continue;
+		if (neigh_lookup(p-&gt;ip, &amp;mac)) {          /* resolved: flush */
+			for (k = 0; k &lt; p-&gt;n; k++) {
+				struct rte_ether_hdr *eth =
+					rte_pktmbuf_mtod(p-&gt;m[k], struct rte_ether_hdr *);
+				eth-&gt;dst_addr = mac;
+				eth-&gt;src_addr = my_mac[p-&gt;port];
+				tx_enqueue(wk, p-&gt;port, p-&gt;m[k]);
+			}
+			wk-&gt;st.pend_flushed += p-&gt;n;
+			wk-&gt;st.fwd += p-&gt;n;
+			p-&gt;used = false;
+		} else if (now - p-&gt;t_first &gt; hz) {      /* 1 s: give up */
+			if (p-&gt;n)
+				icmp_error(wk, p-&gt;m[0], RTE_ICMP_TYPE_DEST_UNREACHABLE,
+					   RTE_ICMP_CODE_UNREACH_HOST);
+			for (k = 0; k &lt; p-&gt;n; k++)
+				rte_pktmbuf_free(p-&gt;m[k]);
+			wk-&gt;st.pend_timeout += p-&gt;n;
+			p-&gt;used = false;
+		} else if (now - p-&gt;t_arp &gt; hz / 4) {    /* retry ARP every 250 ms */
+			send_arp_request(wk, p-&gt;port, p-&gt;ip);
+			p-&gt;t_arp = now;
+		}
+	}
+}</code></pre></div>
+    <p>In the test, the first of 100 datagrams to 10.30.2.2 waits for ARP and is flushed (<code>pend_flushed=1</code>, and all 100 arrive), while the datagram to 10.30.2.77, where nobody answers, times out after one second (<code>pend_timeout=1</code>) and its sender gets type 3 code 1.</p>
+
+    <!-- ============================================================ 7 -->
+    <h2 id="exception"><span class="sec-num">7</span>Stage 3: the exception path, punt and inject</h2>
+    <p>Everything the fast path does not handle itself goes to the kernel: ARP, IPv4 addressed to the router, broadcast and multicast, and any non-IPv4 EtherType. That is the <span class="key-term">punt</span> path. The kernel's replies (ARP replies, echo replies, TCP SYN-ACKs) come out of the tap and are <span class="key-term">injected</span> unchanged on the matching wire: they already carry the right MACs, because the kernel's own ARP worked through the same tap. Try it:</p>
+    <div class="widget" id="w-exc">
+      <div class="widget-head"><span class="widget-title">Which path does each packet take?</span><span class="badge">interactive</span></div>
+      <div class="widget-body">
+        <svg viewBox="0 0 720 300" role="img" aria-label="Animated topology: ns1, wire port 0, data lcore, wire port 1, ns2, and taps to the kernel; packets of the chosen type move along their path"></svg>
+        <div class="stat-row">
+          <div class="stat"><div class="stat-label">fwd</div><div class="stat-value" id="ex-fwd">0</div></div>
+          <div class="stat"><div class="stat-label">punt</div><div class="stat-value" id="ex-punt">0</div></div>
+          <div class="stat"><div class="stat-label">inject</div><div class="stat-value" id="ex-inj">0</div></div>
+          <div class="stat"><div class="stat-label">icmp errors</div><div class="stat-value" id="ex-icmp">0</div></div>
+        </div>
+        <p class="w-note" id="ex-note">Pick a packet to send from ns1.</p>
+      </div>
+      <div class="controls ex-btns">
+        <button class="btn small" data-kind="arp" type="button">ARP who-has 10.30.1.1</button>
+        <button class="btn small" data-kind="ping" type="button">ping 10.30.1.1</button>
+        <button class="btn small" data-kind="tcp" type="button">TCP SYN to 10.30.1.1:8030</button>
+        <button class="btn small" data-kind="udp" type="button">UDP to 10.30.2.2</button>
+        <button class="btn small" data-kind="ttl1" type="button">UDP, TTL 1</button>
+        <button class="btn small" data-kind="noroute" type="button">UDP to 10.30.77.7</button>
+      </div>
+    </div>
+    <p>The tap side is polled only every 8th loop iteration (<code>TAP_POLL_EVERY</code>). A tap Rx poll is a <code>readv()</code> system call even when nothing is waiting, and a tap Tx is a <code>writev()</code> per packet: the measurements below show the idle tap polls alone take about 11% of the data lcore. Polling the exception path less often than the wires is the usual compromise between that cost and the latency of control traffic.</p>
+
+    <!-- ============================================================ 8 -->
+    <h2 id="nlsync"><span class="sec-num">8</span>Stage 3: copying the kernel's routes, under RCU</h2>
+    <p>The kernel is the source of truth for routes: an administrator types <code>ip route add</code>, a routing daemon (FRR, BIRD) installs what it learned, and the kernel adds a <em>connected</em> route whenever an address is put on an interface. The router mirrors all of it. A separate thread opens a <span class="key-term">netlink</span> socket (<code>NETLINK_ROUTE</code>), subscribes to the <code>RTMGRP_IPV4_ROUTE</code> multicast group, then asks for a dump of the current table. Every <code>RTM_NEWROUTE</code>/<code>RTM_DELROUTE</code> message carries the prefix, its length, the gateway and the output interface index. Routes in the main table whose output interface is one of our taps become LPM entries, with the tap mapped back to its wire port (<code>rte_eth_dev_info_get()</code> gives us each tap's <code>if_index</code>):</p>
+    <div class="code-block"><div class="code-head"><span class="file">code/router.c</span><span class="lang">C</span></div>
+<pre data-lines data-start="673"><code class="language-c">static void
+nl_handle(struct nlmsghdr *h)
+{
+	struct rtmsg *rt = NLMSG_DATA(h);
+	struct rtattr *a;
+	int len = RTM_PAYLOAD(h), oif = -1, w;
+	rte_be32_t dst = 0, gw = 0;
+	uint32_t table = rt-&gt;rtm_table;
+
+	if (rt-&gt;rtm_family != AF_INET)
+		return;
+	for (a = RTM_RTA(rt); RTA_OK(a, len); a = RTA_NEXT(a, len)) {
+		switch (a-&gt;rta_type) {
+		case RTA_DST:     memcpy(&amp;dst, RTA_DATA(a), 4); break;
+		case RTA_GATEWAY: memcpy(&amp;gw, RTA_DATA(a), 4); break;
+		case RTA_OIF:     memcpy(&amp;oif, RTA_DATA(a), 4); break;
+		case RTA_TABLE:   memcpy(&amp;table, RTA_DATA(a), 4); break;
+		}
+	}
+	/* only unicast routes of the main table that point at one of our taps */
+	if (table != RT_TABLE_MAIN || rt-&gt;rtm_type != RTN_UNICAST ||
+	    (w = oif_to_wire(oif)) &lt; 0)
+		return;
+	if (h-&gt;nlmsg_type == RTM_NEWROUTE)
+		route_add(rte_be_to_cpu_32(dst), rt-&gt;rtm_dst_len, w, gw, "kernel");
+	else
+		route_del(rte_be_to_cpu_32(dst), rt-&gt;rtm_dst_len);
+}</code></pre></div>
+    <p>The thread writes to the LPM while the data lcores read it, without any lock. That is safe because of how the pieces are built. <code>rte_lpm_add()</code> and <code>rte_lpm_delete()</code> update entries with single atomic stores, so a concurrent lookup sees either the old or the new next hop. What is <em>not</em> safe is reusing memory a reader may still hold: a reader may have just read next-hop index 2 from the LPM when we delete the route and give slot 2 to another route. <span class="key-term">RCU QSBR</span> (ch14) solves it: each data lcore reports a <em>quiescent state</em> once per loop ("I hold no references now"), and the writer frees the old next hop only after <code>rte_rcu_qsbr_synchronize()</code> has seen every reader pass one. <code>rte_lpm_rcu_qsbr_add()</code> attaches the same QSBR variable to the LPM, so the LPM's own tbl8 groups are recycled the same way.</p>
+    <div class="code-block"><div class="code-head"><span class="file">code/router.c</span><span class="lang">C</span></div>
+<pre data-lines data-start="630"><code class="language-c">static int
+route_del(uint32_t prefix, uint8_t depth)
+{
+	uint32_t i, nh = UINT32_MAX;
+	uint64_t t0;
+	char buf[96];
+	int ret = -ENOENT;
+
+	rte_spinlock_lock(&amp;rt_lock);
+	for (i = 0; i &lt; MAX_ROUTES; i++)
+		if (routes[i].used &amp;&amp; routes[i].prefix == prefix &amp;&amp; routes[i].depth == depth)
+			break;
+	if (i &lt; MAX_ROUTES) {
+		ret = rte_lpm_delete(lpm, prefix, depth);
+		route_str(&amp;routes[i], buf, sizeof(buf));
+		nh = routes[i].nh;
+		routes[i].used = false;
+	}
+	rte_spinlock_unlock(&amp;rt_lock);
+	if (nh == UINT32_MAX)
+		return ret;
+	/* the classic RCU sequence: unlink, wait for readers, then free */
+	t0 = rte_rdtsc();
+	rte_rcu_qsbr_synchronize(qsv, RTE_QSBR_THRID_INVALID);
+	nh_used[nh] = false;
+	printf("[route] del %s; next hop %u freed after a %.1f us grace period\n", buf, nh,
+	       (double)(rte_rdtsc() - t0) * 1e6 / rte_get_tsc_hz());
+	fflush(stdout);
+	return ret;
+}</code></pre></div>
+    <div class="widget" id="w-sync">
+      <div class="widget-head"><span class="widget-title">ip route add / del, from the kernel to the lcores</span><span class="badge">interactive</span></div>
+      <div class="widget-body">
+        <svg viewBox="0 0 720 260" role="img" aria-label="Control-plane sync: kernel route table, netlink message, sync thread, LPM table, next-hop array, and two reader lcores with their quiescent-state counters"></svg>
+      </div>
+    </div>
+    <p>The grace period measured in the test run was 1.2 microseconds, because both data lcores poll continuously and report a quiescent state on every loop. The netlink thread itself also teaches a lesson, which stage 5 runs into: see <a href="#dumpcap">section 13</a>.</p>
+
+    <!-- ============================================================ 9 -->
+    <h2 id="copp"><span class="sec-num">9</span>Stage 3: control-plane policing (CoPP)</h2>
+    <p>The punt path connects a fast path that can receive millions of packets per second to a kernel, and to a tap that costs a system call per packet. Anyone who can send the router packets can therefore try to drown its control plane: flood it with ARP requests, pings or TCP SYNs to the router address. <span class="key-term">Control-plane policing</span> puts a policer in front of the punt path, per class of traffic, so that a flood in one class can neither starve the kernel nor eat the data lcore's time. ch21's srTCM meter is exactly the right tool: each class gets a profile (CIR in bytes per second, CBS and EBS in bytes), each lcore gets its own meter state (a meter is not thread-safe), and red packets are dropped:</p>
+    <div class="code-block"><div class="code-head"><span class="file">code/router.c</span><span class="lang">C</span></div>
+<pre data-lines data-start="383"><code class="language-c">/* ================ the fast path ======================================== */
+static inline void
+punt(struct worker *wk, uint16_t wire, struct rte_mbuf *m, int cls)
+{
+	if (rte_atomic_load_explicit(&amp;copp_on, rte_memory_order_relaxed) &amp;&amp;
+	    rte_meter_srtcm_color_blind_check(&amp;wk-&gt;copp[cls], &amp;copp_prof[cls],
+			rte_rdtsc(), rte_pktmbuf_pkt_len(m)) == RTE_COLOR_RED) {
+		wk-&gt;st.copp_drop[cls]++;
+		rte_pktmbuf_free(m);
+		return;
+	}
+	wk-&gt;st.punt[cls]++;
+	tx_enqueue(wk, TAP(wire), m);
+}</code></pre></div>
+    <div class="table-wrap">
+      <table class="compact">
+        <thead><tr><th>Class</th><th>What</th><th class="num">CIR (B/s)</th><th class="num">CBS = EBS (B)</th><th>Roughly</th></tr></thead>
+        <tbody>
+          <tr><td>arp</td><td>every ARP frame</td><td class="num">6,000</td><td class="num">1,200</td><td>100 ARP/s, bursts of 20</td></tr>
+          <tr><td>icmp</td><td>ICMP to the router</td><td class="num">20,000</td><td class="num">4,000</td><td>~200 pings/s</td></tr>
+          <tr><td>other</td><td>TCP, UDP to the router, bcast/mcast, non-IP</td><td class="num">1,000,000</td><td class="num">65,536</td><td>enough for SSH and BGP</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>The test floods ARP requests for 10.30.1.1 from ns1 for one second (one Python process manages 1.1 to 1.6 million per second) while a separate stream of 1000 UDP datagrams crosses the router. It does this 5 times with CoPP on and 5 times with it off (<code>set copp off</code> in the shell), reading <code>/capstone/stats</code> before and after each round:</p>
+    <div class="terminal" data-copy><div class="term-bar"><span class="title">code/expected_output.txt</span></div>
+<pre>per 1-s flood round (5 rounds)                       CoPP on: median [min..max]      CoPP off: median [min..max]
+ARP requests sent by the flooder                 1,185,000 [1,127,100..1,195,600]   1,501,400 [1,369,200..1,555,300]
+frames the router received on wire 0             1,186,000 [1,112,289..1,196,602]       644,792 [507,403..652,597]
+frames the kernel dropped: af_packet ring full                    0 [0..15,811]       870,775 [741,004..911,508]
+ARP frames punted to the kernel (tap)                            199 [199..201]       644,151 [506,783..651,983]
+ARP frames dropped by the CoPP meter             1,184,801 [1,111,097..1,195,401]                         0 [0..0]
+kernel frames injected back (ARP replies)                        199 [199..201]          86,642 [83,712..96,080]
+% of the data lcore spent in tap syscalls                     10.7 [10.6..10.9]                41.5 [39.4..42.6]
+of 1000 UDP datagrams forwarded ns1-&gt;ns2                     1,000 [993..1,000]                   636 [614..713]</pre></div>
+    <p class="output-caption">Measured on this 4-core VM with software PMDs; median of 5 rounds, [min..max].</p>
+    <p>With CoPP the kernel receives 199 ARP requests per round (the CIR plus the initial bucket) and the data lcore keeps up with about 1.19 million flood frames per second; the stream survives (median 1000 of 1000, worst round 993). Without CoPP, every flood frame becomes a tap <code>writev()</code> plus an ARP reply to inject: tap I/O takes 41.5% of the lcore instead of 10.7%, the lcore can only drain about 645 thousand frames per second, the kernel drops the other 870 thousand at the af_packet socket ring (<code>imissed</code>), and the innocent stream loses over a third of its packets (median 636 of 1000) because it shares that ring. The lesson generalises: the slow path must be cheaper to protect than to overload.</p>
+    <div class="widget" id="w-copp">
+      <div class="widget-head"><span class="widget-title">CoPP under flood: where the data lcore's time goes</span><span class="badge">interactive</span></div>
+      <div class="widget-body">
+        <div class="ctl-grid">
+          <label>ARP flood <input type="range" id="cp-rate" min="0" max="2000" step="5" value="1185"><output id="cp-rate-o"></output></label>
+          <label>ARP CIR <input type="range" id="cp-cir" min="10" max="100000" step="10" value="100"><output id="cp-cir-o"></output></label>
+          <label><input type="checkbox" id="cp-on" checked> CoPP on</label>
+        </div>
+        <svg viewBox="0 0 720 210" role="img" aria-label="Stacked bar of the data lcore's cycles: tap polling, receiving the flood, punting to the kernel, and capacity left for forwarding; plus the af_packet drops"></svg>
+        <div class="stat-row">
+          <div class="stat"><div class="stat-label">received by lcore</div><div class="stat-value" id="cp-rx">0</div><div class="stat-unit">frames/s</div></div>
+          <div class="stat"><div class="stat-label">dropped in kernel ring</div><div class="stat-value" id="cp-miss">0</div><div class="stat-unit">frames/s</div></div>
+          <div class="stat"><div class="stat-label">punted to kernel</div><div class="stat-value" id="cp-punt">0</div><div class="stat-unit">/s</div></div>
+          <div class="stat"><div class="stat-label">forwarding headroom</div><div class="stat-value" id="cp-left">0</div><div class="stat-unit">kpps</div></div>
+        </div>
+        <p class="w-note" id="cp-note"></p>
+      </div>
+    </div>
+    <p>The widget is a cost model calibrated from the measured rounds, not a simulation. Tap polling takes 10.7% of the 2.7 GHz lcore (CoPP-on median). The remaining 89.3% (2.41 billion cycles/s) received 1.19 million frames/s with CoPP on and almost no ring drops, so one af_packet frame costs at most about 2,000 cycles to receive and handle. With CoPP off the same budget drained only 645 thousand frames/s, about 3,700 cycles each, so a frame punted to the tap (and its injected reply) costs about 1,700 extra cycles. Move the sliders to the measured points (1,185 kpps with CoPP on, 1,500 kpps with it off) and compare with the table. The 199 punts per round are the meter at work: 42-byte ARP frames, CIR 6,000 B/s gives 143 per second, plus 2,400 bytes of initial bucket (CBS + EBS) gives 57 more.</p>
+    <div class="callout warning"><div class="callout-title">What CoPP cannot do</div><p>The meter runs after the frame has been received, so it protects the kernel and the lcore's tap time, not the receive path itself. The model shows it: push the flood past about 1.2 million frames/s with CoPP on and the ring overflows anyway. That happened in an earlier run of the same script, when the Python flooder reached 1.21 to 1.25 million frames/s in two rounds: with CoPP on, the stream lost 13% and 20% of its packets in those rounds. Against floods that exceed what the data path can receive, you need filtering earlier: in the NIC with rte_flow drop rules (ch20), in XDP, or upstream. This is also why the acceptance test compares CoPP on with CoPP off instead of demanding a fixed delivery rate.</p></div>
+
+    <!-- ============================================================ 10 -->
+    <h2 id="coexist"><span class="sec-num">10</span>Other ways to live next to the kernel</h2>
+    <p>A tap exception path is the most portable design, and the slowest one for the kernel side. These are the alternatives you will meet, all documented in the DPDK guides:</p>
+    <div class="table-wrap">
+      <table class="compact">
+        <thead><tr><th>Option</th><th>How it works</th><th>Here?</th></tr></thead>
+        <tbody>
+          <tr><td>tap <code>remote=</code>, <code>persist</code></td><td><code>remote=eth1</code> gives the tap the remote interface's MAC and redirects that interface's traffic into the tap with TC rules (capture of a non-DPDK interface). <code>persist</code> keeps the tap interface after the application exits, so kernel configuration survives restarts.</td><td>described; ch30 uses plain taps</td></tr>
+          <tr><td><code>virtio_user</code> + vhost-net</td><td>An exception path through the kernel's vhost-net module: much cheaper than tap read/write syscalls (<span class="src-path">doc/guides/howto/virtio_user_as_exception_path.rst</span>).</td><td>no: <code>/dev/vhost-net</code> is absent</td></tr>
+          <tr><td>Bifurcated NIC (mlx5)</td><td>The NIC itself splits traffic: rte_flow rules send selected flows to DPDK queues; everything else stays with the kernel driver on the same port (<span class="src-path">doc/guides/howto/flow_bifurcation.rst</span>). <code>rte_flow_isolate()</code> lets an application say "only my rules' traffic comes to me".</td><td>no hardware; rte_flow isolate fails on tap (ch20)</td></tr>
+          <tr><td>AF_XDP</td><td>An XDP program in the kernel driver redirects chosen packets to a user-space socket and passes the rest up the stack. Devargs <code>xdp_prog=</code> (your own program), <code>busy_budget=</code>, <code>force_copy=</code>, <code>use_cni=</code> (<span class="src-path">doc/guides/nics/af_xdp.rst</span>).</td><td>works on veths here in copy mode (ch9); not used in ch30</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="widget" id="w-choose">
+      <div class="widget-head"><span class="widget-title">Which kernel-coexistence design fits?</span><span class="badge">interactive</span></div>
+      <div class="widget-body"><div class="ch-q"></div><div class="ch-a" aria-live="polite"></div></div>
+    </div>
+
+    <!-- ============================================================ 11 -->
+    <h2 id="stage3-run"><span class="sec-num">11</span>Stage 3: running the acceptance tests</h2>
+    <p><code>run.sh</code> starts the router with its shell on a FIFO, so the script can type commands between tests. Seven tests cover the paths above:</p>
+    <div class="terminal" data-copy><div class="term-bar"><span class="title">code/expected_output.txt</span></div>
+<pre><span class="hl">################ Stage 3: the two-port router next to the kernel</span>
+<span class="prompt">$ </span><span class="cmd">topo_up   # netns ch30nsr/ch30ns1/ch30ns2, veths ch30a-ch30b, ch30c-ch30d (see topo.sh)</span>
+<span class="prompt">$ </span><span class="cmd">ip netns exec ch30ns1 python3 -I vethtool.py ch30b off; ip netns exec ch30ns2 python3 -I vethtool.py ch30d off</span>
+ch30b: tx-checksumming on -&gt; off
+ch30d: tx-checksumming on -&gt; off
+<span class="prompt">$ </span><span class="cmd">ip netns exec ch30nsr ./router -l 0-1 --no-pci --no-huge -m 256 --file-prefix=ch30-rt --vdev=net_af_packet0,iface=ch30a,ignore_outgoing=1 --vdev=net_af_packet1,iface=ch30c,ignore_outgoing=1 --vdev=net_tap0,iface=ch30tap0,mac=&lt;wire MAC&gt; --vdev=net_tap1,iface=ch30tap1,mac=&lt;wire MAC&gt; -- --ip0 10.30.1.1 --ip1 10.30.2.1  &lt; $TMP/ctl &amp;</span>
+<span class="hl">--- T1 ping the router's address (served by the kernel through the tap)</span>
+<span class="prompt">$ </span><span class="cmd">ip netns exec ch30ns1 python3 -I icmp_ping.py 10.30.1.1 3</span>
+echo reply seq=1 from 10.30.1.1 ttl=64 rtt=229 us icmp_cksum=ok
+echo reply seq=2 from 10.30.1.1 ttl=64 rtt=104 us icmp_cksum=ok
+echo reply seq=3 from 10.30.1.1 ttl=64 rtt=97 us icmp_cksum=ok
+icmp_ping: 3 sent, 3 received, median rtt 104 us
+<span class="hl">--- T2 100 UDP datagrams ns1 -&gt; ns2 through the fast path</span>
+<span class="prompt">$ </span><span class="cmd">ip netns exec ch30ns2 python3 -I sink.py ch30d 9000 3 --expect 100 &amp;</span>
+<span class="prompt">$ </span><span class="cmd">ip netns exec ch30ns1 python3 -I udp_client.py 10.30.2.2 9000 100 --no-reply --gap 0.001</span>
+udp_client: sent 100 x 32 B to 10.30.2.2:9000 (ttl 64, 1 flow(s)), not waiting for replies
+sink ch30d: 100 datagrams to port 9000, ip_cksum_ok=100 udp_cksum_ok=100 ttl=[63] flows=1
+sink ch30d: L2 fe:ab:1c:17:e1:f2 -&gt; 06:b7:1e:b1:5f:34
+<span class="ok">sink ch30d: expect 100 with TTL 63 and valid checksums: PASS</span>
+<span class="hl">--- T3 TTL=1 -&gt; ICMP time exceeded; T4 no route -&gt; net unreachable; T5 dead host -&gt; host unreachable</span>
+<span class="prompt">$ </span><span class="cmd">ip netns exec ch30ns1 python3 -I udp_client.py 10.30.2.2 9000 1 --no-reply --ttl 1 --icmp</span>
+udp_client: sent 1 x 32 B to 10.30.2.2:9000 (ttl 1, 1 flow(s)), not waiting for replies
+udp_client: ICMP type 11 code 0 (time exceeded (TTL)) from 10.30.1.1 about a datagram to 10.30.2.2
+udp_client: 1 ICMP error(s) received
+<span class="prompt">$ </span><span class="cmd">ip netns exec ch30ns1 python3 -I udp_client.py 10.30.77.7 9000 1 --no-reply --icmp</span>
+udp_client: sent 1 x 32 B to 10.30.77.7:9000 (ttl 64, 1 flow(s)), not waiting for replies
+udp_client: ICMP type 3 code 0 (net unreachable) from 10.30.1.1 about a datagram to 10.30.77.7
+udp_client: 1 ICMP error(s) received
+<span class="prompt">$ </span><span class="cmd">ip netns exec ch30ns1 python3 -I udp_client.py 10.30.2.77 9000 1 --no-reply --icmp --timeout 2</span>
+udp_client: sent 1 x 32 B to 10.30.2.77:9000 (ttl 64, 1 flow(s)), not waiting for replies
+udp_client: ICMP type 3 code 1 (host unreachable) from 10.30.1.1 about a datagram to 10.30.2.77
+udp_client: 1 ICMP error(s) received
+<span class="hl">--- T6 TCP to the router's address is served by the kernel</span>
+<span class="prompt">$ </span><span class="cmd">ip netns exec ch30nsr python3 -I tcp_check.py serve 8030 3 &amp;</span>
+<span class="prompt">$ </span><span class="cmd">ip netns exec ch30ns1 python3 -I tcp_check.py connect 10.30.1.1 8030</span>
+tcp_check: connected to 10.30.1.1:8030 in 3.1 ms, got: 'hello from the Linux kernel next to the router'
+<span class="hl">--- T7 netlink sync: a kernel route appears in, and leaves, the LPM</span>
+<span class="prompt">$ </span><span class="cmd">ip netns exec ch30ns1 python3 -I udp_client.py 10.30.99.1 9000 1 --no-reply --icmp     # before</span>
+udp_client: sent 1 x 32 B to 10.30.99.1:9000 (ttl 64, 1 flow(s)), not waiting for replies
+udp_client: ICMP type 3 code 0 (net unreachable) from 10.30.1.1 about a datagram to 10.30.99.1
+udp_client: 1 ICMP error(s) received
+<span class="prompt">$ </span><span class="cmd">ip netns exec ch30nsr ip route add 10.30.99.0/24 via 10.30.2.2 dev ch30tap1</span>
+<span class="prompt">$ </span><span class="cmd">ip netns exec ch30ns1 python3 -I udp_client.py 10.30.99.1 9000 1 --no-reply --icmp     # with the route</span>
+udp_client: sent 1 x 32 B to 10.30.99.1:9000 (ttl 64, 1 flow(s)), not waiting for replies
+udp_client: ICMP type 3 code 3 (port unreachable) from 10.30.99.1 about a datagram to 10.30.99.1
+udp_client: 1 ICMP error(s) received
+<span class="prompt">$ </span><span class="cmd">ip netns exec ch30nsr ip route del 10.30.99.0/24</span>
+<span class="prompt">$ </span><span class="cmd">ip netns exec ch30ns1 python3 -I udp_client.py 10.30.99.1 9000 1 --no-reply --icmp     # after</span>
+udp_client: sent 1 x 32 B to 10.30.99.1:9000 (ttl 64, 1 flow(s)), not waiting for replies
+udp_client: ICMP type 3 code 0 (net unreachable) from 10.30.1.1 about a datagram to 10.30.99.1
+udp_client: 1 ICMP error(s) received
+<span class="prompt">$ </span><span class="cmd">python3 -I tel.py ch30-rt /capstone/routes</span>
+{"/capstone/routes": ["10.30.1.0/24 dev port 0 (kernel)", "10.30.2.0/24 dev port 1 (kernel)"]}
+<span class="hl">--- router output</span>
+<span class="dim">EAL: Detected CPU lcores: 4</span>
+<span class="dim">EAL: Detected NUMA nodes: 1</span>
+<span class="dim">EAL: Detected static linkage of DPDK</span>
+<span class="dim">EAL: Multi-process socket /var/run/dpdk/ch30-rt/mp_socket</span>
+<span class="dim">EAL: Selected IOVA mode 'VA'</span>
+port 0: 10.30.1.1 mac 56:0E:E4:40:32:89, exception path port 2 = kernel if ch30tap0
+port 1: 10.30.2.1 mac FE:AB:1C:17:E1:F2, exception path port 3 = kernel if ch30tap1
+router: 1 data lcore(s), 1 queue(s) per port, CoPP on
+READY
+[nl] netlink sync thread registered as lcore 2 (multi-process is now disabled)
+[route] add 10.30.1.0/24 dev port 0 (kernel)
+[route] add 10.30.2.0/24 dev port 1 (kernel)
+[neigh] 10.30.1.2 is at 2A:D0:B4:CE:0C:97 on port 0
+[neigh] 10.30.2.2 is at 06:B7:1E:B1:5F:34 on port 1
+[route] add 10.30.99.0/24 via 10.30.2.2 port 1 (kernel)
+[route] del 10.30.99.0/24 via 10.30.2.2 port 1 (kernel); next hop 2 freed after a 1.2 us grace period
+show routes
+[shell] route 10.30.1.0/24 dev port 0 (kernel)
+[shell] route 10.30.2.0/24 dev port 1 (kernel)
+show neigh
+[shell] neigh 10.30.1.2 2A:D0:B4:CE:0C:97 port 0
+[shell] neigh 10.30.2.2 06:B7:1E:B1:5F:34 port 1
+show stats
+[shell] rx_wire=117 fwd=102 l2_other=0 bad_ip=0 ttl_exceeded=1 no_route=3 icmp_err_sent=5 tx_drop=0
+[shell] punt arp/icmp/other=3/3/4 copp_drop=0/0/0 inject=9 copp=on
+[shell] wire0 ipackets=115 imissed=0 opackets=15
+[shell] wire1 ipackets=2 imissed=0 opackets=106
+[shell] neigh_learn=2 arp_req=5 pend_queued=2 pend_flushed=1 pend_timeout=1 pend_overflow=0
+quit
+final: rx_wire=117 fwd=102 l2_other=0 bad_ip=0 ttl_exceeded=1 no_route=3 icmp_err_sent=5 tx_drop=0
+final: punt arp/icmp/other=3/3/4 copp_drop=0/0/0 inject=9 copp=on
+final: wire0 ipackets=115 imissed=0 opackets=15
+final: wire1 ipackets=2 imissed=0 opackets=106
+final: neigh_learn=2 arp_req=5 pend_queued=2 pend_flushed=1 pend_timeout=1 pend_overflow=0
+<span class="hl">--- acceptance</span>
+<span class="ok">  [PASS] T1 3 pings to 10.30.1.1 answered (kernel, via tap)</span>
+<span class="ok">  [PASS] T2 100/100 arrive in ns2 with TTL 63 and valid IP+UDP checksums</span>
+<span class="ok">  [PASS] T2+T5 parked packets: 10.30.2.2 resolved and flushed, 10.30.2.77 timed out</span>
+<span class="ok">  [PASS] T3 TTL=1 -&gt; ICMP time exceeded from 10.30.1.1</span>
+<span class="ok">  [PASS] T4 10.30.77.7 -&gt; ICMP net unreachable</span>
+<span class="ok">  [PASS] T5 10.30.2.77 (no ARP reply) -&gt; host unreachable after 1 s</span>
+<span class="ok">  [PASS] T6 TCP connect to 10.30.1.1:8030 served by the kernel</span>
+<span class="ok">  [PASS] T7 before: net unreachable; with route: delivered (ns2 port unreachable); after: net unreachable</span>
+<span class="ok">  [PASS] T7 route freed after an RCU grace period</span></pre></div>
+    <p class="output-caption">Read the router's own counters against the tests: 3 ARP and 3 ICMP frames punted (T1), <code>fwd=102</code> (100 datagrams of T2, one through the 10.30.99.0/24 route in T7, and one ns2 port-unreachable reply routed back to ns1), <code>no_route=3</code> (T4 and two T7 probes), 5 ICMP errors sent (T3, T4, T5 and the two T7 "before/after" probes). <code>dumpcap</code>, <code>proc-info</code> or any secondary will be refused by this primary; section 13 explains why.</p>
+
+    <!-- ============================================================ 12 -->
+    <h2 id="stage4"><span class="sec-num">12</span>Stage 4: scaling out to two cores</h2>
+    <p>One lcore forwards everything in stages 1 to 3. To use two, each port needs two queues, and something must decide which packet goes to which queue. On a NIC that is RSS (ch15). <code>net_af_packet</code> can do the same with Linux <span class="key-term">packet fanout</span>: <code>qpairs=2,fanout_mode=hash</code> opens two sockets in one fanout group, and the kernel spreads frames over them by its flow hash, so every packet of a flow lands on the same queue. That property matters: it keeps per-flow order and means no flow state is ever touched by two lcores.</p>
+    <figure class="diagram">
+      <svg viewBox="0 0 720 200" role="img" aria-labelledby="f-fan-t">
+        <title id="f-fan-t">Fanout: the kernel hashes each flow on ch30a to socket 0 or 1; lcore 1 owns queue 0 of every port, lcore 2 owns queue 1; both read the same LPM and neighbour hash</title>
+        <rect class="svg-box c4" x="10" y="70" width="110" height="60"/>
+        <text class="svg-label center bold" x="65" y="96">ch30a</text>
+        <text class="svg-label center small" x="65" y="114">kernel flow hash</text>
+        <rect class="svg-box c5" x="170" y="40" width="120" height="34"/>
+        <text class="svg-label center small" x="230" y="61">socket / queue 0</text>
+        <rect class="svg-box c5" x="170" y="126" width="120" height="34"/>
+        <text class="svg-label center small" x="230" y="147">socket / queue 1</text>
+        <path class="svg-arrow c3" d="M120,90 L166,60"/>
+        <path class="svg-arrow c3" d="M120,110 L166,140"/>
+        <rect class="svg-box c1" x="340" y="34" width="120" height="46"/>
+        <text class="svg-label center bold" x="400" y="62">lcore 1</text>
+        <rect class="svg-box c1" x="340" y="120" width="120" height="46"/>
+        <text class="svg-label center bold" x="400" y="148">lcore 2</text>
+        <path class="svg-arrow c5" d="M290,57 L336,57"/>
+        <path class="svg-arrow c5" d="M290,143 L336,143"/>
+        <rect class="svg-box c2" x="520" y="20" width="190" height="70"/>
+        <text class="svg-label center small" x="615" y="42">LPM (RCU QSBR,</text>
+        <text class="svg-label center small" x="615" y="58">one reader id per lcore)</text>
+        <text class="svg-label center small" x="615" y="76">read-only for lcores</text>
+        <rect class="svg-box c2" x="520" y="110" width="190" height="70"/>
+        <text class="svg-label center small" x="615" y="132">neighbour rte_hash</text>
+        <text class="svg-label center small" x="615" y="148">RW_CONCURRENCY_LF</text>
+        <text class="svg-label center small" x="615" y="164">+ MULTI_WRITER_ADD</text>
+        <path class="svg-arrow c2 dashed" d="M460,57 L516,55"/>
+        <path class="svg-arrow c2 dashed" d="M460,143 L516,145"/>
+        <path class="svg-arrow c2 dashed" d="M460,64 L516,135"/>
+        <path class="svg-arrow c2 dashed" d="M460,136 L516,70"/>
+      </svg>
+      <figcaption><span class="fig-num"></span>Stage 4. The kernel's flow hash plays the role of RSS: a flow always lands on the same socket, so on the same lcore. The shared tables are read lock-free by both lcores.</figcaption>
+    </figure>
+    <p>Because stage 3 was written for N lcores from the start (per-lcore stats, meters, parked-packet tables and Tx buffers; queue <em>q</em> of every port owned by one lcore; one RCU reader id per lcore), the stage 4 diff is tiny. <code>router_mq.c</code> is two lines, and the rest is the <code>ROUTER_MQ</code> blocks in <code>router.c</code>:</p>
+    <div class="code-block"><div class="code-head"><span class="file">code/router.c</span><span class="lang">C</span></div>
+<pre data-lines data-start="1064"><code class="language-c">	struct rte_hash_parameters hp = {
+		.name = "neigh", .entries = 2 * NEIGH_MAX, .key_len = sizeof(rte_be32_t),
+		.hash_func = rte_jhash, .socket_id = (int)rte_socket_id(),
+		/* readers never block, writers never wait for readers */
+		.extra_flag = RTE_HASH_EXTRA_FLAGS_RW_CONCURRENCY_LF
+#ifdef ROUTER_MQ
+			/* stage 4: every data lcore learns neighbours */
+			| RTE_HASH_EXTRA_FLAGS_MULTI_WRITER_ADD
+#endif
+	};</code></pre></div>
+    <p>The neighbour table already used <code>RTE_HASH_EXTRA_FLAGS_RW_CONCURRENCY_LF</code>: readers never block and never retry for long. With two lcores both gleaning ARP, there are now two writers, so <code>MULTI_WRITER_ADD</code> is added. The MAC inside an entry is published with a single 64-bit atomic store (bit 63 marks "resolved"), so a reader never sees half a MAC. The test sends 1000 datagrams in 40 flows (source ports 10000 to 10039), and each lcore records which test flows it saw:</p>
+    <div class="terminal" data-copy><div class="term-bar"><span class="title">code/expected_output.txt</span></div>
+<pre><span class="hl">################ Stage 4: scale-out, af_packet fanout qpairs=2, 2 data lcores</span>
+<span class="prompt">$ </span><span class="cmd">ip netns exec ch30nsr ./router_mq -l 0-2 --no-pci --no-huge -m 256 --file-prefix=ch30-mq --vdev=net_af_packet0,iface=ch30a,qpairs=2,fanout_mode=hash,ignore_outgoing=1 --vdev=net_af_packet1,iface=ch30c,qpairs=2,fanout_mode=hash,ignore_outgoing=1 --vdev=net_tap0,iface=ch30tap0,mac=&lt;wire MAC&gt; --vdev=net_tap1,iface=ch30tap1,mac=&lt;wire MAC&gt; -- --ip0 10.30.1.1 --ip1 10.30.2.1  &lt; $TMP/ctl &amp;</span>
+<span class="prompt">$ </span><span class="cmd">ip netns exec ch30ns1 python3 -I icmp_ping.py 10.30.1.1 2</span>
+echo reply seq=1 from 10.30.1.1 ttl=64 rtt=248 us icmp_cksum=ok
+echo reply seq=2 from 10.30.1.1 ttl=64 rtt=100 us icmp_cksum=ok
+icmp_ping: 2 sent, 2 received, median rtt 248 us
+<span class="prompt">$ </span><span class="cmd">ip netns exec ch30ns2 python3 -I sink.py ch30d 9000 4 --expect 1000 &amp;</span>
+<span class="prompt">$ </span><span class="cmd">ip netns exec ch30ns1 python3 -I udp_client.py 10.30.2.2 9000 1000 --no-reply --flows 40 --sport 10000 --gap 0.0005</span>
+udp_client: sent 1000 x 32 B to 10.30.2.2:9000 (ttl 64, 40 flow(s)), not waiting for replies
+sink ch30d: 1000 datagrams to port 9000, ip_cksum_ok=1000 udp_cksum_ok=1000 ttl=[63] flows=40
+sink ch30d: L2 fe:08:2b:61:96:ad -&gt; 3a:7c:3d:4e:e2:67
+<span class="ok">sink ch30d: expect 1000 with TTL 63 and valid checksums: PASS</span>
+<span class="prompt">$ </span><span class="cmd">python3 -I tel.py ch30-mq /capstone/stats</span>
+{"/capstone/stats": {"rx_wire": 1004, "fwd": 1000, "inject": 3, "ttl_exceeded": 0, "no_route": 0, "tx_drop": 0, "punt_arp": 2, "copp_drop_arp": 0, "punt_icmp": 2, "copp_drop_icmp": 0, "punt_other": 0, "copp_drop_other": 0, "wire0_imissed": 0, "wire1_imissed": 0, "cyc_tap": 6864657198, "cyc_per_pkt_mean": 1075, "cyc_per_pkt_p50": 1024, "cyc_per_pkt_p99": 4096, "tsc_hz": 2700000000, "copp": "on", "lcore1": {"rx_wire": 600, "fwd": 600}, "lcore2": {"rx_wire": 404, "fwd": 400}}}
+<span class="hl">--- router_mq output</span>
+<span class="dim">EAL: Detected CPU lcores: 4</span>
+<span class="dim">EAL: Detected NUMA nodes: 1</span>
+<span class="dim">EAL: Detected static linkage of DPDK</span>
+<span class="dim">EAL: Multi-process socket /var/run/dpdk/ch30-mq/mp_socket</span>
+<span class="dim">EAL: Selected IOVA mode 'VA'</span>
+port 0: 10.30.1.1 mac 4E:A9:74:3A:14:5F, exception path port 2 = kernel if ch30tap0
+port 1: 10.30.2.1 mac FE:08:2B:61:96:AD, exception path port 3 = kernel if ch30tap1
+router: 2 data lcore(s), 2 queue(s) per port, CoPP on
+READY
+[nl] netlink sync thread registered as lcore 3 (multi-process is now disabled)
+[route] add 10.30.1.0/24 dev port 0 (kernel)
+[route] add 10.30.2.0/24 dev port 1 (kernel)
+[neigh] 10.30.1.2 is at B2:11:9B:8E:BB:16 on port 0
+[neigh] 10.30.2.2 is at 3A:7C:3D:4E:E2:67 on port 1
+show stats
+[shell] rx_wire=1004 fwd=1000 l2_other=0 bad_ip=0 ttl_exceeded=0 no_route=0 icmp_err_sent=0 tx_drop=0
+[shell] punt arp/icmp/other=2/2/0 copp_drop=0/0/0 inject=3 copp=on
+[shell] wire0 ipackets=1003 imissed=0 opackets=3
+[shell] wire1 ipackets=1 imissed=0 opackets=1001
+[shell] neigh_learn=2 arp_req=1 pend_queued=1 pend_flushed=1 pend_timeout=0 pend_overflow=0
+[shell] lcore1 (queue 0): rx_wire=600 fwd=600 test_flows=24
+[shell] lcore2 (queue 1): rx_wire=404 fwd=400 test_flows=16
+[shell] test flows seen by more than one lcore: 0
+quit
+final: rx_wire=1004 fwd=1000 l2_other=0 bad_ip=0 ttl_exceeded=0 no_route=0 icmp_err_sent=0 tx_drop=0
+final: punt arp/icmp/other=2/2/0 copp_drop=0/0/0 inject=3 copp=on
+final: wire0 ipackets=1003 imissed=0 opackets=3
+final: wire1 ipackets=1 imissed=0 opackets=1001
+final: neigh_learn=2 arp_req=1 pend_queued=1 pend_flushed=1 pend_timeout=0 pend_overflow=0
+final: lcore1 (queue 0): rx_wire=600 fwd=600 test_flows=24
+final: lcore2 (queue 1): rx_wire=404 fwd=400 test_flows=16
+final: test flows seen by more than one lcore: 0
+<span class="hl">--- acceptance</span>
+<span class="ok">  [PASS] 1000/1000 datagrams of 40 flows arrive with TTL 63 and valid checksums</span>
+<span class="ok">  [PASS] both data lcores forwarded traffic</span>
+<span class="ok">  [PASS] every test flow stayed on one lcore (flows seen by more than one lcore: 0)</span></pre></div>
+    <p class="output-caption">24 flows on lcore 1, 16 on lcore 2, none on both. The split is the kernel's hash, not ours, so it will not be 50/50 (and it is not the Toeplitz hash a NIC would use; ch15).</p>
+
+    <!-- ============================================================ 13 -->
+    <h2 id="stage5"><span class="sec-num">13</span>Stage 5: operating and loading the router</h2>
+    <p>A router you cannot watch is a router you cannot run. Stage 5 (<code>ops_and_load.sh</code>) adds no new forwarding code; it exercises the observability already built in: a telemetry endpoint, a pdump server for <code>dpdk-dumpcap</code>, the shell, and logging.</p>
+    <h3 id="telemetry">Telemetry and the shell (ch13, ch11)</h3>
+    <p><code>/capstone/stats</code> returns the summed counters, the CoPP state, the cost per packet and one sub-dictionary per data lcore; <code>/capstone/routes</code> returns the route list as an array of strings. Callbacks run in the telemetry thread, so they only read counters and take the route table's spinlock (a writer-side lock, never touched by the data lcores).</p>
+    <div class="code-block"><div class="code-head"><span class="file">code/router.c</span><span class="lang">C</span></div>
+<pre data-lines data-start="833"><code class="language-c">static int
+tel_stats(const char *cmd __rte_unused, const char *p __rte_unused, struct rte_tel_data *d)
+{
+	struct wstats t;
+	unsigned int q, c;
+	char name[32];
+
+	sum_stats(&amp;t);
+	rte_tel_data_start_dict(d);
+	rte_tel_data_add_dict_uint(d, "rx_wire", t.rx_wire);
+	rte_tel_data_add_dict_uint(d, "fwd", t.fwd);
+	rte_tel_data_add_dict_uint(d, "inject", t.rx_tap);
+	rte_tel_data_add_dict_uint(d, "ttl_exceeded", t.ttl_exceeded);
+	rte_tel_data_add_dict_uint(d, "no_route", t.no_route);
+	rte_tel_data_add_dict_uint(d, "tx_drop", t.tx_drop);
+	for (c = 0; c &lt; C_NUM; c++) {
+		snprintf(name, sizeof(name), "punt_%s", cls_name[c]);
+		rte_tel_data_add_dict_uint(d, name, t.punt[c]);
+		snprintf(name, sizeof(name), "copp_drop_%s", cls_name[c]);
+		rte_tel_data_add_dict_uint(d, name, t.copp_drop[c]);
+	}
+	for (q = 0; q &lt; NB_WIRE; q++) {
+		struct rte_eth_stats es;
+
+		if (rte_eth_stats_get(q, &amp;es) == 0) {
+			snprintf(name, sizeof(name), "wire%u_imissed", q);
+			rte_tel_data_add_dict_uint(d, name, es.imissed);
+		}
+	}
+	rte_tel_data_add_dict_uint(d, "cyc_tap", t.cyc_tap);
+	rte_tel_data_add_dict_uint(d, "cyc_per_pkt_mean",
+				   t.pkts_proc ? t.cyc_proc / t.pkts_proc : 0);
+	rte_tel_data_add_dict_uint(d, "cyc_per_pkt_p50", hist_pct(&amp;t, 0.50));
+	rte_tel_data_add_dict_uint(d, "cyc_per_pkt_p99", hist_pct(&amp;t, 0.99));
+	rte_tel_data_add_dict_uint(d, "tsc_hz", rte_get_tsc_hz());
+	rte_tel_data_add_dict_string(d, "copp",
+		rte_atomic_load_explicit(&amp;copp_on, rte_memory_order_relaxed) ? "on" : "off");
+	for (q = 0; q &lt; nq; q++) {
+		struct rte_tel_data *l = rte_tel_data_alloc();
+
+		if (l == NULL)
+			continue;
+		rte_tel_data_start_dict(l);
+		rte_tel_data_add_dict_uint(l, "rx_wire", workers[q].st.rx_wire);
+		rte_tel_data_add_dict_uint(l, "fwd", workers[q].st.fwd);
+		snprintf(name, sizeof(name), "lcore%u", workers[q].lcore);
+		rte_tel_data_add_dict_container(d, name, l, 0);
+	}
+	return 0;
+}</code></pre></div>
+
+    <h3 id="dumpcap">dumpcap, and a lesson about rte_thread_register()</h3>
+    <p><code>dpdk-dumpcap</code> is a <em>secondary</em> process (ch16): it maps the primary's hugepage memory, asks the primary's pdump server to copy packets of one port into a ring, and writes them as pcapng. So the router must run on hugepages (<code>-m 128</code>: the LPM's tbl24 alone is 64 MB) and call <code>rte_pdump_init()</code>. The first attempt failed anyway:</p>
+    <div class="terminal" data-copy><div class="term-bar"><span class="title">code/expected_output.txt</span></div>
+<pre><span class="hl">--- first attempt: the stage 3 router as it is (its netlink thread calls rte_thread_register)</span>
+<span class="prompt">$ </span><span class="cmd">ip netns exec ch30nsr ./router -l 0-1 --no-pci -m 128 --file-prefix=ch30-ops --vdev=net_af_packet0,iface=ch30a,ignore_outgoing=1 --vdev=net_af_packet1,iface=ch30c,ignore_outgoing=1 --vdev=net_tap0,iface=ch30tap0,mac=&lt;wire MAC&gt; --vdev=net_tap1,iface=ch30tap1,mac=&lt;wire MAC&gt; -- --ip0 10.30.1.1 --ip1 10.30.2.1 --mbufs 2047 --no-shell &amp;</span>
+<span class="prompt">$ </span><span class="cmd">ip netns exec ch30nsr dpdk-dumpcap --file-prefix=ch30-ops -D</span>
+<span class="err">EAL: Primary process refused secondary attachment</span>
+EAL: Cannot init config
+<span class="err">EAL: Error - exiting with code: 1</span>
+EAL init failed: is primary process running?
+EAL: Unregistering with invalid input parameter
+EAL: Cannot destroy local memory map
+EAL: Could not release memory subsystem data
+EAL: Could not detach fbarray: No such file or directory
+[nl] netlink sync thread registered as lcore 2 (multi-process is now disabled)</pre></div>
+    <p>The cause is in <span class="src-path">lib/eal/common/eal_common_thread.c</span>: <code>rte_thread_register()</code> calls <code>rte_mp_disable()</code>, because a registered non-EAL thread takes an lcore id that secondaries could not know about. From then on the primary refuses every secondary. Our netlink thread does not need an lcore id (LPM writes and <code>rte_rcu_qsbr_synchronize()</code> with <code>RTE_QSBR_THRID_INVALID</code> work without one), so with <code>--pdump</code> the router leaves it unregistered:</p>
+    <div class="terminal" data-copy><div class="term-bar"><span class="title">code/expected_output.txt</span></div>
+<pre><span class="hl">--- second attempt: --pdump (calls rte_pdump_init and leaves the netlink thread unregistered)</span>
+<span class="prompt">$ </span><span class="cmd">ip netns exec ch30nsr ./router -l 0-1 --no-pci -m 128 --file-prefix=ch30-ops --vdev=net_af_packet0,iface=ch30a,ignore_outgoing=1 --vdev=net_af_packet1,iface=ch30c,ignore_outgoing=1 --vdev=net_tap0,iface=ch30tap0,mac=&lt;wire MAC&gt; --vdev=net_tap1,iface=ch30tap1,mac=&lt;wire MAC&gt; -- --ip0 10.30.1.1 --ip1 10.30.2.1 --pdump --mbufs 2047 &lt; ctl &amp;</span>
+<span class="prompt">$ </span><span class="cmd">ls /dev/hugepages | grep -c ch30-opsmap_</span>
+64
+<span class="prompt">$ </span><span class="cmd">ip netns exec ch30nsr dpdk-dumpcap --file-prefix=ch30-ops -D</span>
+ETHDEV: Device 0000:00:08.0 is not driven by the primary process
+EAL: Failed to probe device 0000:00:08.0
+0. net_af_packet0
+1. net_af_packet1
+2. net_tap0
+3. net_tap1
+<span class="prompt">$ </span><span class="cmd">ip netns exec ch30nsr dpdk-dumpcap --file-prefix=ch30-ops --lcore=2 -i net_af_packet1 -c 10 -w $TMP/routed.pcapng</span>
+ETHDEV: Device 0000:00:08.0 is not driven by the primary process
+EAL: Failed to probe device 0000:00:08.0
+File: /tmp/ch30.XdDU29/s5/routed.pcapng
+Packets captured: 0 1 2 3 4 5 6 7 8 9 10 
+Packets received/dropped on interface 'net_af_packet1': 10/0 (100.0)
+Capturing on 'net_af_packet1'
+<span class="prompt">$ </span><span class="cmd">python3 -I pcapng_summary.py $TMP/routed.pcapng 4</span>
+IDB name: ch30c
+EPB if=0 len=74 42:6f:35:06:36:22 -&gt; b2:98:ac:3e:8f:cc 10.30.1.2:53554 -&gt; 10.30.2.2:9000 ttl=63
+EPB if=0 len=74 42:6f:35:06:36:22 -&gt; b2:98:ac:3e:8f:cc 10.30.1.2:53554 -&gt; 10.30.2.2:9000 ttl=63
+EPB if=0 len=74 42:6f:35:06:36:22 -&gt; b2:98:ac:3e:8f:cc 10.30.1.2:53554 -&gt; 10.30.2.2:9000 ttl=63
+EPB if=0 len=74 42:6f:35:06:36:22 -&gt; b2:98:ac:3e:8f:cc 10.30.1.2:53554 -&gt; 10.30.2.2:9000 ttl=63
+blocks: {'SHB': 1, 'IDB': 1, 'EPB': 10, 'ISB': 1}</pre></div>
+    <p class="output-caption">The captured frames are the routed ones (TTL 63, our wire MAC as source). The <code>0000:00:08.0</code> messages come from dumpcap's EAL scanning the PCI bus: that device is this VM's own NIC, the primary does not drive it, so the secondary refuses to touch it, which is exactly right. The hugepage files stay after a clean exit (DPDK keeps them for secondaries); <code>run.sh</code>'s trap deletes them.</p>
+    <div class="terminal" data-copy><div class="term-bar"><span class="title">code/expected_output.txt</span></div>
+<pre><span class="prompt">$ </span><span class="cmd">echo /capstone/stats | dpdk-telemetry.py -f ch30-ops</span>
+{"/capstone/stats": {"rx_wire": 614, "fwd": 612, "inject": 1, "ttl_exceeded": 0, "no_route": 0, "tx_drop": 0, "punt_arp": 2, "copp_drop_arp": 0, "punt_icmp": 0, "copp_drop_icmp": 0, "punt_other": 0, "copp_drop_other": 0, "wire0_imissed": 0, "wire1_imissed": 0, "cyc_tap": 2469303944, "cyc_per_pkt_mean": 1028, "cyc_per_pkt_p50": 1024, "cyc_per_pkt_p99": 4096, "tsc_hz": 2700000000, "copp": "on", "lcore1": {"rx_wire": 614, "fwd": 612}}}</pre></div>
+
+    <h3 id="load">A load test with memif (ch24, ch22)</h3>
+    <p>Python cannot load the router, so the load test replaces wire 0 with a <code>net_memif</code> port whose peer is <code>dpdk-testpmd</code> in <code>txonly</code> mode, and wire 1 with <code>net_null,no-rx=1</code> (a sink: without <code>no-rx=1</code>, net_null also <em>generates</em> packets and the router would spend half its time dropping them, which the first attempt did). A static route and neighbour (<code>--route 198.18.0.0/24,1 --neigh 198.18.0.2,1,...</code>) send testpmd's packets to the sink. Each run measures <code>/capstone/stats</code> over one second after two seconds of warm-up; testpmd offers more than the router can take (its TX-dropped counter grows), so the router is saturated:</p>
+    <div class="terminal" data-copy><div class="term-bar"><span class="title">code/expected_output.txt</span></div>
+<pre><span class="hl">======== 5B: load test, testpmd txonly -&gt; memif -&gt; router -&gt; net_null (5 runs)</span>
+<span class="prompt">$ </span><span class="cmd">ip netns exec ch30nsr ./router -l 0-1 --no-pci --no-huge -m 256 --file-prefix=ch30-load --vdev=net_memif0,role=server,socket=$TMP/s5/memif.sock,socket-abstract=no,mac=02:30:00:00:05:01 --vdev=net_null0,no-rx=1 --vdev=net_tap0,iface=ch30tap0 --vdev=net_tap1,iface=ch30tap1 -- --ip0 10.30.5.1 --ip1 10.30.6.1 --route 198.18.0.0/24,1 --neigh 198.18.0.2,1,02:00:00:00:00:02 --no-shell &amp;</span>
+<span class="prompt">$ </span><span class="cmd">dpdk-testpmd -l 2-3 --no-pci --no-huge -m 256 --file-prefix=ch30-gen --vdev=net_memif0,role=client,socket=$TMP/s5/memif.sock,socket-abstract=no -- --total-num-mbufs=8192 --forward-mode=txonly --eth-peer=0,02:30:00:00:05:01 --tx-ip=198.18.0.1,198.18.0.2 --stats-period 1 &amp;</span>
+run 1: {"fwd_mpps": 18.338, "rx_mpps": 18.338, "cyc_mean": 55, "cyc_p50": 64, "cyc_p99": 64, "tx_drop": 0, "ns_per_pkt": 20.4}
+run 2: {"fwd_mpps": 19.833, "rx_mpps": 19.833, "cyc_mean": 46, "cyc_p50": 64, "cyc_p99": 64, "tx_drop": 0, "ns_per_pkt": 17.0}
+run 3: {"fwd_mpps": 17.369, "rx_mpps": 17.369, "cyc_mean": 48, "cyc_p50": 64, "cyc_p99": 64, "tx_drop": 0, "ns_per_pkt": 17.8}
+run 4: {"fwd_mpps": 16.468, "rx_mpps": 16.468, "cyc_mean": 56, "cyc_p50": 64, "cyc_p99": 128, "tx_drop": 0, "ns_per_pkt": 20.7}
+run 5: {"fwd_mpps": 17.853, "rx_mpps": 17.853, "cyc_mean": 46, "cyc_p50": 64, "cyc_p99": 64, "tx_drop": 0, "ns_per_pkt": 17.0}
+<span class="hl">--- testpmd (generator), last statistics of run 5:</span>
+  TX-packets: 54281984       TX-dropped: 43791712      TX-total: 98073696
+  TX-packets: 54281984       TX-dropped: 43791712      TX-total: 98073696
+<span class="hl">--- router, run 5:</span>
+port 0: 10.30.5.1 mac 02:30:00:00:05:01, exception path port 2 = kernel if ch30tap0
+port 1: 10.30.6.1 mac E2:21:B1:14:36:06, exception path port 3 = kernel if ch30tap1
+[route] add 198.18.0.0/24 dev port 1 (static)
+[neigh] 198.18.0.2 is at 02:00:00:00:00:02 on port 1
+router: 1 data lcore(s), 1 queue(s) per port, CoPP on
+final: rx_wire=54281984 fwd=54281984 l2_other=0 bad_ip=0 ttl_exceeded=0 no_route=0 icmp_err_sent=0 tx_drop=0
+final: punt arp/icmp/other=0/0/0 copp_drop=0/0/0 inject=0 copp=on
+final: wire0 ipackets=54281984 imissed=0 opackets=0
+final: wire1 ipackets=0 imissed=0 opackets=54281984
+final: neigh_learn=0 arp_req=0 pend_queued=0 pend_flushed=0 pend_timeout=0 pend_overflow=0
+router forwarding rate, Mpps         median   17.853 [min 16.468 .. max 19.833]
+cycles per packet, mean              median       48 [min 46 .. max 56]
+ns per packet, mean                  median     17.8 [min 17.0 .. max 20.7]
+cycles/packet p50 (log2 bucket)      median       64 [min 64 .. max 64]
+cycles/packet p99 (log2 bucket)      median       64 [min 64 .. max 128]
+CHECK load_ok yes</pre></div>
+    <div class="table-wrap">
+      <table class="compact">
+        <thead><tr><th>Measured (5 runs, one data lcore, VM, software PMDs)</th><th class="num">median</th><th class="num">min</th><th class="num">max</th></tr></thead>
+        <tbody>
+          <tr><td>router forwarding rate (Mpps)</td><td class="num">17.85</td><td class="num">16.47</td><td class="num">19.83</td></tr>
+          <tr><td><code>route_one()</code> cycles per packet (mean)</td><td class="num">48</td><td class="num">46</td><td class="num">56</td></tr>
+          <tr><td>whole loop per packet (2.7 GHz / rate)</td><td class="num">~151</td><td class="num"></td><td class="num"></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>Two numbers tell the story. <code>route_one()</code> itself costs about 48 cycles; the whole loop costs about 151 cycles per packet, so two thirds of the time is the memif Rx copy, the Tx to the sink and the loop overhead. The percentiles come from a log2 histogram of cycles per packet per burst (p50 in the 33 to 64 bucket, p99 at most 128): this is <em>processing</em> time inside the router, not wire latency, which would need timestamps in the packets (ch22). Compare with section 9: an af_packet frame costs about 2,000 cycles. The wire PMD, not the routing, dominates; that is why real deployments use real NICs, AF_XDP, or memif/vhost between processes.</p>
+
+    <!-- ============================================================ 14 -->
+    <h2 id="acceptance"><span class="sec-num">14</span>All acceptance tests at a glance</h2>
+    <div class="table-wrap">
+      <table class="compact">
+        <thead><tr><th>Stage</th><th>Test</th><th>Pass condition</th></tr></thead>
+        <tbody>
+          <tr><td>1</td><td>responder on tap</td><td>5 UDP echoes, 3 pings, counters match</td></tr>
+          <tr><td>2</td><td>robust responder, two runs</td><td>gratuitous ARP learned by the kernel; drop-on-miss loses exactly the first datagram; offload-only vs software-only checksum counters; reassemble echoes 3000-byte datagrams, drop policy drops 6 fragments; aging ran</td></tr>
+          <tr><td>3</td><td>T1 to T7</td><td>ping and TCP served by the kernel; 100/100 routed with TTL 63 and valid checksums; TTL exceeded, net and host unreachable; a kernel route appears in and leaves the LPM, freed after a grace period</td></tr>
+          <tr><td>3b</td><td>CoPP flood</td><td>median punt &lt; 1000 per round with CoPP on; stream median &ge; 990/1000 and better than without CoPP</td></tr>
+          <tr><td>4</td><td>fanout, 2 lcores</td><td>1000/1000 of 40 flows delivered; both lcores forwarded; no flow on two lcores</td></tr>
+          <tr><td>5</td><td>operability, load</td><td>first dumpcap refused (and why), second captures 10 routed packets with TTL 63; telemetry answers; memif load median &gt; 0.1 Mpps</td></tr>
+          <tr><td>ex</td><td>exercise solutions</td><td>per-port no_route counters; VLAN 100 routed, VLAN 200 punted</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="terminal" data-copy><div class="term-bar"><span class="title">code/expected_output.txt</span></div>
+<pre><span class="hl">################ run.sh acceptance summary: 25 passed, 0 failed (stage 5 and exercise 2 report their own)</span></pre></div>
+
+    <!-- ============================================================ 15 -->
+    <h2 id="next"><span class="sec-num">15</span>Where to go from here</h2>
+    <ul>
+      <li><strong>Production.</strong> Walk ch29's checklist against this router: isolated cores, hugepages at boot, a systemd unit, telemetry exported to your monitoring, a restart budget, and fuzzing <code>route_one()</code> with malformed headers.</li>
+      <li><strong>IPv6.</strong> The same structure with <code>rte_lpm6</code> or <code>rte_fib6</code>, hop limit instead of TTL (no header checksum to fix), and Neighbour Discovery (ICMPv6) instead of ARP: punt ND to the kernel and glean from it exactly like ARP.</li>
+      <li><strong>VLANs and more ports.</strong> Exercise 2 starts it; sub-interfaces become (port, VLAN) pairs mapped to taps.</li>
+      <li><strong>A graph.</strong> ch28's <code>lib/node</code> already has <code>ip4_lookup</code>, <code>ip4_rewrite</code>, <code>kernel_rx</code> and <code>kernel_tx</code> nodes (<span class="src-path">lib/node/kernel_rx.c</span>, <span class="src-path">lib/node/kernel_tx.c</span>): the same design as this router, vectorised.</li>
+      <li><strong>Contributing.</strong> If you found a bug or a missing feature in a PMD on the way, ch29 shows how to send a patch upstream.</li>
+    </ul>
+
+    <!-- ============================================================ pitfalls -->
+    <h2 id="pitfalls">Common pitfalls</h2>
+    <ul>
+      <li><strong>Every ping is answered twice, or ARP replies come with the wrong MAC</strong>: af_packet copies frames, the kernel still processes the originals on the wire interface. Drop them at tc ingress (or use AF_XDP, which really steals).</li>
+      <li><strong>Routed UDP silently disappears at the receiver</strong>: veth TX checksum offload left a partial checksum. Turn tx-checksumming off on the senders (<code>vethtool.py</code>).</li>
+      <li><strong>The router sends its own packets back to itself</strong>: forgot <code>ignore_outgoing=1</code> on net_af_packet.</li>
+      <li><strong>The kernel answers ARP with an address the router never receives</strong>: the tap's MAC differs from the wire's; pass <code>mac=</code> to net_tap.</li>
+      <li><strong>dumpcap says "Primary process refused secondary attachment"</strong>: something in the primary called <code>rte_thread_register()</code> (or <code>rte_mp_disable()</code>). Or the primary runs with <code>--no-huge</code>, and then the message is "is primary process running?".</li>
+      <li><strong>Forwarding stalls when a neighbour disappears</strong>: an unbounded parked-packet queue or no timeout. Cap per next hop, time out, count both.</li>
+      <li><strong>An ARP flood takes the router down</strong>: no policer on the punt path; every punted frame is a syscall. Meter per class (and per lcore: meters are not thread-safe).</li>
+      <li><strong>Random crashes after <code>ip route del</code></strong>: a next hop was reused while a lcore still held it. Free only after <code>rte_rcu_qsbr_synchronize()</code>, and make every lcore report quiescent states, including idle ones.</li>
+      <li><strong>Load test numbers that make no sense</strong>: a net_null "sink" without <code>no-rx=1</code> is also a source.</li>
+      <li><strong>Learning neighbours from anyone</strong>: our router gleans every ARP sender, so a host can poison entries (ARP spoofing). A hardened router only learns addresses inside a connected subnet of the receiving port, and only for entries it asked for.</li>
+    </ul>
+
+    <!-- ============================================================ check -->
+    <h2 id="check">Check your understanding</h2>
+    <div class="quiz" data-quiz>
+      <div class="quiz-head">Five questions</div>
+      <div class="q" data-answer="1" data-explain="TTL and protocol share bytes 8-9. With m = 0x4011 and m' = 0x3f11, HC' = ~(~HC + ~m + m'): one word changed, so three 16-bit additions replace a 10-word sum.">
+        <div class="q-text">A packet arrives with TTL 64 and protocol UDP (17). Which 16-bit word values does the router feed into the RFC 1624 update?</div>
+        <div class="q-opts">
+          <button class="q-opt">m = 0x0040, m' = 0x003f</button>
+          <button class="q-opt">m = 0x4011, m' = 0x3f11</button>
+          <button class="q-opt">The whole 20-byte header is summed again</button>
+        </div>
+      </div>
+      <div class="q" data-answer="2" data-explain="The kernel owns 10.30.1.1 (it is on ch30tap0). The fast path punts the SYN to the tap, the kernel's TCP stack replies through the tap, and the router injects the SYN-ACK on wire 0.">
+        <div class="q-text">Who answers a TCP SYN from ns1 to 10.30.1.1:8030?</div>
+        <div class="q-opts">
+          <button class="q-opt">route_one(), with a hand-built SYN-ACK</button>
+          <button class="q-opt">Nobody: the router drops TCP</button>
+          <button class="q-opt">The kernel of ch30nsr, reached through the tap</button>
+        </div>
+      </div>
+      <div class="q" data-answer="0" data-explain="A reader may still hold the old next-hop index read from the LPM. Reusing the slot before every reader has passed a quiescent state could send its packet to the wrong port.">
+        <div class="q-text">After rte_lpm_delete(), why does route_del() wait in rte_rcu_qsbr_synchronize() before marking the next-hop slot free?</div>
+        <div class="q-opts">
+          <button class="q-opt">A data lcore may still be using the next-hop index it just read</button>
+          <button class="q-opt">rte_lpm_delete() is asynchronous and needs time to finish</button>
+          <button class="q-opt">The kernel must acknowledge the netlink message first</button>
+        </div>
+      </div>
+      <div class="q" data-answer="1" data-explain="Without the meter every flood frame becomes a tap writev() plus an injected ARP reply. The lcore falls behind, the af_packet socket ring overflows and the kernel drops frames there, including the stream's.">
+        <div class="q-text">With CoPP off, the UDP stream lost over a third of its packets during the ARP flood. Where were they dropped?</div>
+        <div class="q-opts">
+          <button class="q-opt">By the router's LPM, because the flood filled it</button>
+          <button class="q-opt">In the kernel, at the full af_packet socket ring (imissed), because the lcore was busy writing to the tap</button>
+          <button class="q-opt">By the CoPP meter</button>
+        </div>
+      </div>
+      <div class="q" data-answer="0" data-explain="With fanout_mode=hash the kernel picks the socket by flow hash, so all packets of one 5-tuple reach the same queue and lcore: no reordering and no shared per-flow state.">
+        <div class="q-text">In stage 4, why did no test flow appear on both lcores?</div>
+        <div class="q-opts">
+          <button class="q-opt">The kernel's flow hash sends every packet of a flow to the same fanout socket</button>
+          <button class="q-opt">The router locks each flow to the first lcore that sees it</button>
+          <button class="q-opt">Luck: with 40 flows it is unlikely</button>
+        </div>
+      </div>
+      <div class="controls"><button class="btn small quiz-reset" type="button">Reset</button></div>
+    </div>
+
+    <!-- ============================================================ exercises -->
+    <h2 id="exercises">Exercises</h2>
+    <div class="exercise">
+      <div class="box-title">Exercise 1 <span class="tag easy">easy</span></div>
+      <p>Add a per-port "no route" counter to the router (LPM misses counted by input port) and expose it in <code>/capstone/stats</code> as <code>no_route_port0</code> and <code>no_route_port1</code>.</p>
+      <details><summary>Hint</summary><p>Add an array to <code>struct wstats</code>; <code>sum_stats()</code> already sums every <code>uint64_t</code> in it. The input port is the <code>wire</code> argument of <code>route_one()</code>.</p></details>
+      <details><summary>Solution</summary><p><code>code/solutions/ex1.patch</code>, built as <code>router_ex1</code> by <code>make solutions</code>. <code>./run.sh ex</code> sends 3 unroutable datagrams from ns1 and 2 from ns2 and checks <code>no_route_port0=3</code>, <code>no_route_port1=2</code>.</p></details>
+    </div>
+    <div class="exercise">
+      <div class="box-title">Exercise 2 <span class="tag medium">medium</span></div>
+      <p>Add 802.1Q support on wire 0: frames tagged VLAN 100 are routed (strip the tag), frames of any other VLAN are punted to the kernel.</p>
+      <details><summary>Hint</summary><p>Test <code>RTE_ETHER_TYPE_VLAN</code> before the ARP test, read the VID from <code>struct rte_vlan_hdr</code>, and use <code>rte_vlan_strip()</code>. net_af_packet re-inserts the tag the kernel removed into the frame unless <code>RTE_ETH_RX_OFFLOAD_VLAN_STRIP</code> is on.</p></details>
+      <details><summary>Solution</summary><p><code>code/solutions/ex2.patch</code> (receive side only; a full solution also tags traffic routed back into VLAN 100). This kernel has no 8021q module, so <code>ex2_test.sh</code> builds tagged frames by hand with <code>solutions/vlan_send.py</code>: 5 frames on VLAN 100 must arrive untagged with TTL 63, 3 frames on VLAN 200 must be counted as <code>vlan_punt</code>.</p></details>
+    </div>
+    <div class="exercise">
+      <div class="box-title">Exercise 3 <span class="tag medium">medium</span></div>
+      <p>Make <code>nl_sync</code> also mirror the kernel's neighbour table (<code>RTMGRP_NEIGH</code>, <code>RTM_NEWNEIGH</code>/<code>RTM_DELNEIGH</code> on the taps) into the neighbour hash, and age entries consistently: an entry the kernel marks <code>NUD_FAILED</code> or deletes must disappear from DPDK too.</p>
+      <details><summary>Hint</summary><p>Deleting from an LF hash while lcores read it needs the same care as next hops: delete the key, wait a grace period, then reuse the entry. <code>rte_hash_rcu_qsbr_add()</code> can do that for you.</p></details>
+    </div>
+    <div class="exercise">
+      <div class="box-title">Exercise 4 <span class="tag stretch">stretch</span></div>
+      <p>Replace the tap exception port by an AF_XDP socket on a third veth, or by tap <code>remote=</code> mirroring, and compare the RTT of a ping to the router (kernel path) and the forwarding cost under the stage 3b flood with the tap design.</p>
+    </div>
+
+    <!-- ============================================================ summary -->
+    <section class="summary-box">
+      <div class="box-title">Summary</div>
+      <ul>
+        <li>A router's fast path is short: L2 check, validate, for-me test, TTL, LPM, TTL&minus;&minus; with the RFC 1624 checksum patch, neighbour lookup, MAC rewrite. Everything else is a policy decision with a counter.</li>
+        <li>Living next to the kernel means punting what you do not handle to a tap that mirrors the wire, injecting the kernel's replies, and keeping the kernel off the wire interfaces themselves.</li>
+        <li>The kernel stays the source of truth for routes; a netlink thread mirrors them into the LPM, and RCU QSBR makes deletions safe without a single lock on the fast path.</li>
+        <li>Unresolved neighbours need an explicit, bounded policy (park, flush, time out), and the punt path needs per-class policing: measured here, an unpoliced ARP flood cost an innocent stream over a third of its packets.</li>
+        <li>Scale-out was nearly free because stage 3 was written per lcore from the start; the flow hash keeps flows on one core.</li>
+        <li>Operability is part of the design: telemetry, a shell, capture from a secondary (which <code>rte_thread_register()</code> silently prevents) and a reproducible load test reported as median, min and max.</li>
+      </ul>
+    </section>
+
+    <section class="references">
+      <h2 id="references">References</h2>
+      <ol>
+        <li>Flow bifurcation how-to <span class="src-path">doc/guides/howto/flow_bifurcation.rst</span></li>
+        <li>virtio_user as an exception path <span class="src-path">doc/guides/howto/virtio_user_as_exception_path.rst</span></li>
+        <li>TAP PMD (<code>iface</code>, <code>mac</code>, <code>remote</code>, <code>persist</code>) <span class="src-path">doc/guides/nics/tap.rst</span>, implementation <span class="src-path">drivers/net/tap/rte_eth_tap.c</span></li>
+        <li>AF_PACKET PMD (<code>qpairs</code>, <code>fanout_mode</code>, <code>ignore_outgoing</code>) <span class="src-path">doc/guides/nics/af_packet.rst</span>, <span class="src-path">drivers/net/af_packet/rte_eth_af_packet.c</span></li>
+        <li>AF_XDP PMD <span class="src-path">doc/guides/nics/af_xdp.rst</span>; memif <span class="src-path">doc/guides/nics/memif.rst</span>; null <span class="src-path">drivers/net/null/rte_eth_null.c</span></li>
+        <li>Headers: <span class="src-path">lib/net/rte_arp.h</span>, <span class="src-path">lib/net/rte_icmp.h</span>, <span class="src-path">lib/net/rte_ip4.h</span>, <span class="src-path">lib/lpm/rte_lpm.h</span>, <span class="src-path">lib/rcu/rte_rcu_qsbr.h</span>, <span class="src-path">lib/hash/rte_hash.h</span>, <span class="src-path">lib/timer/rte_timer.h</span>, <span class="src-path">lib/meter/rte_meter.h</span>, <span class="src-path">lib/ip_frag/rte_ip_frag.h</span>, <span class="src-path">lib/telemetry/rte_telemetry.h</span>, <span class="src-path">lib/pdump/rte_pdump.h</span></li>
+        <li><code>rte_thread_register()</code> and <code>rte_mp_disable()</code> <span class="src-path">lib/eal/common/eal_common_thread.c</span>, <span class="src-path">lib/eal/common/eal_common_proc.c</span></li>
+        <li>Graph nodes for the same design <span class="src-path">lib/node/kernel_rx.c</span>, <span class="src-path">lib/node/kernel_tx.c</span>, <span class="src-path">lib/node/ip4_rewrite.c</span></li>
+        <li>Sample applications: <span class="src-path">examples/l3fwd/</span>, <span class="src-path">examples/ip_reassembly/main.c</span>, <span class="src-path">examples/ip_fragmentation/main.c</span>, <span class="src-path">examples/qos_meter/</span></li>
+        <li>RFC 826 (ARP), RFC 792 (ICMP), RFC 1812 (Requirements for IPv4 Routers), RFC 1624 (incremental checksum), RFC 2697 (srTCM); Linux <code>rtnetlink(7)</code>, <code>packet(7)</code> (fanout), <code>tc-bpf(8)</code></li>
+        <li>The course plan for this chapter: <span class="src-path">PLAN.md &sect;30</span></li>
+      </ol>
+    </section>
+
+    <nav class="chapter-nav" aria-label="Chapter navigation">
+      <a class="prev" href="../29-production-operations/index.html"><span class="dir">&larr; Previous</span><span class="ttl">29 &middot; Running DPDK in Production</span></a>
+      <a class="index" href="../../index.html">Course index</a>
+      <span class="placeholder"></span>
+    </nav>
+  </main>
+</div>
+<footer class="site-footer">DPDK from Zero to Expert: Building Fast Packet Processing in User Space &middot; DPDK 26.11</footer>
+
+<script src="../../assets/course.js"></script>
+<script src="ch30.js"></script>
+</body>
+</html>

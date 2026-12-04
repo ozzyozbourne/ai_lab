@@ -17,9 +17,12 @@ Open `index.html` in a browser (works from `file://`, no network needed).
 
 ## How to run
 
-As root, with DPDK 26.11 installed and visible to `pkg-config`:
+As root, with DPDK 26.11 installed and visible to `pkg-config`. `run.sh` and
+`ivp_sweep.sh` source `$DPDK_ENV` if set, else `common/env.sh`; if `pkg-config`
+still cannot find `libdpdk` they stop with an error.
 
     cd code
+    cp ../../../common/env.sh.example ../../../common/env.sh   # once, then edit DPDK_SRC / DPDK_PREFIX
     source ../../../common/env.sh     # or export DPDK_ENV=/path/to/your/env.sh
     make                               # gcc -Wall, static link via pkg-config libdpdk
     ./run.sh | tee my_output.txt       # creates and removes the tap ch01tap0 itself

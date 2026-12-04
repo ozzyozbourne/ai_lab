@@ -101,22 +101,26 @@ run 30 dpdk-test-eventdev -l 0-3 -S 3 $EAL -m 256 --file-prefix=ch25-t --vdev=ev
 	-- --test=order_queue --plcores 1 --wlcores 2 --nb_flows 64 --nb_pkts 100000
 
 echo; echo "########## 7. dpdk-test-eventdev perf_queue: 1 producer, 1 worker, event_sw on lcore 3"
-echo "# first one-second sample of each run (Mpps), 5 runs per schedule type"
+# --nb_pkts 0 = produce forever; SIGINT after 6 s. Each run prints one
+# sample per second; per run we take the median of samples 2..N (the
+# first second includes the ramp-up).
+perf_run() {   # perf_run <stlist> -> median Mpps of that run
+	timeout -s INT -k 5 6 dpdk-test-eventdev -l 0-3 -S 3 $EAL -m 256 \
+		--file-prefix=ch25-t --vdev=event_sw0 -- --test=perf_queue \
+		--plcores 1 --wlcores 2 --stlist=$1 --nb_pkts 0 2>&1 |
+		sed 's/\x1b\[[0-9;]*m//g' | tr '\r' '\n' |
+		awk '/mpps avg/ {n++; if (n > 1) print $1}' | sort -g |
+		awk '{v[NR]=$1} END {if (NR == 0) print "NA"; else printf "%.3f\n", (NR%2) ? v[(NR+1)/2] : (v[NR/2]+v[NR/2+1])/2}'
+}
+echo "# 5 runs of 6 s per schedule type; per run: median of the 1 s samples 2..N"
+echo "# shared 4-vCPU VM: other jobs steal CPU, so expect a wide spread"
 for st in a o p; do
-	vals=""
-	for k in 1 2 3 4 5; do
-		v=$(timeout -s INT -k 5 30 dpdk-test-eventdev -l 0-3 -S 3 $EAL -m 256 \
-			--file-prefix=ch25-t --vdev=event_sw0 -- --test=perf_queue \
-			--plcores 1 --wlcores 2 --stlist=$st --nb_pkts 2500000 2>&1 |
-			sed 's/\x1b\[[0-9;]*m//g' | tr '\r' '\n' | awk '/mpps avg/ {print $1; exit}')
-		vals="$vals ${v:-NA}"
-	done
-	sorted=$(echo $vals | tr ' ' '\n' | sort -g | tr '\n' ' ')
-	echo "stlist=$st runs:$vals -> sorted: $sorted" |
-		awk '{n=0; for (i=1;i<=NF;i++) if ($(i-1)=="sorted:" || n) v[++n]=$i;
-		      printf "%s  median %.3f (min %.3f .. max %.3f) Mpps\n", $0, v[3], v[1], v[5]}'
+	vals=$(for k in 1 2 3 4 5; do perf_run $st; done | tr '\n' ' ')
+	echo "stlist=$st runs: $vals" | awk '{for (i=3;i<=NF;i++) v[i-2]=$i; n=NF-2;
+		for (i=1;i<=n;i++) for (j=i+1;j<=n;j++) if (v[j]+0 < v[i]+0) {t=v[i]; v[i]=v[j]; v[j]=t}
+		printf "%s -> median %.3f (min %.3f .. max %.3f) Mpps\n", $0, v[3], v[1], v[5]}'
 done
-echo "# the last run's full output:"
+echo "# one more run with its full output (2.5M events, 1 producer, 1 worker):"
 run 30 dpdk-test-eventdev -l 0-3 -S 3 $EAL -m 256 --file-prefix=ch25-t --vdev=event_sw0 \
 	-- --test=perf_queue --plcores 1 --wlcores 2 --stlist=a --nb_pkts 2500000
 echo

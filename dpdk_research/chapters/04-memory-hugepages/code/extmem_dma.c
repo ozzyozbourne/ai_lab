@@ -93,7 +93,7 @@ int main(int argc, char **argv)
 	printf("external region va=%p len=%u KB, iova used=0x%" PRIx64 "\n\n", va, REGION >> 10, iova);
 
 	uint16_t port;
-	struct rte_device *devs[RTE_MAX_ETHPORTS];
+	struct rte_device *devs[RTE_MAX_ETHPORTS] = { NULL }; /* NULL = info_get failed */
 
 	printf("step 0: rte_dev_dma_map BEFORE registering the memory\n");
 	RTE_ETH_FOREACH_DEV(port) {
@@ -118,6 +118,8 @@ int main(int argc, char **argv)
 	/* Step 2: the mapping itself, plus a bad length. */
 	printf("\nstep 2: rte_dev_dma_map AFTER registering\n");
 	RTE_ETH_FOREACH_DEV(port) {
+		if (devs[port] == NULL)        /* skipped in step 0 */
+			continue;
 		printf("  port %u\n", port);
 		try_map("registered:", devs[port], va, iova, REGION);
 		try_map("len = 0:", devs[port], va, iova, 0);
@@ -128,6 +130,8 @@ int main(int argc, char **argv)
 	r = rte_extmem_unregister(va, REGION);
 	printf("\nstep 3: rte_extmem_unregister = %d\n", r);
 	RTE_ETH_FOREACH_DEV(port) {
+		if (devs[port] == NULL)
+			continue;
 		try_map("after unregister:", devs[port], va, iova, REGION);
 		break;
 	}

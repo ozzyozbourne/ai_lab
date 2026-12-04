@@ -11,7 +11,7 @@
  *   queue 0 = ATOMIC, queue 1 = ORDERED, queue 2 = PARALLEL, queue 3 = sink
  * and every worker port is linked to queues 0, 1 and 2 (event_sw has
  * MULTIPLE_QUEUE_PORT). A test just picks which queue the producer feeds.
- * (Reconfiguring event_sw after a run leaks credits: see the chapter.)
+ * One configuration, three queues: simpler than reconfiguring per test.
  *
  * The main lcore is the producer AND drives the event_sw scheduler
  * service by hand (rte_service_run_iter_on_app_lcore) AND drains the sink.

@@ -14,7 +14,7 @@ from `code/expected_output.txt` into `index.html`. Edit the template, not
 |---|---|---|
 | `responder.c` | 1 | ch10 ARP/ICMP/UDP responder on a tap port (recap) |
 | `responder_plus.c` | 2 | ARP cache in rte_hash with rte_timer aging, gratuitous ARP, TX checksum offload with software fallback, fragment policy (drop or reassemble) |
-| `router.c` | 3 | two-port IPv4 router: LPM, TTL and RFC 1624 checksum, MAC rewrite, ICMP errors, parked packets for unresolved neighbours, tap exception path, netlink route sync under RCU QSBR, per-class CoPP with rte_meter, telemetry, shell, pdump |
+| `router.c` | 3 | two-port IPv4 router: LPM, TTL and RFC 1624 checksum, MAC rewrite, ICMP errors, parked packets for unresolved neighbours, tap exception path, netlink route sync under RCU QSBR (with resync after an ENOBUFS overrun), per-class CoPP with rte_meter, telemetry, shell, pdump |
 | `router_mq.c` | 4 | the same router with 2 queues per port (af_packet fanout) and 2 data lcores |
 | `cap.h` | all | shared helpers (port init, RFC 1624, checksum offload) |
 | `topo.sh` | 3-5 | namespaces `ch30nsr`, `ch30ns1`, `ch30ns2`, veths `ch30a..d`, tc drop on the wires |
@@ -30,7 +30,7 @@ Needs root, DPDK 26.11 installed with pkg-config, Python 3.
 cd code
 export ENV_SH=/path/to/dpdk-env.sh  # sets PATH/PKG_CONFIG_PATH for the DPDK install; run.sh sources it
 make                                # static build, no warnings
-./run.sh                            # all stages + acceptance tests, about 3 minutes
+./run.sh                            # all stages + acceptance tests, about 105 seconds on the lab VM
 ./run.sh 3 4                        # only some stages: 1 2 3 copp 4 5 ex
 ```
 

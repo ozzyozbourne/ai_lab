@@ -374,7 +374,7 @@
         run: function (ctx, cur) { var d = ctx.data; d.k3.textContent = '10.30.99.0/24 via 10.30.2.2'; d.cmd.textContent = cur ? '# ip route add ...' : ''; if (cur) d.kr.classList.add('svg-highlight'); } },
       { caption: 'The kernel multicasts <code>RTM_NEWROUTE</code> to every subscriber. Attributes: <code>RTA_DST</code>, <code>rtm_dst_len</code> 24, <code>RTA_GATEWAY</code>, <code>RTA_OIF</code> = ifindex of ch30tap1. <code>nl_handle()</code> keeps only main-table unicast routes whose OIF is one of our taps, and maps tap1 back to wire port 1.',
         run: function (ctx, cur) { var d = ctx.data; d.m1.textContent = 'RTM_NEWROUTE 10.30.99.0/24'; d.m2.textContent = 'gw 10.30.2.2 oif ch30tap1'; d.ta.style.opacity = 1; if (cur) d.msgR.classList.add('svg-highlight'); } },
-      { caption: 'The thread (the only writer) takes a free next-hop slot, fills it <em>first</em> (port 1, gateway 10.30.2.2), and only then calls <code>rte_lpm_add(lpm, 10.30.99.0, 24, 2)</code>. A reader that sees index 2 is therefore guaranteed to find a complete entry. lcore 1 now routes a packet to 10.30.99.1 using nh 2.',
+      { caption: 'The thread (the only writer) takes a free next-hop slot, fills it <em>first</em> (port 1, gateway 10.30.2.2), issues a release fence, and only then calls <code>rte_lpm_add(lpm, 10.30.99.0, 24, 2)</code>. Program order alone is not enough: some LPM stores are relaxed, so on Arm a reader could otherwise see index 2 before the slot\'s contents. With the fence (and the reader\'s address dependency nhid &rarr; nh_tbl[nhid]) a reader that sees index 2 finds a complete entry on every CPU. lcore 1 now routes a packet to 10.30.99.1 using nh 2.',
         run: function (ctx, cur) {
           var d = ctx.data; d.nh[2].t.textContent = '2: p1 via 10.30.2.2'; d.nh[2].r.style.opacity = 1;
           d.lpm[2].t.textContent = '10.30.99.0/24 -> 2'; d.lpm[2].r.style.opacity = 1;
@@ -410,7 +410,7 @@
     var root = CJ.$('#w-copp'); if (!root) return;
     var svg = CJ.$('svg', root);
     var rate = CJ.$('#cp-rate'), cir = CJ.$('#cp-cir'), on = CJ.$('#cp-on');
-    var HZ = 2.7e9, POLL = 0.107, A = 2030, B = 1700, ARPB = 42;
+    var HZ = 2.7e9, POLL = 0.111, A = 1950, B = 1960, ARPB = 42;
     cir.min = 420; cir.max = 420000; cir.step = 6; cir.value = 6000;
     function model() {
       var F = +rate.value * 1000, avail = HZ * (1 - POLL), cap = on.checked ? (+cir.value / ARPB) : Infinity;
@@ -455,8 +455,8 @@
       var note;
       if (m.miss > 0) note = 'The lcore cannot keep up: the kernel drops ' + CJ.fmt(Math.round(m.miss / 1000)) + 'k frames/s at the socket ring, and any innocent traffic sharing that ring is dropped with them.';
       else note = 'The lcore keeps up. Spare capacity for forwarding: about ' + CJ.fmt(Math.round(m.left / A / 1000)) + 'k af_packet frames/s.';
-      if (on.checked && Math.abs(+rate.value - 1185) <= 20 && +cir.value === 6000) note += ' Measured at this point (CoPP on, medians): 1,186,000 received, 0 imissed, 199 punted per 1 s round, stream 1000/1000.';
-      if (!on.checked && Math.abs(+rate.value - 1500) <= 20) note += ' Measured at this point (CoPP off, medians): 644,792 received, 870,775 imissed, stream 636/1000.';
+      if (on.checked && Math.abs(+rate.value - 1230) <= 20 && +cir.value === 6000) note += ' Measured at this point (CoPP on, medians): 1,231,900 received, 0 imissed, 199 punted per 1 s round, stream 1000/1000.';
+      if (!on.checked && Math.abs(+rate.value - 1590) <= 20) note += ' Measured at this point (CoPP off, medians): 614,273 received, 995,202 imissed, stream 545/1000.';
       CJ.$('#cp-note').textContent = note;
     }
     [rate, cir, on].forEach(function (e) { e.addEventListener('input', render); e.addEventListener('change', render); });
@@ -503,9 +503,37 @@
     upd();
   }
 
+  /* On a phone the step-through SVGs are wider than the screen and scroll
+     sideways inside the widget. Follow the highlighted boxes so the caption
+     never talks about a box the reader cannot see. */
+  function followHighlight(sel) {
+    var root = CJ.$(sel); if (!root || !window.MutationObserver) return;
+    var body = CJ.$('.widget-body', root), svg = CJ.$('svg', root);
+    if (!body || !svg) return;
+    var pending = false;
+    function scroll() {
+      pending = false;
+      if (body.scrollWidth <= body.clientWidth + 2) return;
+      var hs = svg.querySelectorAll('.svg-highlight');
+      if (!hs.length) return;
+      var br = body.getBoundingClientRect(), lo = Infinity, hi = -Infinity;
+      Array.prototype.forEach.call(hs, function (h) {
+        var r = h.getBoundingClientRect();
+        lo = Math.min(lo, r.left - br.left + body.scrollLeft);
+        hi = Math.max(hi, r.right - br.left + body.scrollLeft);
+      });
+      var w = body.clientWidth, target = (hi - lo <= w) ? (lo + hi - w) / 2 : lo - 8;
+      body.scrollTo({ left: Math.max(0, target), behavior: 'smooth' });
+    }
+    new MutationObserver(function () {
+      if (!pending) { pending = true; requestAnimationFrame(scroll); }
+    }).observe(svg, { subtree: true, attributes: true, attributeFilter: ['class'], childList: true });
+  }
+
   CJ.ready(function () {
     [initPowers, initFwd, initExc, initSync, initCopp, initChoose].forEach(function (f) {
       try { f(); } catch (e) { console.error(e); }
     });
+    ['#w-fwd', '#w-sync'].forEach(followHighlight);
   });
 })();

@@ -82,7 +82,7 @@
       parts.push('default_hugepagesz=' + psz + ' hugepagesz=' + psz + ' hugepages=' + pages);
       expl.push('<code>default_hugepagesz=' + psz + ' hugepagesz=' + psz + ' hugepages=' + pages + '</code>: reserve ' +
         CJ.fmt(hugeGiB, hugeGiB < 10 ? 2 : 0) + ' GiB at boot, before memory fragments' +
-        (sh.s > 1 ? '. The kernel spreads them over the ' + sh.s + ' NUMA nodes (about ' + Math.floor(pages / sh.s) + ' each).' : '.'));
+        (sh.s > 1 ? '. The kernel spreads them over the ' + sh.s + ' NUMA nodes (about ' + Math.floor(pages / sh.s) + ' each). To put them all on the NIC\'s node, use the node format <code>hugepages=0:' + pages + ',1:0</code> (kernel 5.18+, Documentation/admin-guide/kernel-parameters.txt).' : '.'));
       if (iso.length) {
         var r = ranges(iso);
         parts.push('isolcpus=' + r + ' nohz_full=' + r + ' rcu_nocbs=' + r);
@@ -117,7 +117,7 @@
       if (hugeGiB > ram * 0.75) warn.push('Hugepages take ' + Math.round(hugeGiB / ram * 100) + '% of RAM. The kernel may run out of memory or refuse the reservation.');
       else if (sh.s > 1 && hugeGiB / sh.s > ram / sh.s * 0.75) warn.push('Per NUMA node, hugepages take more than 75% of the node\'s memory.');
       if (psz === '2M' && hugeGiB >= 16) warn.push(CJ.fmt(pages) + ' 2 MB pages means ' + CJ.fmt(pages) + ' files to create and map at every start (section 12). 1 GB pages need far fewer.');
-      if (psz === '1G' && pages > 0 && sh.s > 1 && pages % sh.s) warn.push('An odd split: ' + pages + ' pages over ' + sh.s + ' nodes. Reserve per node through sysfs if you need an exact layout.');
+      if (psz === '1G' && pages > 0 && sh.s > 1 && pages % sh.s) warn.push('An odd split: ' + pages + ' pages over ' + sh.s + ' nodes. Use the node format hugepages=<node>:<count>,... (or per-node sysfs on old kernels) for an exact layout.');
       if (pages === 0) warn.push('No hugepages reserved: only --no-huge or runtime reservation (which fragmentation can defeat) remains.');
 
       el.out.textContent = parts.join(' ');
@@ -196,7 +196,8 @@
     var root = $('#w-fuzz'); if (!root) return;
     var svg = root.querySelector('svg');
     var st = { exec: $('#fz-exec'), paths: $('#fz-paths'), pool: $('#fz-pool'), crash: $('#fz-crash') };
-    var bugBox = $('#fz-bug');
+    var bugBox = $('#fz-bug'), no2seg = $('#fz-no2seg'), crashSeed = false;
+    function nSeeds() { return bugBox.checked && no2seg.checked ? 10 : 11; }
     /* layout */
     var N = {
       corpus: [20, 90, 110, 70, 'corpus/', 'c2'],
@@ -245,7 +246,14 @@
       var kind = 'old';
       /* New paths get rarer as coverage saturates (the fixed parser reached 80). */
       if (paths < 80 && Math.random() < 0.6 * Math.exp(-(paths - 11) / 14)) kind = 'new';
-      if (bugBox.checked && exec > 6 && Math.random() < 0.08) kind = 'crash';
+      /* Replay first: the 11 seeds go through unmutated. With the BUG, the
+         9th seed, udp4_2seg (a VALID UDP packet split over 2 mbuf segments),
+         crashes during replay, as in the captured run (section 9). Without
+         that seed, the mutator has to find a crashing input. */
+      var seedCrash = bugBox.checked && !no2seg.checked && exec === 9;
+      if (exec <= nSeeds()) kind = seedCrash ? 'crash' : 'old';
+      else if (bugBox.checked && no2seg.checked && Math.random() < 0.08) kind = 'crash';
+      if (seedCrash) crashSeed = true;
       var r = route(kind);
       var c = S.el('circle', { r: 6, 'class': kind === 'new' ? 'svg-fill-c2' : kind === 'crash' ? 'svg-fill-c4' : 'svg-fill-c7', cx: r[0][0], cy: r[0][1] }, dots);
       live.push({ el: c, r: r, L: lenOf(r), d: 0, kind: kind });
@@ -253,8 +261,9 @@
     var anim = new CJ.Animator({
       root: root, autoplay: false,
       onReset: function () {
-        S.clear(dots); live = []; spawnT = 0; crashed = false; exec = 0; paths = 11; pool = 11; crashes = 0;
-        msg.textContent = '11 seeds in the corpus, 11 paths known (as in code/corpus). Press Play.'; setStats();
+        S.clear(dots); live = []; spawnT = 0; crashed = false; crashSeed = false; exec = 0; paths = nSeeds(); pool = nSeeds(); crashes = 0;
+        no2seg.disabled = !bugBox.checked;
+        msg.textContent = nSeeds() + ' seeds in the corpus, ' + nSeeds() + ' paths known (as in code/corpus). Press Play: they are replayed first, then mutated.'; setStats();
       },
       onFrame: function (dt) {
         if (crashed) return;
@@ -268,7 +277,9 @@
             if (o.kind === 'new') { paths++; pool++; msg.textContent = 'New branch combination: input added to the corpus (' + pool + ').'; }
             if (o.kind === 'crash') {
               crashes++; crashed = true;
-              msg.textContent = 'heap-buffer-overflow: input saved to crash.bin. The fuzzer stops; minimise it, add it to regress/, fix the parser.';
+              msg.textContent = crashSeed
+                ? 'Crash on replay of seed 9, udp4_2seg: a VALID 2-segment packet, no mutation needed. Saved to crash.bin -> regress/.'
+                : 'heap-buffer-overflow after mutation: input saved to crash.bin. Minimise it, add it to regress/, fix the parser.';
               setStats(); anim.pause(); return;
             }
             o.el.remove(); live.splice(i, 1);
@@ -280,6 +291,7 @@
       }
     });
     bugBox.addEventListener('change', function () { anim.reset(); });
+    no2seg.addEventListener('change', function () { anim.reset(); });
   }
 
   /* ================================================== 4. golden signals */
@@ -335,7 +347,7 @@
       if (i === 3) s.predict = {
         question: 'The pool went 25% &rarr; 50% &rarr; 74% in use, and no packet is lost yet. What fires at t=4?',
         options: ['Nothing yet: no counter shows a problem', 'pool in use', 'rx_nombuf/s'],
-        answer: 1, explain: 'At 97.9% the pool-pressure ratio crosses 90%. That is the early warning: rx_nombuf only starts once the pool is empty.'
+        answer: 1, explain: 'At 98.1% the pool-pressure ratio crosses 90%. That is the early warning: rx_nombuf only starts once the pool is empty.'
       };
       if (i === 4) s.predict = {
         question: 'The pool is full of leaked mbufs. What happens to rx pps and the busy ratio at t=5?',
@@ -405,8 +417,15 @@
       b.addEventListener('click', function () { pick(i); });
       btns.appendChild(b);
     });
+    /* Every release from 20.11 on, from the file names in doc/guides/rel_notes/
+       (release_YY_MM.rst): 21.x had four releases (.02/.05/.08/.11), the later
+       years three (.03/.07/.11). */
+    var RELS = ['20.11', '21.02', '21.05', '21.08', '21.11', '22.03', '22.07', '22.11',
+      '23.03', '23.07', '23.11', '24.03', '24.07', '24.11', '25.03', '25.07', '25.11',
+      '26.03', '26.07', '26.11'];
     function pick(i) {
-      var r = lts[i], start = 2000 + r.y, n = (26 - r.y) * 3;
+      var r = lts[i], start = 2000 + r.y;
+      var between = RELS.slice(RELS.indexOf(r.name) + 1), n = between.length;
       $$('button', btns).forEach(function (b, k) { b.setAttribute('aria-pressed', k === i ? 'true' : 'false'); });
       bars.forEach(function (g, k) { g.rect.classList.toggle('svg-highlight', k === i); });
       var html = '<p><strong>' + r.name + '</strong>: ABI ' + r.abi + ', libraries <code>.so.' + r.abi + '</code>, PMDs in <code>dpdk/pmds-' + r.abi + '.0</code>. ' +
@@ -414,7 +433,7 @@
       if (r.y === 26) html += '<p>The current LTS and this course\'s release. Stable updates 26.11.1, 26.11.2, ... keep ABI 27: install them without rebuilding a shared-linked app.</p>';
       else {
         html += '<p>Moving from ' + r.name + ' to 26.11 crosses <strong>' + (26 - r.y) + ' ABI version' + (26 - r.y > 1 ? 's' : '') + '</strong> (' + r.abi + ' &rarr; 27): rebuild everything, and read the release notes of the <strong>' + n + ' releases</strong> in between (' +
-          (r.y + 1) + '.03 to 26.11).</p>';
+          between[0] + ' to 26.11' + (n <= 8 ? ': ' + between.join(', ') : '') + ').</p>';
         html += '<ol><li>For each: "API Changes", "ABI Changes", "Removed Items" in <code>doc/guides/rel_notes/</code>.</li>' +
           '<li>Build with <code>-Werror</code>, without <code>ALLOW_EXPERIMENTAL_API</code>, to list the experimental APIs you use.</li>' +
           '<li>grep for the 26.11 removals (section 13 checklist).</li>' +

@@ -48,7 +48,7 @@ fallback from sysfs:
   eth0: pci=0000:00:08.0 driver=virtio_net numa=-1 mtu=1400 queues=rx-0 tx-0 
 
 === Recommendation for THIS machine (not applied)
-default_hugepagesz=1G hugepagesz=1G hugepages=3 isolcpus=1-3 nohz_full=1-3 rcu_nocbs=1-3 irqaffinity=0 intel_iommu=on iommu=pt
+default_hugepagesz=1G hugepagesz=1G hugepages=3 isolcpus=1-3 nohz_full=1-3 rcu_nocbs=1-3 irqaffinity=0
   default_hugepagesz=1G hugepagesz=1G hugepages=3
       reserve hugepages at boot, before memory fragments (1/4 of 15 GiB RAM)
   isolcpus=1-3
@@ -57,8 +57,11 @@ default_hugepagesz=1G hugepagesz=1G hugepages=3 isolcpus=1-3 nohz_full=1-3 rcu_n
       no periodic timer tick and no RCU callbacks on those CPUs (less jitter)
   irqaffinity=0
       device interrupts go to CPU 0, the housekeeping CPU (with the main lcore)
-  intel_iommu=on iommu=pt
-      turn the IOMMU on for vfio-pci DMA isolation; pass-through for host devices
+  (no intel_iommu=on iommu=pt)
+      VM without IOMMU groups: the hypervisor exposes no vIOMMU, so these
+      parameters would do nothing here. Either ask for a vIOMMU (e.g. QEMU
+      -device intel-iommu) and then add them, or use vfio-pci in no-IOMMU mode
+      (enable_unsafe_noiommu_mode=1: no DMA isolation, see vm_probe.sh)
 Persist it: add to GRUB_CMDLINE_LINUX in /etc/default/grub, then update-grub (Debian/Ubuntu)
 or grubby --update-kernel=ALL --args="..." (RHEL/Fedora), and reboot.
 
@@ -111,31 +114,31 @@ $ env XDG_RUNTIME_DIR=/run <as uid 29029> ./hello_dpdk -l 0 --no-pci --file-pref
 $ <as uid 29029> ./hello_dpdk -l 0 --no-pci --file-prefix=ch29-nr --vdev=net_null0 --no-huge -m 32
     DPDK 26.11.0 (built against 26.11), 1 lcore(s), 1 port(s)
     runtime dir: /tmp/dpdk/ch29-nr  hugepages: no  IOVA: VA
-    BUDGET init_us=107855 ports_us=1813 total_us=109668
+    BUDGET init_us=106412 ports_us=1452 total_us=107864
     (no XDG_RUNTIME_DIR set, so the EAL fell back to /tmp/dpdk/<prefix>)
 
---- 4. --in-memory with hugepages: memfd hugepages, no hugetlbfs files, no runtime files
+--- 4. --in-memory with hugepages: memfd hugepages, no hugetlbfs files; only the telemetry socket in the runtime dir
 $ <as uid 29029> ./hello_dpdk -l 0 --no-pci --file-prefix=ch29-nr --vdev=net_null0 --in-memory -m 32
     DPDK 26.11.0 (built against 26.11), 1 lcore(s), 1 port(s)
     runtime dir: /tmp/dpdk/ch29-nr  hugepages: yes  IOVA: VA
-    BUDGET init_us=110322 ports_us=193 total_us=110515
+    BUDGET init_us=110159 ports_us=151 total_us=110310
 
 --- 5. a private hugetlbfs mount owned by the service user (+ its own runtime dir)
     mount: nodev on /mnt/ch29huge type hugetlbfs (rw,relatime,uid=29029,gid=29029,mode=700,pagesize=2M,size=67108864)
     files the service owns while it runs:
       /mnt/ch29huge:
-      -rw------- 1 29029 29029 2097152 Dec  3 21:56 ch29-nrmap_0_0
-      -rw------- 1 29029 29029 2097152 Dec  3 21:56 ch29-nrmap_0_1
+      -rw------- 1 29029 29029 2097152 Dec  4 02:26 ch29-nrmap_0_0
+      -rw------- 1 29029 29029 2097152 Dec  4 02:26 ch29-nrmap_0_1
       ... 16 hugepage files in all
       /tmp/ch29-xdg/dpdk/ch29-nr:
-      -rw------- 1 29029 29029   25344 Dec  3 21:56 config
-      srwxr-xr-x 1 29029 29029       0 Dec  3 21:56 dpdk_telemetry.v2
-      -rw------- 1 29029 29029 1581056 Dec  3 21:56 fbarray_memseg-2048k-0-0
-      -rw------- 1 29029 29029  188416 Dec  3 21:56 fbarray_memzone
-      -rw------- 1 29029 29029   12720 Dec  3 21:56 hugepage_info
-      srwxr-xr-x 1 29029 29029       0 Dec  3 21:56 mp_socket
+      -rw------- 1 29029 29029   25344 Dec  4 02:26 config
+      srwxr-xr-x 1 29029 29029       0 Dec  4 02:26 dpdk_telemetry.v2
+      -rw------- 1 29029 29029 1581056 Dec  4 02:26 fbarray_memseg-2048k-0-0
+      -rw------- 1 29029 29029  188416 Dec  4 02:26 fbarray_memzone
+      -rw------- 1 29029 29029   12720 Dec  4 02:26 hugepage_info
+      srwxr-xr-x 1 29029 29029       0 Dec  4 02:26 mp_socket
     runtime dir: /tmp/ch29-xdg/dpdk/ch29-nr  hugepages: yes  IOVA: VA
-    BUDGET init_us=111923 ports_us=97 total_us=112020
+    BUDGET init_us=110138 ports_us=59 total_us=110197
 
 ### outside the namespace the private mount is gone: 0 mounts named ch29huge
 
@@ -151,20 +154,20 @@ $ systemd-analyze verify <copy with ExecStart paths pointing at this folder>
 [exit status 0]
 
 $ systemd-analyze verify <copy with two typos: Restart=sometimes, LimitMEMLOCK=lots>
-bad.service:32: Failed to parse service restart specifier, ignoring: sometimes
-bad.service:40: Failed to parse resource value, ignoring: lots
+bad.service:34: Failed to parse service restart specifier, ignoring: sometimes
+bad.service:42: Failed to parse resource value, ignoring: lots
 [exit status 0  <- typos are warnings, not errors!]
 
 $ systemd-analyze security --offline=yes dpdk-app.service | tail -4
 ✓ CapabilityBoundingSet=~CAP_MAC_*                            Service cannot adjust SMACK MAC
-✗ UMask=                                                      Files created by service are group-readable by default                  0.1
+✗ UMask=                                                      Files created by service are group-writable by default                  0.1
 
 → Overall exposure level for dpdk-app.service: 5.1 MEDIUM :-|
 
 ### prestart.sh against a primary killed with SIGKILL
 $ timeout -s KILL 3 ./hello_dpdk -l 0 --no-pci -m 32 --file-prefix=ch29-svc --vdev=net_null0 -- --hold 30 &
 $ ./prestart.sh ch29-svc          # while it is still running
-prestart: prefix 'ch29-svc' is still in use by pid(s): 30965 -> refusing to clean
+prestart: prefix 'ch29-svc' is still in use by pid(s): 13740 -> refusing to clean
 [exit status 1]
 (killed by SIGKILL: no handler ran, no rte_eal_cleanup)
 $ ls /run/dpdk/ch29-svc; ls /dev/hugepages | grep -c ch29-svcmap_
@@ -181,9 +184,31 @@ $ ./prestart.sh '../etc'      # input validation
 prestart: refusing suspicious prefix '../etc'
 [exit status 2]
 
+### Who else removes stale hugepage files? The next DPDK primary on the same hugedir.
+### By default (--huge-unlink=existing) every primary's rte_eal_init() flock()s each
+### *map_* file in the hugedir and unlinks the unlocked ones, WHATEVER their prefix
+### (clear_hugedir() in lib/eal/linux/eal_hugepage_info.c).
+$ <SIGKILLed primary 'ch29-svc' again>; ls /dev/hugepages | grep -c ch29-svcmap_
+16
+$ ./hello_dpdk -l 0 --no-pci -m 4 --file-prefix=ch29-svc2 --vdev=net_null0 -- --quiet   # another prefix, normal start
+[exit status 0]
+$ ls /dev/hugepages | grep -c ch29-svcmap_
+0
+
+$ <SIGKILLed primary 'ch29-svc' again>; ls /dev/hugepages | grep -c ch29-svcmap_
+16
+$ ./hello_dpdk ... --file-prefix=ch29-svc2 --huge-unlink=never ...   # reuse mode: nobody clears the dir
+[exit status 0]
+$ ls /dev/hugepages | grep -c ch29-svcmap_
+16
+$ ./prestart.sh ch29-svc
+prestart: stale state for 'ch29-svc': runtime dir present, 16 hugepage file(s)
+prestart: removed; 0 hugepage files left
+[exit status 0]
+
 ################ 5. container_unshare.sh: container-style isolation without Docker
 (docker: no daemon running -> unshare instead)
-### host view before: hugetlbfs mounts=1, /run/dpdk entries=71, interfaces=4
+### host view before: hugetlbfs mounts=1, /run/dpdk entries=65, interfaces=4
 ### inside: hostname=ch29-container  my PID=1
 $ ps -e -o pid,comm
         PID COMMAND
@@ -203,7 +228,7 @@ $ hello_dpdk -l 0 --no-pci -m 32 --file-prefix=ch29-ctr --vdev=net_null0 -- --ho
     while running: /dev/hugepages has 16 files; /run/dpdk/ch29-ctr: config dpdk_telemetry.v2 fbarray_memseg-2048k-0-0 fbarray_memzone hugepage_info mp_socket 
     DPDK 26.11.0 (built against 26.11), 1 lcore(s), 1 port(s)
     runtime dir: /var/run/dpdk/ch29-ctr  hugepages: yes  IOVA: PA
-    BUDGET init_us=112146 ports_us=96 total_us=112242
+    BUDGET init_us=110763 ports_us=94 total_us=110857
 $ hello_dpdk ... -m 80 (more than the 64 MiB volume)
     EAL: Cannot init memory
     hello_dpdk: rte_eal_init failed: Cannot allocate memory
@@ -212,7 +237,7 @@ $ hello_dpdk ... -m 80 (more than the 64 MiB volume)
 $ hello_dpdk -l 0 --no-pci -m 32 --in-memory --vdev=net_null0 -- --hold 1 &
     while running: /dev/hugepages has 0 files; files under /run/dpdk: ./rte/dpdk_telemetry.v2 
     DPDK 26.11.0 (built against 26.11), 1 lcore(s), 1 port(s)
-    BUDGET init_us=111824 ports_us=158 total_us=111982
+    BUDGET init_us=110337 ports_us=145 total_us=110482
 
 ### host view after: hugetlbfs mounts=1, leftover ch29-ctr files: 0
 
@@ -400,51 +425,51 @@ $ ./mon_app -l 0 --no-pci --no-huge -m 128 --file-prefix=ch29-mon --vdev=net_pca
 $ python3 -I rates.py ch29-mon 6 1
 socket /run/dpdk/ch29-mon/dpdk_telemetry.v2 (max_output_len 16384)
 t        rx pps  missed/s    nombuf/s   txerr/s   pool %  busy %  alerts
-1.0       31693         0           0         0     25.5     1.0  -
-2.0       31623         0           0         0     49.7     1.1  -
-3.0       31623         0           0         0     73.8     1.2  -
-4.0       31532         0           0         0     97.9     1.2  pool in use
-5.0        2750         0         943         0    100.0     0.1  rx_nombuf/s, pool in use
-6.0           0         0         996         0    100.0     0.0  rx_nombuf/s, pool in use, rx stalled
-FIRING rx_nombuf/s  first step: no mbufs for Rx: pool undersized or LEAKING -> watch pool in_use over time
-FIRING pool in use  first step: mempool almost empty -> if it only grows, it is a leak (ch13 mbuf history)
-FIRING rx stalled   first step: link up but nothing received -> upstream, rx_nombuf, port stopped?
+1.0       31696         0           0         0     25.5     0.9  -
+2.0       31698         0           0         0     49.7     1.0  -
+3.0       31659         0           0         0     73.9     1.0  -
+4.0       31695         0           0         0     98.1     0.9  pool in use
+5.0        2527         0         952         0    100.0     0.1  rx_nombuf/s, pool in use
+6.0           0         0         999         0    100.0     0.0  rx_nombuf/s, pool in use, rx stalled
+FIRING rx_nombuf/s     first step: no mbufs for Rx: pool undersized or LEAKING -> watch pool in_use over time
+FIRING pool in use     first step: mempool almost empty -> if it only grows, it is a leak (ch13 mbuf history)
+FIRING rx stalled      first step: link up but nothing received -> upstream, rx_nombuf, port stopped?
 
 $ dpdk-telemetry-exporter.py -o openmetrics://127.0.0.1:29290 -p $DPDK_PREFIX/share/dpdk/telemetry-endpoints -s /run/dpdk/ch29-mon/dpdk_telemetry.v2 &   # then one scrape
     dpdk_counters_rx_packets{port="net_pcap0"} 131040
     dpdk_counters_rx_packets{port="net_pcap0"} 131040
     dpdk_counters_rx_missed{port="net_pcap0"} 0
-    dpdk_counters_rx_nombuf{port="net_pcap0"} 2990
+    dpdk_counters_rx_nombuf{port="net_pcap0"} 2993
     dpdk_counters_tx_errors{port="net_pcap0"} 0
-    dpdk_cpu_total_cycles{cpu="0", numa="0"} 19188806484
-    dpdk_cpu_busy_cycles{cpu="0", numa="0"} 122698682
+    dpdk_cpu_total_cycles{cpu="0", numa="0"} 19163259866
+    dpdk_cpu_busy_cycles{cpu="0", numa="0"} 103709904
     dpdk_memory_used_bytes 17003968
 mon_app: pool=4095 mbufs, leaking 1 frame in 32, poll every 1000 us, 9 s
-mon_app: rx=131040 tx=126945 rx_nombuf=4865 leaked=4095 pool_in_use=4095
+mon_app: rx=131040 tx=126945 rx_nombuf=4894 leaked=4095 pool_in_use=4095
 
 ################ 11. restart_budget.sh: rte_eal_init + port setup time vs -m (median of 5)
 mode                         -m   rte_eal_init ms        port setup ms         
---no-huge                    16    106.8 [106.8..107.0]     1.8 [  1.7..  1.8] 
---no-huge                    32    107.1 [107.1..107.4]     1.8 [  1.7..  1.9] 
---no-huge                    64    107.4 [107.2..107.4]     1.7 [  1.7..  1.8] 
-hugepages                    16    110.1 [109.8..113.3]     0.1 [  0.1..  0.1] 
-hugepages                    32    113.0 [112.5..116.1]     0.1 [  0.1..  0.1] 
-hugepages                    64    116.9 [116.7..117.7]     0.1 [  0.1..  0.1] 
-hugepages --in-memory        16    109.7 [109.6..110.0]     0.2 [  0.1..  0.2] 
-hugepages --in-memory        32    112.2 [112.0..112.4]     0.2 [  0.2..  0.2] 
-hugepages --in-memory        64    116.5 [116.5..116.7]     0.2 [  0.2..  0.2] 
+--no-huge                    16    106.6 [106.4..106.6]     1.6 [  1.5..  1.6] 
+--no-huge                    32    106.6 [106.6..106.6]     1.5 [  1.5..  1.6] 
+--no-huge                    64    106.8 [106.8..109.5]     1.5 [  1.5..  1.9] 
+hugepages                    16    108.6 [108.6..109.3]     0.1 [  0.1..  0.1] 
+hugepages                    32    110.3 [110.2..110.5]     0.1 [  0.1..  0.1] 
+hugepages                    64    114.1 [114.0..114.4]     0.1 [  0.1..  0.1] 
+hugepages --in-memory        16    108.5 [108.5..108.8]     0.1 [  0.1..  0.1] 
+hugepages --in-memory        32    110.2 [110.1..110.4]     0.1 [  0.1..  0.1] 
+hugepages --in-memory        64    113.7 [113.6..113.7]     0.1 [  0.1..  0.1] 
 
 Where do ~100 ms of rte_eal_init go? strace the sleeps:
 $ strace -f -e trace=clock_nanosleep,nanosleep -T ./hello_dpdk ... | grep -v 'tv_nsec=1000}'
-    clock_nanosleep(CLOCK_REALTIME, 0, {tv_sec=0, tv_nsec=100000000}, NULL) = 0 <0.100159>
+    clock_nanosleep(CLOCK_REALTIME, 0, {tv_sec=0, tv_nsec=100000000}, NULL) = 0 <0.100135>
 -> one 100 ms nanosleep: TSC calibration in get_tsc_freq() (lib/eal/linux/eal_timer.c),
    taken because this VM's CPUID does not report the TSC frequency.
 
 ################ 12. atlas.py: every example, app and usertool
 $ python3 -I atlas.py $DPDK_SRC ../.. > atlas.json
-example    50 total,  46 built,  38 runnable here,  19 run by a course chapter
-app        23 total,   8 built,  14 runnable here,  13 run by a course chapter
-usertool   10 total,  10 built,   9 runnable here,   6 run by a course chapter
+example    50 total,  46 prebuilt,  38 runnable here,  20 run by a course chapter
+app        23 total,   8 prebuilt,  14 runnable here,  13 run by a course chapter
+usertool   10 total,  10 prebuilt,   9 runnable here,   8 run by a course chapter
 not in the table: none
   bpf                        example   ch28  BPF program sources (t1.c...), not an application
   flow_filtering             example   ch20  net_tap/null refuse most rte_flow rules

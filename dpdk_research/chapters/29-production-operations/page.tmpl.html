@@ -55,6 +55,12 @@
   .fz-legend { font-size: .85rem; color: var(--text-muted); }
   .two-col { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 1rem; }
   @media (max-width: 700px) { .two-col { grid-template-columns: minmax(0, 1fr); } .cpu-row .row-label { width: 100%; } }
+  /* Narrow screens: keep wide diagrams at a readable size and let them
+     scroll sideways inside their own box instead of shrinking the labels. */
+  @media (max-width: 640px) {
+    figure.diagram, .widget-body { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+    figure.diagram > svg, .widget-body > svg { min-width: 600px; }
+  }
 </style>
 </head>
 <body>
@@ -131,7 +137,7 @@
 <pre><span class="prompt">$ </span><span class="cmd">./sysprep.sh</span>
 {{OUT:1}}</pre>
     </div>
-    <p class="output-caption">What to notice: one socket and one NUMA node (so no NUMA traps), a <code>hypervisor</code> flag (we are a guest), 1&nbsp;GB pages supported by the CPU but none reserved, no isolated CPUs, an IRQ mask of <code>f</code> (any CPU), <strong>no IOMMU groups</strong>, a locked-memory limit of 8&nbsp;MiB, and a <code>dpdk-devbind.py</code> that cannot even list devices because <code>lspci</code> is missing. The script falls back to sysfs: eth0 is a virtio NIC with one queue pair and MTU 1400.</p>
+    <p class="output-caption">What to notice: one socket and one NUMA node (so no NUMA traps), a <code>hypervisor</code> flag (we are a guest), 1&nbsp;GB pages supported by the CPU but none reserved, no isolated CPUs, an IRQ mask of <code>f</code> (any CPU), <strong>no IOMMU groups</strong>, a locked-memory limit of 8&nbsp;MiB, and a <code>dpdk-devbind.py</code> that cannot even list devices because <code>lspci</code> is missing. The script falls back to sysfs: eth0 is a virtio NIC with one queue pair and MTU 1400. Because this is a guest with no IOMMU groups, the recommendation leaves out <code>intel_iommu=on iommu=pt</code>: without a vIOMMU from the hypervisor those parameters do nothing, and <code>vfio-pci</code> could only run in no-IOMMU mode (section 7).</p>
 
     <div class="callout tip"><div class="callout-title">Start with the startup-error table</div>
       <p>When a DPDK app fails to start on a new host, the cause is almost always in one of four places: memory (ch4), port initialisation (ch8), multi-process (ch16), or environment and permissions (this chapter). Chapter 13 merges them into one lookup table, keyed by the exact EAL message: <a href="../13-observability-debugging/index.html#errors">ch13 &sect;10, the startup-error table</a>. Keep it open while you work through this chapter.</p>
@@ -326,7 +332,7 @@
 <pre><span class="prompt">$ </span><span class="cmd">sudo ./container_unshare.sh</span>
 {{OUT:5}}</pre>
     </div>
-    <p class="output-caption">Inside, the process is PID 1, sees only <code>lo</code>, and sees none of the host's 71 runtime directories or anyone's hugepage files. The volume's <code>size=64M</code> is a hard limit: <code>-m 80</code> fails with "Cannot init memory", exactly as a pod that asks for more than its hugepage limit does. Note that the <em>failed</em> start still left a runtime directory behind. Finally, <code>--in-memory</code> creates no hugepage files and no runtime files at all, <strong>except</strong> the telemetry socket, under the default prefix <code>rte</code>. Pass <code>--file-prefix</code> to name it, or <code>--no-telemetry</code> to drop it.</p>
+    <p class="output-caption">Inside, the process is PID 1, sees only <code>lo</code>, and sees none of the host's 65 runtime directories or anyone's hugepage files. The volume's <code>size=64M</code> is a hard limit: <code>-m 80</code> fails with "Cannot init memory", exactly as a pod that asks for more than its hugepage limit does. Note that the <em>failed</em> start still left a runtime directory behind. Finally, <code>--in-memory</code> creates no hugepage files and no runtime files at all, <strong>except</strong> the telemetry socket, under the default prefix <code>rte</code>. Pass <code>--file-prefix</code> to name it, or <code>--no-telemetry</code> to drop it.</p>
 
     <div class="tabs">
       <div class="tab-list">
@@ -450,7 +456,7 @@ ip link set ens1f0 mtu 9000                      # the VF MTU can never exceed t
         </div>
         <p class="fz-legend">Each dot is one input. Green: a new path, so it joins the corpus. Grey: nothing new, discarded. Red: the sanitizer fired. The input is saved, minimised and becomes a regression test.</p>
       </div>
-      <div class="controls"><label><input type="checkbox" id="fz-bug"> parser has the BUG</label></div>
+      <div class="controls"><label><input type="checkbox" id="fz-bug"> parser has the BUG</label> <label><input type="checkbox" id="fz-no2seg" disabled> corpus without the udp4_2seg seed</label></div>
     </div>
 
     <p>The standard fuzz entry point is <code>int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)</code>. libFuzzer, AFL++ and OSS-Fuzz all call it. Ours uses byte 0 to choose how many mbuf segments to split the frame into, and builds "fake" mbufs on the heap. Each segment's buffer is <code>malloc</code>ed with exactly its length, so reading one byte past it is a heap-buffer-overflow that ASan reports. No EAL is needed. Then it runs both our parser and DPDK's own <code>rte_net_get_ptype()</code> on the same hostile bytes.</p>
@@ -692,7 +698,7 @@ REGISTER_FAST_TEST(mbuf_autotest, NOHUGE_SKIP, ASAN_OK, test_mbuf);</code></pre>
         <div class="q-text">The BUG build of the parser crashed on <code>udp4_2seg</code>, a <em>valid</em> packet, before the mutator changed a single byte. What was wrong?</div>
         <div class="q-opts"><button class="q-opt">It read the UDP header with <code>rte_pktmbuf_mtod_offset()</code>, which only sees the first segment</button><button class="q-opt">The seed had a bad IPv4 checksum</button><button class="q-opt">UBSan does not allow 2-segment packets</button></div>
       </div>
-      <div class="q" data-answer="2" data-explain="The pool was 97.9% in use at t=4 with no loss yet. A ratio on the pool fires first; rx_nombuf/s follows a second later, and rx stalled after that. Counters alone (rx and tx) stayed plausible.">
+      <div class="q" data-answer="2" data-explain="The pool was 98.1% in use at t=4 with no loss yet. A ratio on the pool fires first; rx_nombuf/s follows a second later, and rx stalled after that. Counters alone (rx and tx) stayed plausible.">
         <div class="q-text">In the leak demo, which alert fired first, before a single packet was lost?</div>
         <div class="q-opts"><button class="q-opt"><code>rx_nombuf/s</code></button><button class="q-opt"><code>rx stalled</code></button><button class="q-opt"><code>pool in use</code></button></div>
       </div>

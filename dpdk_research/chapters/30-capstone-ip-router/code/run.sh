@@ -23,7 +23,7 @@ export CH30_TMP=$TMP
 # shellcheck source=topo.sh
 source ./topo.sh
 
-PREFIXES="ch30-s1 ch30-plus ch30-rt ch30-copp ch30-mq ch30-ops ch30-load ch30-gen ch30-ex1 ch30-ex2"
+PREFIXES="ch30-s1 ch30-plus ch30-rt ch30-nl ch30-copp ch30-mq ch30-ops ch30-load ch30-gen ch30-ex1 ch30-ex2"
 cleanup() {
 	exec 7>&- 2>/dev/null
 	jobs -p | xargs -r kill -INT 2>/dev/null
@@ -106,6 +106,8 @@ stage2_run() {   # $1 = label, rest = responder_plus options
 	$N0 python3 -I udp_client.py 10.30.3.2 9000 3 | tee "$TMP/s2u$label"
 	show "$N0 python3 -I udp_client.py 10.30.3.2 9000 2 --size 3000   # 3 fragments each"
 	$N0 python3 -I udp_client.py 10.30.3.2 9000 2 --size 3000 | tee "$TMP/s2b$label"
+	show "$N0 python3 -I bad_ip.py ch30tap2 02:30:00:00:00:03 10.30.3.1 10.30.3.2"
+	$N0 python3 -I bad_ip.py ch30tap2 02:30:00:00:00:03 10.30.3.1 10.30.3.2
 	show "$N0 python3 -I icmp_ping.py 10.30.3.2 2"
 	$N0 python3 -I icmp_ping.py 10.30.3.2 2
 	show "sleep 2; $N0 python3 -I icmp_ping.py 10.30.3.2 2   # after the ARP entry aged out"
@@ -135,6 +137,8 @@ stage2() {
 		bash -c "grep -q '0 echoed' $TMP/s2bB && grep -q 'frag_drop=6 ' $TMP/s2B.log"
 	check "ARP aging ran (arp_aged>=1 in both runs)" \
 		bash -c "grep -Eq 'arp_aged=[1-9]' $TMP/s2A.log && grep -Eq 'arp_aged=[1-9]' $TMP/s2B.log"
+	check "3 malformed IPv4 headers dropped, not echoed (bad_ip=3 in both runs)" \
+		bash -c "grep -q 'bad_ip=3$' $TMP/s2A.log && grep -q 'bad_ip=3$' $TMP/s2B.log"
 }
 
 # ===================================================================== 3
@@ -210,6 +214,7 @@ stage3() {
 	python3 -I tel.py ch30-rt /capstone/routes
 	stop_router
 	echo "--- router output"; strip < "$L"
+	stage3_t8
 	topo_down
 	echo "--- acceptance"
 	check "T1 3 pings to 10.30.1.1 answered (kernel, via tap)" grep -q "3 received" "$TMP/t1"
@@ -223,6 +228,37 @@ stage3() {
 	check "T7 before: net unreachable; with route: delivered (ns2 port unreachable); after: net unreachable" \
 		bash -c "grep -q 'code 0 (net' $TMP/t7a && grep -q 'from 10.30.99.1' $TMP/t7b && grep -q 'code 0 (net' $TMP/t7c"
 	check "T7 route freed after an RCU grace period" grep -q "freed after a .* us grace period" "$L"
+	check "T8 netlink overrun (ENOBUFS) detected and resynced" \
+		bash -c "grep -q 'ENOBUFS' $TMP/t8nl && grep -q 'resynced from a full dump' $TMP/t8nl"
+	check "T8 after the route storm the LPM matches the kernel (100 of 100 storm routes)" \
+		grep -q "kernel=100 lpm=100 match=yes" "$TMP/t8"
+}
+
+# T8: a route storm against a tiny netlink receive buffer. The router must
+# notice the overrun (recv() -> ENOBUFS), re-dump, and end up with exactly the
+# kernel's routes, including deletes it never saw as events.
+stage3_t8() {
+	local L=$TMP/t8nl B=$TMP/t8batch i
+	echo "--- T8 route storm: 700 route events, 4 KB netlink buffer, sync thread slowed to 200 us per event"
+	start_router router ch30-nl 1 --nl-rcvbuf 4096 --nl-delay-us 200
+	{
+		for i in $(seq 0 199); do echo "route add 10.31.$i.0/24 via 10.30.2.2 dev ch30tap1"; done
+		for i in $(seq 0 199); do echo "route del 10.31.$i.0/24"; done
+		for i in $(seq 0 199); do echo "route add 10.31.$i.0/24 via 10.30.2.2 dev ch30tap1"; done
+		for i in $(seq 0 2 199); do echo "route del 10.31.$i.0/24"; done
+	} > "$B"
+	show "$R ip -batch \$TMP/t8batch   # add 200, del 200, add 200, del 100: 700 events in a few ms"
+	$R ip -batch "$B"; sleep 2
+	show "grep '^\[nl\]' router log; compare kernel and LPM"
+	grep '^\[nl\]' "$TMP/ch30-nl.log" | tee "$L"
+	local k
+	k=$($R ip route show dev ch30tap1 | grep -c '^10\.31\.')
+	python3 -I tel.py ch30-nl /capstone/routes | python3 -I -c "
+import json, sys
+r = json.load(sys.stdin)['/capstone/routes']
+n = sum(1 for x in r if x.startswith('10.31.'))
+print(f'kernel={$k} lpm={n} match={\"yes\" if n == $k else \"no\"}')" | tee "$TMP/t8"
+	stop_router
 }
 
 # ===================================================================== CoPP

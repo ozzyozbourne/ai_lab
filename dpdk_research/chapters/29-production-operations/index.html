@@ -55,6 +55,12 @@
   .fz-legend { font-size: .85rem; color: var(--text-muted); }
   .two-col { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 1rem; }
   @media (max-width: 700px) { .two-col { grid-template-columns: minmax(0, 1fr); } .cpu-row .row-label { width: 100%; } }
+  /* Narrow screens: keep wide diagrams at a readable size and let them
+     scroll sideways inside their own box instead of shrinking the labels. */
+  @media (max-width: 640px) {
+    figure.diagram, .widget-body { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+    figure.diagram > svg, .widget-body > svg { min-width: 600px; }
+  }
 </style>
 </head>
 <body>
@@ -117,7 +123,7 @@
         <li><code>net_pcap</code> with <code>--no-huge --in-memory</code>: run a DPDK app in CI with no NIC, no hugepages and no shared state.</li>
         <li><code>dpdk-telemetry-exporter.py</code>: Prometheus/OpenMetrics metrics from the telemetry socket.</li>
         <li><code>readelf</code>, <code>objdump -T</code>, <code>strace</code>: sonames, symbol versions, and where start-up time goes.</li>
-        <li>All code is in <code>code/</code>. Run <code>sudo ./run.sh</code> to rebuild and rerun everything (about 30 s). <code>code/expected_output.txt</code> holds the captured output quoted below.</li>
+        <li>All code is in <code>code/</code>. Run <code>sudo ./run.sh</code> to rebuild and rerun everything (about 30&nbsp;s). <code>code/expected_output.txt</code> holds the captured output quoted below.</li>
       </ul>
     </section>
 
@@ -171,7 +177,7 @@ fallback from sysfs:
   eth0: pci=0000:00:08.0 driver=virtio_net numa=-1 mtu=1400 queues=rx-0 tx-0 
 
 <span class="hl">=== Recommendation for THIS machine (not applied)</span>
-default_hugepagesz=1G hugepagesz=1G hugepages=3 isolcpus=1-3 nohz_full=1-3 rcu_nocbs=1-3 irqaffinity=0 intel_iommu=on iommu=pt
+default_hugepagesz=1G hugepagesz=1G hugepages=3 isolcpus=1-3 nohz_full=1-3 rcu_nocbs=1-3 irqaffinity=0
   default_hugepagesz=1G hugepagesz=1G hugepages=3
       reserve hugepages at boot, before memory fragments (1/4 of 15 GiB RAM)
   isolcpus=1-3
@@ -180,12 +186,15 @@ default_hugepagesz=1G hugepagesz=1G hugepages=3 isolcpus=1-3 nohz_full=1-3 rcu_n
       no periodic timer tick and no RCU callbacks on those CPUs (less jitter)
   irqaffinity=0
       device interrupts go to CPU 0, the housekeeping CPU (with the main lcore)
-  intel_iommu=on iommu=pt
-      turn the IOMMU on for vfio-pci DMA isolation; pass-through for host devices
+  (no intel_iommu=on iommu=pt)
+      VM without IOMMU groups: the hypervisor exposes no vIOMMU, so these
+      parameters would do nothing here. Either ask for a vIOMMU (e.g. QEMU
+      -device intel-iommu) and then add them, or use vfio-pci in no-IOMMU mode
+      (enable_unsafe_noiommu_mode=1: no DMA isolation, see vm_probe.sh)
 Persist it: add to GRUB_CMDLINE_LINUX in /etc/default/grub, then update-grub (Debian/Ubuntu)
 or grubby --update-kernel=ALL --args="..." (RHEL/Fedora), and reboot.</pre>
     </div>
-    <p class="output-caption">What to notice: one socket and one NUMA node (so no NUMA traps), a <code>hypervisor</code> flag (we are a guest), 1&nbsp;GB pages supported by the CPU but none reserved, no isolated CPUs, an IRQ mask of <code>f</code> (any CPU), <strong>no IOMMU groups</strong>, a locked-memory limit of 8&nbsp;MiB, and a <code>dpdk-devbind.py</code> that cannot even list devices because <code>lspci</code> is missing. The script falls back to sysfs: eth0 is a virtio NIC with one queue pair and MTU 1400.</p>
+    <p class="output-caption">What to notice: one socket and one NUMA node (so no NUMA traps), a <code>hypervisor</code> flag (we are a guest), 1&nbsp;GB pages supported by the CPU but none reserved, no isolated CPUs, an IRQ mask of <code>f</code> (any CPU), <strong>no IOMMU groups</strong>, a locked-memory limit of 8&nbsp;MiB, and a <code>dpdk-devbind.py</code> that cannot even list devices because <code>lspci</code> is missing. The script falls back to sysfs: eth0 is a virtio NIC with one queue pair and MTU 1400. Because this is a guest with no IOMMU groups, the recommendation leaves out <code>intel_iommu=on iommu=pt</code>: without a vIOMMU from the hypervisor those parameters do nothing, and <code>vfio-pci</code> could only run in no-IOMMU mode (section 7).</p>
 
     <div class="callout tip"><div class="callout-title">Start with the startup-error table</div>
       <p>When a DPDK app fails to start on a new host, the cause is almost always in one of four places: memory (ch4), port initialisation (ch8), multi-process (ch16), or environment and permissions (this chapter). Chapter 13 merges them into one lookup table, keyed by the exact EAL message: <a href="../13-observability-debugging/index.html#errors">ch13 &sect;10, the startup-error table</a>. Keep it open while you work through this chapter.</p>
@@ -306,31 +315,31 @@ locked-memory limit (ulimit -l) for this shell: 8192 KiB
 <span class="prompt">$ </span><span class="cmd">&lt;as uid 29029&gt; ./hello_dpdk -l 0 --no-pci --file-prefix=ch29-nr --vdev=net_null0 --no-huge -m 32</span>
     DPDK 26.11.0 (built against 26.11), 1 lcore(s), 1 port(s)
     runtime dir: /tmp/dpdk/ch29-nr  hugepages: no  IOVA: VA
-    BUDGET init_us=107855 ports_us=1813 total_us=109668
+    BUDGET init_us=106412 ports_us=1452 total_us=107864
     (no XDG_RUNTIME_DIR set, so the EAL fell back to /tmp/dpdk/&lt;prefix&gt;)
 
-<span class="hl">--- 4. --in-memory with hugepages: memfd hugepages, no hugetlbfs files, no runtime files</span>
+<span class="hl">--- 4. --in-memory with hugepages: memfd hugepages, no hugetlbfs files; only the telemetry socket in the runtime dir</span>
 <span class="prompt">$ </span><span class="cmd">&lt;as uid 29029&gt; ./hello_dpdk -l 0 --no-pci --file-prefix=ch29-nr --vdev=net_null0 --in-memory -m 32</span>
     DPDK 26.11.0 (built against 26.11), 1 lcore(s), 1 port(s)
     runtime dir: /tmp/dpdk/ch29-nr  hugepages: yes  IOVA: VA
-    BUDGET init_us=110322 ports_us=193 total_us=110515
+    BUDGET init_us=110159 ports_us=151 total_us=110310
 
 <span class="hl">--- 5. a private hugetlbfs mount owned by the service user (+ its own runtime dir)</span>
     mount: nodev on /mnt/ch29huge type hugetlbfs (rw,relatime,uid=29029,gid=29029,mode=700,pagesize=2M,size=67108864)
     files the service owns while it runs:
       /mnt/ch29huge:
-      -rw------- 1 29029 29029 2097152 Dec  3 21:56 ch29-nrmap_0_0
-      -rw------- 1 29029 29029 2097152 Dec  3 21:56 ch29-nrmap_0_1
+      -rw------- 1 29029 29029 2097152 Dec  4 02:26 ch29-nrmap_0_0
+      -rw------- 1 29029 29029 2097152 Dec  4 02:26 ch29-nrmap_0_1
       ... 16 hugepage files in all
       /tmp/ch29-xdg/dpdk/ch29-nr:
-      -rw------- 1 29029 29029   25344 Dec  3 21:56 config
-      srwxr-xr-x 1 29029 29029       0 Dec  3 21:56 dpdk_telemetry.v2
-      -rw------- 1 29029 29029 1581056 Dec  3 21:56 fbarray_memseg-2048k-0-0
-      -rw------- 1 29029 29029  188416 Dec  3 21:56 fbarray_memzone
-      -rw------- 1 29029 29029   12720 Dec  3 21:56 hugepage_info
-      srwxr-xr-x 1 29029 29029       0 Dec  3 21:56 mp_socket
+      -rw------- 1 29029 29029   25344 Dec  4 02:26 config
+      srwxr-xr-x 1 29029 29029       0 Dec  4 02:26 dpdk_telemetry.v2
+      -rw------- 1 29029 29029 1581056 Dec  4 02:26 fbarray_memseg-2048k-0-0
+      -rw------- 1 29029 29029  188416 Dec  4 02:26 fbarray_memzone
+      -rw------- 1 29029 29029   12720 Dec  4 02:26 hugepage_info
+      srwxr-xr-x 1 29029 29029       0 Dec  4 02:26 mp_socket
     runtime dir: /tmp/ch29-xdg/dpdk/ch29-nr  hugepages: yes  IOVA: VA
-    BUDGET init_us=111923 ports_us=97 total_us=112020
+    BUDGET init_us=110138 ports_us=59 total_us=110197
 
 <span class="hl">### outside the namespace the private mount is gone: 0 mounts named ch29huge</span></pre>
     </div>
@@ -379,8 +388,10 @@ locked-memory limit (ulimit -l) for this shell: 8192 KiB
 Description=DPDK packet service (chapter 29 example)
 Documentation=file:///usr/share/doc/dpdk/linux_gsg/enable_func.html
 # hugepages must be mounted and the NIC bound before we start
-After=network-pre.target dev-hugepages.mount
-Requires=dev-hugepages.mount
+After=network-pre.target
+# pulls in (and orders after) the .mount unit of the service's own
+# hugetlbfs mount used by --huge-dir below
+RequiresMountsFor=/dev/hugepages/dpdk-app
 # give up after 5 crashes in 10 minutes instead of flapping forever
 StartLimitIntervalSec=600
 StartLimitBurst=5
@@ -428,7 +439,12 @@ PrivateTmp=yes
 ProtectKernelTunables=yes
 ProtectControlGroups=yes
 RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6
-UMask=0027
+# 0007, not 0027: the EAL creates its telemetry socket with the process
+# umask, and connect() needs WRITE permission on the socket. With 0027 the
+# socket is srwxr-x--- and a monitoring group cannot connect (section 8,
+# perms.sh). Hand only that socket to the monitoring group (chgrp), keep
+# mp_socket and the runtime dir closed.
+UMask=0007
 
 [Install]
 WantedBy=multi-user.target</code></pre>
@@ -484,20 +500,20 @@ dpdk-app.service: Command /usr/local/bin/hello_dpdk is not executable: No such f
 [exit status 0]
 
 <span class="prompt">$ </span><span class="cmd">systemd-analyze verify &lt;copy with two typos: Restart=sometimes, LimitMEMLOCK=lots&gt;</span>
-bad.service:32: Failed to parse service restart specifier, ignoring: sometimes
-bad.service:40: Failed to parse resource value, ignoring: lots
+bad.service:34: Failed to parse service restart specifier, ignoring: sometimes
+bad.service:42: Failed to parse resource value, ignoring: lots
 <span class="err">[exit status 0  &lt;- typos are warnings, not errors!]</span>
 
 <span class="prompt">$ </span><span class="cmd">systemd-analyze security --offline=yes dpdk-app.service | tail -4</span>
 ✓ CapabilityBoundingSet=~CAP_MAC_*                            Service cannot adjust SMACK MAC
-✗ UMask=                                                      Files created by service are group-readable by default                  0.1
+✗ UMask=                                                      Files created by service are group-writable by default                  0.1
 
 → Overall exposure level for dpdk-app.service: 5.1 MEDIUM :-|
 
 <span class="hl">### prestart.sh against a primary killed with SIGKILL</span>
 <span class="prompt">$ </span><span class="cmd">timeout -s KILL 3 ./hello_dpdk -l 0 --no-pci -m 32 --file-prefix=ch29-svc --vdev=net_null0 -- --hold 30 &amp;</span>
 <span class="prompt">$ </span><span class="cmd">./prestart.sh ch29-svc          # while it is still running</span>
-<span class="hl">prestart: prefix 'ch29-svc' is still in use by pid(s): 30965 -&gt; refusing to clean</span>
+<span class="hl">prestart: prefix 'ch29-svc' is still in use by pid(s): 13740 -&gt; refusing to clean</span>
 <span class="err">[exit status 1]</span>
 (killed by SIGKILL: no handler ran, no rte_eal_cleanup)
 <span class="prompt">$ </span><span class="cmd">ls /run/dpdk/ch29-svc; ls /dev/hugepages | grep -c ch29-svcmap_</span>
@@ -512,9 +528,31 @@ prestart: nothing to clean for 'ch29-svc'
 [exit status 0]
 <span class="prompt">$ </span><span class="cmd">./prestart.sh '../etc'      # input validation</span>
 prestart: refusing suspicious prefix '../etc'
-<span class="err">[exit status 2]</span></pre>
+<span class="err">[exit status 2]</span>
+
+<span class="hl">### Who else removes stale hugepage files? The next DPDK primary on the same hugedir.</span>
+<span class="hl">### By default (--huge-unlink=existing) every primary's rte_eal_init() flock()s each</span>
+<span class="hl">### *map_* file in the hugedir and unlinks the unlocked ones, WHATEVER their prefix</span>
+<span class="hl">### (clear_hugedir() in lib/eal/linux/eal_hugepage_info.c).</span>
+<span class="prompt">$ </span><span class="cmd">&lt;SIGKILLed primary 'ch29-svc' again&gt;; ls /dev/hugepages | grep -c ch29-svcmap_</span>
+16
+<span class="prompt">$ </span><span class="cmd">./hello_dpdk -l 0 --no-pci -m 4 --file-prefix=ch29-svc2 --vdev=net_null0 -- --quiet   # another prefix, normal start</span>
+[exit status 0]
+<span class="prompt">$ </span><span class="cmd">ls /dev/hugepages | grep -c ch29-svcmap_</span>
+0
+
+<span class="prompt">$ </span><span class="cmd">&lt;SIGKILLed primary 'ch29-svc' again&gt;; ls /dev/hugepages | grep -c ch29-svcmap_</span>
+16
+<span class="prompt">$ </span><span class="cmd">./hello_dpdk ... --file-prefix=ch29-svc2 --huge-unlink=never ...   # reuse mode: nobody clears the dir</span>
+[exit status 0]
+<span class="prompt">$ </span><span class="cmd">ls /dev/hugepages | grep -c ch29-svcmap_</span>
+16
+<span class="prompt">$ </span><span class="cmd">./prestart.sh ch29-svc</span>
+prestart: stale state for 'ch29-svc': runtime dir present, 16 hugepage file(s)
+prestart: removed; 0 hugepage files left
+[exit status 0]</pre>
     </div>
-    <p class="output-caption">Three things to take away. (1) <code>verify</code> checks more than syntax: it fails because the <code>ExecStart</code> binaries do not exist on this host. With the paths pointed at real files it passes. (2) Typos in values are <em>warnings</em> and the exit status stays 0. A CI lint step must fail on any output, not only on the exit status. (3) A SIGKILLed primary leaves 16 hugepage files behind (32&nbsp;MB that stay reserved until someone deletes them) plus its runtime directory. <code>prestart.sh</code> refuses to delete them while pid 24153 still maps them, removes them after the crash, and is idempotent.</p>
+    <p class="output-caption">Three things to take away. (1) <code>verify</code> checks more than syntax: it fails because the <code>ExecStart</code> binaries do not exist on this host. With the paths pointed at real files it passes. (2) Typos in values are <em>warnings</em> and the exit status stays 0. A CI lint step must fail on any output, not only on the exit status. (3) A SIGKILLed primary leaves 16 hugepage files behind (32&nbsp;MB) plus its runtime directory. <code>prestart.sh</code> refuses to delete them while the running process still maps them, removes them after the crash, and is idempotent. (4) The EAL also cleans up stale files on its own. By default (<code>--huge-unlink=existing</code>), every primary's <code>rte_eal_init()</code> takes a non-blocking <code>flock()</code> on each <code>*map_*</code> file in its hugepage directory and unlinks every file that no live process holds, <em>whatever its prefix</em> (<code>clear_hugedir()</code> in <span class="src-path">lib/eal/linux/eal_hugepage_info.c</span>). The last part of the output shows this: a normal start under another prefix removed all 16 stale files, and a start with <code>--huge-unlink=never</code> (page reuse) left them in place. So leaked files pin memory only until the next DPDK primary starts on that directory. <code>prestart.sh</code> still matters for the stale runtime directory, for the memory held between the crash and the restart, for a dedicated hugetlbfs mount that nothing else starts on, and for set-ups that use <code>--huge-unlink=never</code>.</p>
 
     <div class="callout warning"><div class="callout-title">Never "rm -rf /dev/hugepages/*"</div><p>Other DPDK processes on the host (a second instance, a secondary, another team's app) map files in the same directory. Delete only your own prefix's files, and only after checking that no process maps them. That is what <code>prestart.sh</code> does by scanning <code>/proc/*/maps</code> and <code>/proc/*/fd</code>. Better still, give each service its own hugetlbfs mount (section 4), so there is nothing to share.</p></div>
 
@@ -554,7 +592,7 @@ prestart: refusing suspicious prefix '../etc'
       <div class="term-bar"><span class="title">code/expected_output.txt: container_unshare.sh</span></div>
 <pre><span class="prompt">$ </span><span class="cmd">sudo ./container_unshare.sh</span>
 (docker: no daemon running -&gt; unshare instead)
-<span class="hl">### host view before: hugetlbfs mounts=1, /run/dpdk entries=71, interfaces=4</span>
+<span class="hl">### host view before: hugetlbfs mounts=1, /run/dpdk entries=65, interfaces=4</span>
 <span class="hl">### inside: hostname=ch29-container  my PID=1</span>
 <span class="prompt">$ </span><span class="cmd">ps -e -o pid,comm</span>
         PID COMMAND
@@ -574,7 +612,7 @@ prestart: refusing suspicious prefix '../etc'
     while running: /dev/hugepages has 16 files; /run/dpdk/ch29-ctr: config dpdk_telemetry.v2 fbarray_memseg-2048k-0-0 fbarray_memzone hugepage_info mp_socket 
     DPDK 26.11.0 (built against 26.11), 1 lcore(s), 1 port(s)
     runtime dir: /var/run/dpdk/ch29-ctr  hugepages: yes  IOVA: PA
-    BUDGET init_us=112146 ports_us=96 total_us=112242
+    BUDGET init_us=110763 ports_us=94 total_us=110857
 <span class="prompt">$ </span><span class="cmd">hello_dpdk ... -m 80 (more than the 64 MiB volume)</span>
 <span class="err">    EAL: Cannot init memory</span>
 <span class="err">    hello_dpdk: rte_eal_init failed: Cannot allocate memory</span>
@@ -583,11 +621,11 @@ prestart: refusing suspicious prefix '../etc'
 <span class="prompt">$ </span><span class="cmd">hello_dpdk -l 0 --no-pci -m 32 --in-memory --vdev=net_null0 -- --hold 1 &amp;</span>
     while running: /dev/hugepages has 0 files; files under /run/dpdk: ./rte/dpdk_telemetry.v2 
     DPDK 26.11.0 (built against 26.11), 1 lcore(s), 1 port(s)
-    BUDGET init_us=111824 ports_us=158 total_us=111982
+    BUDGET init_us=110337 ports_us=145 total_us=110482
 
 <span class="hl">### host view after: hugetlbfs mounts=1, leftover ch29-ctr files: 0</span></pre>
     </div>
-    <p class="output-caption">Inside, the process is PID 1, sees only <code>lo</code>, and sees none of the host's 71 runtime directories or anyone's hugepage files. The volume's <code>size=64M</code> is a hard limit: <code>-m 80</code> fails with "Cannot init memory", exactly as a pod that asks for more than its hugepage limit does. Note that the <em>failed</em> start still left a runtime directory behind. Finally, <code>--in-memory</code> creates no hugepage files and no runtime files at all, <strong>except</strong> the telemetry socket, under the default prefix <code>rte</code>. Pass <code>--file-prefix</code> to name it, or <code>--no-telemetry</code> to drop it.</p>
+    <p class="output-caption">Inside, the process is PID 1, sees only <code>lo</code>, and sees none of the host's 65 runtime directories or anyone's hugepage files. The volume's <code>size=64M</code> is a hard limit: <code>-m 80</code> fails with "Cannot init memory", exactly as a pod that asks for more than its hugepage limit does. Note that the <em>failed</em> start still left a runtime directory behind. Finally, <code>--in-memory</code> creates no hugepage files and no runtime files at all, <strong>except</strong> the telemetry socket, under the default prefix <code>rte</code>. Pass <code>--file-prefix</code> to name it, or <code>--no-telemetry</code> to drop it.</p>
 
     <div class="tabs">
       <div class="tab-list">
@@ -640,8 +678,11 @@ spec:
 ---
 # AF_XDP variant (no VF, no vfio): the AF_XDP device plugin hands the pod a
 # netdev queue and, with use_cni, the BPF map fd over a UNIX socket, so the
-# pod needs no CAP_NET_ADMIN/CAP_BPF. The app then uses:
-#   --vdev=net_af_xdp0,iface=$(AFXDP_IFACE),use_cni=1
+# pod loads no XDP program and needs no CAP_NET_ADMIN. It still needs
+# CAP_NET_RAW (AF_XDP socket), IPC_LOCK or a raised memlock limit (umem),
+# and CAP_BPF on kernels older than 5.19 (af_xdp_dp.rst). The app then uses:
+#   --vdev=net_af_xdp0,iface=$(AFXDP_IFACE),use_cni=1[,dp_path=&lt;uds path&gt;]
+# (or use_pinned_map=1[,dp_path=&lt;pinned xsks_map&gt;] for a map pinned in bpffs)
 # (doc/guides/howto/af_xdp_dp.rst, doc/guides/nics/af_xdp.rst)</code></pre></div>
       <div class="tab-panel" data-tab="docker"><pre><code class="language-bash"># SPDX-License-Identifier: BSD-3-Clause
 # Chapter 29: a container image for a static DPDK application (TEXT ONLY:
@@ -677,7 +718,7 @@ ENTRYPOINT ["/usr/local/bin/hello_dpdk", "--in-memory", "-l", "2-3"]</code></pre
       <li><strong>Exclusive CPUs need the static CPU manager policy <em>and</em> a Guaranteed pod</strong>, meaning requests equal to limits with whole CPUs. Otherwise the lcores share CPUs with other pods, and <code>-l 2-3</code> inside the container names CPUs that may not even be in its cpuset. Read the allowed set from <code>/sys/fs/cgroup/cpuset.cpus.effective</code> (or <code>sched_getaffinity</code>) at start-up and build <code>-l</code> from it.</li>
       <li><strong>Hugepages are a separate resource</strong> (<code>hugepages-1Gi</code>, <code>hugepages-2Mi</code>), and the node must have them reserved at boot. The volume's medium must match the page size you request.</li>
       <li><strong>SR-IOV</strong>: the SR-IOV network device plugin advertises VFs bound to vfio-pci as a resource (<code>intel.com/sriov_dpdk</code> in the example). The pod gets <code>/dev/vfio/&lt;group&gt;</code> and the VF's PCI address. It still needs <code>IPC_LOCK</code> or a large memlock limit for the DMA mappings.</li>
-      <li><strong>AF_XDP</strong>: the AF_XDP device plugin and CNI give the pod a netdev queue and pass the XSK map's file descriptor over a UNIX socket. With <code>--vdev=net_af_xdp0,iface=...,use_cni=1</code> the pod needs neither <code>CAP_NET_ADMIN</code> nor <code>CAP_BPF</code> (<span class="src-path">doc/guides/howto/af_xdp_dp.rst</span>, <span class="src-path">doc/guides/nics/af_xdp.rst</span>).</li>
+      <li><strong>AF_XDP</strong>: the AF_XDP device plugin and CNI give the pod a netdev queue and pass the XSK map's file descriptor over a UNIX socket. With <code>--vdev=net_af_xdp0,iface=...,use_cni=1</code> (or <code>use_pinned_map=1</code> for an XSK map pinned in bpffs; either one can be combined with the <code>dp_path=</code> devarg, which names the plugin's UDS socket or pinned-map path) the pod does not load the XDP program itself, so it needs no <code>CAP_NET_ADMIN</code>. It still needs <code>CAP_NET_RAW</code> to create the AF_XDP socket, <code>IPC_LOCK</code> (or a raised memlock limit) for the umem, and <code>CAP_BPF</code> on kernels older than 5.19 (<span class="src-path">doc/guides/howto/af_xdp_dp.rst</span>, <span class="src-path">doc/guides/nics/af_xdp.rst</span>).</li>
       <li><strong>Use <code>--in-memory</code></strong> unless you need secondary processes. Then there is nothing for a restarted container to trip over.</li>
     </ul>
 
@@ -804,7 +845,7 @@ ip link set ens1f0 mtu 9000                      # the VF MTU can never exceed t
 <span class="ok">    monitor: connected, /eal/params -&gt; {"/eal/params":["./hello_dpdk","-l","0","--no-pci","--no-hug...</span>
     (the monitor can now also reach mp_socket? no: mp_socket kept its root group)</pre>
     </div>
-    <p class="output-caption">Opening the directories to the group is not enough (step 2): with umask 022 the socket is <code>srwxr-xr-x</code>, so the group has no write bit and <code>connect()</code> fails. Starting the service with umask 007 (step 3, or <code>UMask=0007</code> in the unit) and handing only the telemetry socket to the monitoring group lets the agent in. <code>mp_socket</code> stays root-only, so no secondary process can attach. (<code>UNKNOWN</code> is the group name of gid 29030, which has no entry in <code>/etc/group</code>.)</p>
+    <p class="output-caption">Opening the directories to the group is not enough (step 2): with umask 022 the socket is <code>srwxr-xr-x</code>, so the group has no write bit and <code>connect()</code> fails. Starting the service with umask 007 (step 3, or <code>UMask=0007</code> in the unit; <code>code/dpdk-app.service</code> sets exactly that, because the more common <code>UMask=0027</code> would make the socket <code>srwxr-x---</code> and lock the monitoring group out) and handing only the telemetry socket to the monitoring group lets the agent in. <code>mp_socket</code> stays root-only, so no secondary process can attach. (<code>UNKNOWN</code> is the group name of gid 29030, which has no entry in <code>/etc/group</code>.)</p>
     <p><strong>When you find a vulnerability in DPDK itself</strong>, do not post it to the mailing list or Bugzilla. <span class="src-path">doc/guides/contributing/vulnerability.rst</span> asks for a private report to <code>security@dpdk.org</code> (GPG-encrypted if you can), followed by an embargo, a CVE and a coordinated release. On the consuming side, the only way to receive those fixes is to <strong>run an LTS release and follow its stable updates</strong> (section 13). An application pinned to a random snapshot never gets them.</p>
 
     <!-- ===================================================== 9 -->
@@ -863,7 +904,7 @@ ip link set ens1f0 mtu 9000                      # the VF MTU can never exceed t
         </div>
         <p class="fz-legend">Each dot is one input. Green: a new path, so it joins the corpus. Grey: nothing new, discarded. Red: the sanitizer fired. The input is saved, minimised and becomes a regression test.</p>
       </div>
-      <div class="controls"><label><input type="checkbox" id="fz-bug"> parser has the BUG</label></div>
+      <div class="controls"><label><input type="checkbox" id="fz-bug"> parser has the BUG</label> <label><input type="checkbox" id="fz-no2seg" disabled> corpus without the udp4_2seg seed</label></div>
     </div>
 
     <p>The standard fuzz entry point is <code>int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)</code>. libFuzzer, AFL++ and OSS-Fuzz all call it. Ours uses byte 0 to choose how many mbuf segments to split the frame into, and builds "fake" mbufs on the heap. Each segment's buffer is <code>malloc</code>ed with exactly its length, so reading one byte past it is a heap-buffer-overflow that ASan reports. No EAL is needed. Then it runs both our parser and DPDK's own <code>rte_net_get_ptype()</code> on the same hostile bytes.</p>
@@ -1068,14 +1109,16 @@ jobs:
     runs-on: ubuntu-24.04
     strategy:
       matrix:
-        dpdk: ["25.11", "26.11"]          # current LTS and the next one
+        dpdk: ["25.11", "26.11"]          # previous and current LTS
         sanitizer: ["", "address,undefined"]
     steps:
       - uses: actions/checkout@v4
       - name: Install DPDK ${{ matrix.dpdk }} (cached)
         run: ./ci/install_dpdk.sh ${{ matrix.dpdk }}
       - name: Build (-Werror, optional sanitizers)
-        run: make CFLAGS="-O1 -g -Wall -Werror ${{ matrix.sanitizer &amp;&amp; format('-fsanitize={0}', matrix.sanitizer) || '' }}"
+        # EXTRA_CFLAGS, not CFLAGS: a command-line CFLAGS would override the
+        # Makefile's CFLAGS (and its pkg-config --cflags libdpdk) entirely.
+        run: make EXTRA_CFLAGS="-O1 -Werror ${{ matrix.sanitizer &amp;&amp; format('-fsanitize={0}', matrix.sanitizer) || '' }}"
       - name: Golden-pcap regression
         run: ./golden_pcap_test.sh
       - name: Fuzz corpus and regression inputs (bounded)
@@ -1123,7 +1166,7 @@ l3_lite (BUG build): rx=12 tx=9 drop_l2=2 drop_hdr=0 drop_ttl=1
 <span class="err">[exit status 1]</span></pre>
     </div>
     <p class="output-caption">The BUG build decrements the TTL but forgets the checksum. Its own counters are identical to the good build's (rx=12 tx=9), so only the output comparison sees that every forwarded frame now has a bad IPv4 checksum, and a real router downstream would drop all of them.</p>
-    <p>A complete CI matrix for a DPDK app adds: builds against the current LTS and the next release (to see API changes early), an ASan/UBSan build that runs the same tests, the fuzz regression inputs, a bounded fuzz run, and a performance smoke test on real hardware (nightly, not per commit, with medians, as in ch22).</p>
+    <p>A complete CI matrix for a DPDK app adds: builds against the previous and the current LTS (the YAML below), plus, ideally, <code>main</code> or the next release candidate to see API changes early, an ASan/UBSan build that runs the same tests, the fuzz regression inputs, a bounded fuzz run, and a performance smoke test on real hardware (nightly, not per commit, with medians, as in ch22).</p>
     <h3 id="dpdk-tests">How DPDK tests itself</h3>
     <p>DPDK's own unit tests live in <code>app/test</code> and build into one binary, <code>dpdk-test</code>. It is not built here (the build used <code>-Dtests=false</code>), so this is a reading tour. Each test file registers a command with a macro from <span class="src-path">app/test/test.h</span>:</p>
 <pre><code class="language-c">/* app/test/test_ring.c */
@@ -1179,6 +1222,8 @@ def main():
                                                 "txerr/s", "pool %", "busy %", "alerts"))
     prev = sample(t, pool)
     t0 = prev["t"]
+    seen = False
+    r = None
     for _ in range(n):
         time.sleep(interval)
         cur = sample(t, pool)
@@ -1189,6 +1234,9 @@ def main():
         r["link"] = cur["link"]
         dtot = cur["total"] - prev["total"]
         busy = 100.0 * (cur["busy"] - prev["busy"]) / dtot if dtot else 0.0
+        r["busy_pct"] = busy
+        r["seen_traffic"] = seen
+        seen = seen or r["ipackets/s"] &gt; 0
         fired = [name for name, cond, _ in RULES if cond(r)]
         print("%-5.1f %9.0f %9.0f %11.0f %9.0f %8.1f %7.1f  %s" % (
             cur["t"] - t0, r["ipackets/s"], r["imissed/s"], r["rx_nombuf/s"],
@@ -1202,27 +1250,27 @@ def main():
 <span class="prompt">$ </span><span class="cmd">python3 -I rates.py ch29-mon 6 1</span>
 socket /run/dpdk/ch29-mon/dpdk_telemetry.v2 (max_output_len 16384)
 t        rx pps  missed/s    nombuf/s   txerr/s   pool %  busy %  alerts
-1.0       31693         0           0         0     25.5     1.0  -
-2.0       31623         0           0         0     49.7     1.1  -
-3.0       31623         0           0         0     73.8     1.2  -
-4.0       31532         0           0         0     97.9     1.2  pool in use
-5.0        2750         0         943         0    100.0     0.1  rx_nombuf/s, pool in use
-6.0           0         0         996         0    100.0     0.0  rx_nombuf/s, pool in use, rx stalled
-<span class="hl">FIRING rx_nombuf/s  first step: no mbufs for Rx: pool undersized or LEAKING -&gt; watch pool in_use over time</span>
-<span class="hl">FIRING pool in use  first step: mempool almost empty -&gt; if it only grows, it is a leak (ch13 mbuf history)</span>
-<span class="hl">FIRING rx stalled   first step: link up but nothing received -&gt; upstream, rx_nombuf, port stopped?</span>
+1.0       31696         0           0         0     25.5     0.9  -
+2.0       31698         0           0         0     49.7     1.0  -
+3.0       31659         0           0         0     73.9     1.0  -
+4.0       31695         0           0         0     98.1     0.9  pool in use
+5.0        2527         0         952         0    100.0     0.1  rx_nombuf/s, pool in use
+6.0           0         0         999         0    100.0     0.0  rx_nombuf/s, pool in use, rx stalled
+<span class="hl">FIRING rx_nombuf/s     first step: no mbufs for Rx: pool undersized or LEAKING -&gt; watch pool in_use over time</span>
+<span class="hl">FIRING pool in use     first step: mempool almost empty -&gt; if it only grows, it is a leak (ch13 mbuf history)</span>
+<span class="hl">FIRING rx stalled      first step: link up but nothing received -&gt; upstream, rx_nombuf, port stopped?</span>
 
 <span class="prompt">$ </span><span class="cmd">dpdk-telemetry-exporter.py -o openmetrics://127.0.0.1:29290 -p $DPDK_PREFIX/share/dpdk/telemetry-endpoints -s /run/dpdk/ch29-mon/dpdk_telemetry.v2 &amp;   # then one scrape</span>
     dpdk_counters_rx_packets{port="net_pcap0"} 131040
     dpdk_counters_rx_packets{port="net_pcap0"} 131040
     dpdk_counters_rx_missed{port="net_pcap0"} 0
-    dpdk_counters_rx_nombuf{port="net_pcap0"} 2990
+    dpdk_counters_rx_nombuf{port="net_pcap0"} 2993
 <span class="err">    dpdk_counters_tx_errors{port="net_pcap0"} 0</span>
-    dpdk_cpu_total_cycles{cpu="0", numa="0"} 19188806484
-    dpdk_cpu_busy_cycles{cpu="0", numa="0"} 122698682
+    dpdk_cpu_total_cycles{cpu="0", numa="0"} 19163259866
+    dpdk_cpu_busy_cycles{cpu="0", numa="0"} 103709904
     dpdk_memory_used_bytes 17003968
 mon_app: pool=4095 mbufs, leaking 1 frame in 32, poll every 1000 us, 9 s
-mon_app: rx=131040 tx=126945 rx_nombuf=4865 leaked=4095 pool_in_use=4095</pre>
+mon_app: rx=131040 tx=126945 rx_nombuf=4894 leaked=4095 pool_in_use=4095</pre>
     </div>
     <div class="widget" id="w-sig">
       <div class="widget-head"><span class="widget-title">Watching the leak: predict the next alert</span><span class="badge">interactive</span></div>
@@ -1233,7 +1281,11 @@ mon_app: rx=131040 tx=126945 rx_nombuf=4865 leaked=4095 pool_in_use=4095</pre>
 # Chapter 29: alerts.yaml - Prometheus alerting rules for a DPDK service
 # (text: no Prometheus runs here). Metric names are the ones
 # usertools/dpdk-telemetry-exporter.py serves (dpdk_&lt;endpoint&gt;_&lt;metric&gt;),
-# captured in expected_output.txt. rates.py evaluates the same rules locally.
+# captured in expected_output.txt. rates.py evaluates the same rules locally,
+# plus one more: "pool in use" (mempool in-use ratio &gt; 90%). The stock
+# exporter has no mempool metric, so that rule needs a custom endpoint file
+# (in the exporter's -p directory) that reads /mempool/info; then e.g.
+#   expr: dpdk_mempool_in_use_ratio &gt; 0.9   (name chosen by your endpoint)
 #
 # Rule of thumb: alert on RATES (rate()/increase()) and RATIOS, never on the
 # raw cumulative counters, and give each alert the first diagnostic step.
@@ -1300,19 +1352,19 @@ groups:
       <div class="term-bar"><span class="title">code/expected_output.txt: restart_budget.sh (4-vCPU VM, software port: small-scale numbers)</span></div>
 <pre><span class="prompt">$ </span><span class="cmd">sudo ./restart_budget.sh</span>
 mode                         -m   rte_eal_init ms        port setup ms         
---no-huge                    16    106.8 [106.8..107.0]     1.8 [  1.7..  1.8] 
---no-huge                    32    107.1 [107.1..107.4]     1.8 [  1.7..  1.9] 
---no-huge                    64    107.4 [107.2..107.4]     1.7 [  1.7..  1.8] 
-hugepages                    16    110.1 [109.8..113.3]     0.1 [  0.1..  0.1] 
-hugepages                    32    113.0 [112.5..116.1]     0.1 [  0.1..  0.1] 
-hugepages                    64    116.9 [116.7..117.7]     0.1 [  0.1..  0.1] 
-hugepages --in-memory        16    109.7 [109.6..110.0]     0.2 [  0.1..  0.2] 
-hugepages --in-memory        32    112.2 [112.0..112.4]     0.2 [  0.2..  0.2] 
-hugepages --in-memory        64    116.5 [116.5..116.7]     0.2 [  0.2..  0.2] 
+--no-huge                    16    106.6 [106.4..106.6]     1.6 [  1.5..  1.6] 
+--no-huge                    32    106.6 [106.6..106.6]     1.5 [  1.5..  1.6] 
+--no-huge                    64    106.8 [106.8..109.5]     1.5 [  1.5..  1.9] 
+hugepages                    16    108.6 [108.6..109.3]     0.1 [  0.1..  0.1] 
+hugepages                    32    110.3 [110.2..110.5]     0.1 [  0.1..  0.1] 
+hugepages                    64    114.1 [114.0..114.4]     0.1 [  0.1..  0.1] 
+hugepages --in-memory        16    108.5 [108.5..108.8]     0.1 [  0.1..  0.1] 
+hugepages --in-memory        32    110.2 [110.1..110.4]     0.1 [  0.1..  0.1] 
+hugepages --in-memory        64    113.7 [113.6..113.7]     0.1 [  0.1..  0.1] 
 
 Where do ~100 ms of rte_eal_init go? strace the sleeps:
 <span class="prompt">$ </span><span class="cmd">strace -f -e trace=clock_nanosleep,nanosleep -T ./hello_dpdk ... | grep -v 'tv_nsec=1000}'</span>
-    clock_nanosleep(CLOCK_REALTIME, 0, {tv_sec=0, tv_nsec=100000000}, NULL) = 0 &lt;0.100159&gt;
+    clock_nanosleep(CLOCK_REALTIME, 0, {tv_sec=0, tv_nsec=100000000}, NULL) = 0 &lt;0.100135&gt;
 -&gt; one 100 ms nanosleep: TSC calibration in get_tsc_freq() (lib/eal/linux/eal_timer.c),
    taken because this VM's CPUID does not report the TSC frequency.</pre>
     </div>
@@ -1322,7 +1374,7 @@ Where do ~100 ms of rte_eal_init go? strace the sleeps:
       </svg>
       <figcaption><span class="fig-num"></span>The table above as a chart (drawn from the captured numbers). The pale part of each bar is the 100&nbsp;ms TSC calibration sleep. The coloured part is everything else, and the whisker shows the min and max of the 5 runs.</figcaption>
     </figure>
-    <p class="output-caption">About 100&nbsp;ms of every start is a single <code>nanosleep</code>: the EAL measures the TSC frequency because this VM's CPUID does not report it (<code>get_tsc_freq()</code> in <span class="src-path">lib/eal/linux/eal_timer.c</span>). On bare metal with a known TSC frequency that cost disappears. Hugepage memory adds about 0.1&nbsp;ms per 2&nbsp;MB page here (+6&nbsp;ms for 64&nbsp;MB). Pool creation is 15&times; faster on hugepages than on <code>--no-huge</code> memory (0.1 against 1.5&nbsp;ms) because it takes far fewer page faults.</p>
+    <p class="output-caption">About 100&nbsp;ms of every start is a single <code>nanosleep</code>: the EAL measures the TSC frequency because this VM's CPUID does not report it (<code>get_tsc_freq()</code> in <span class="src-path">lib/eal/linux/eal_timer.c</span>). On bare metal with a known TSC frequency that cost disappears. Hugepage memory adds about 0.2&nbsp;ms per 2&nbsp;MB page here: going from <code>-m 16</code> to <code>-m 64</code> (8 to 32 pages) costs 5.5&nbsp;ms, and <code>-m 64</code> on hugepages takes 7.3&nbsp;ms longer than on <code>--no-huge</code> memory. Pool + port set-up is about 15&times; faster on hugepages (0.1 against 1.5&ndash;1.6&nbsp;ms), mostly because creating the mempool takes far fewer page faults.</p>
     <p>Scale those per-page numbers up and you get the real production budget. 16&nbsp;GB of 2&nbsp;MB pages means 8192 files to create and map. The same memory in 1&nbsp;GB pages is 16 mappings, which is one more reason for 1&nbsp;GB pages. A real NIC's <code>rte_eth_dev_start()</code> also has to fill its descriptor rings, program the device and wait for link-up, which takes from hundreds of milliseconds to seconds. Options that change the budget:</p>
     <ul>
       <li><code>--huge-unlink</code> deletes hugepage files right after mapping them, so a crash cannot leave files behind. Secondaries can then no longer attach, though.</li>
@@ -1451,13 +1503,13 @@ DPDK 26.11.0 (built against 26.11), 1 lcore(s), 0 port(s)</pre>
 
     <!-- ===================================================== 16 -->
     <h2 id="atlas"><span class="sec-num">16</span>The sample-application and tools atlas</h2>
-    <p>The DPDK tree ships 50 sample applications in <code>examples/</code> (after expanding <code>multi_process</code> and <code>server_node_efd</code>), 23 programs in <code>app/</code>, and 10 Python tools in <code>usertools/</code>. <code>code/atlas.py</code> lists them from the source tree and joins three facts. Is there a binary in the build directory (46 examples are built here; prebuilt samples are not on <code>PATH</code>, so call them as <code>$DPDK_SRC/build/examples/dpdk-&lt;name&gt;</code>)? Which chapter's <code>run.sh</code> actually runs it (found by grep across the course)? And can it run on this VM, with the reason when it cannot?</p>
+    <p>The DPDK tree ships 50 sample applications in <code>examples/</code> (after expanding <code>multi_process</code> and <code>server_node_efd</code>), 23 programs in <code>app/</code>, and 10 Python tools in <code>usertools/</code>. <code>code/atlas.py</code> lists them from the source tree and joins three facts. Is there a binary in the build directory (46 examples are built here; prebuilt samples are not on <code>PATH</code>, so call them as <code>$DPDK_SRC/build/examples/dpdk-&lt;name&gt;</code>)? Which chapter actually runs it (found by grep over every <code>*.sh</code> and <code>*.py</code> in each chapter's <code>code/</code>, so the helper scripts that <code>run.sh</code> calls count too)? And can it run on this VM, with the reason when it cannot? In the summary, <em>prebuilt</em> means a binary in <code>$DPDK_SRC/build</code>. For <code>app/</code> the runnable count is larger than the prebuilt count, because a few tools (<code>dpdk-test-fib</code>, <code>dpdk-test-acl</code>, <code>dpdk-test-sad</code>, ...) are not prebuilt but a chapter builds them from source and runs them.</p>
     <div class="terminal" data-copy>
       <div class="term-bar"><span class="title">code/expected_output.txt: atlas.py (the not-runnable rows)</span></div>
 <pre><span class="prompt">$ </span><span class="cmd">python3 -I atlas.py $DPDK_SRC ../.. &gt; atlas.json</span>
-example    50 total,  46 built,  38 runnable here,  19 run by a course chapter
-app        23 total,   8 built,  14 runnable here,  13 run by a course chapter
-usertool   10 total,  10 built,   9 runnable here,   6 run by a course chapter
+example    50 total,  46 prebuilt,  38 runnable here,  20 run by a course chapter
+app        23 total,   8 prebuilt,  14 runnable here,  13 run by a course chapter
+usertool   10 total,  10 prebuilt,   9 runnable here,   8 run by a course chapter
 not in the table: none
   bpf                        example   ch28  BPF program sources (t1.c...), not an application
   flow_filtering             example   ch20  net_tap/null refuse most rte_flow rules
@@ -1505,7 +1557,7 @@ not in the table: none
       <li><strong>"Cannot init memory" or "Error parsing command line arguments" as non-root</strong>: these are permission errors on the hugepage mount or the runtime directory. Read the EAL line before the error, not <code>rte_errno</code>.</li>
       <li><strong>Setting <code>XDG_RUNTIME_DIR</code> for a root service</strong>: root ignores it and uses <code>/var/run/dpdk</code>. Use <code>RUNTIME_DIRECTORY</code> (systemd's <code>RuntimeDirectory=</code>).</li>
       <li><strong><code>--in-memory</code> does not mean "no files"</strong>: it still creates the telemetry socket under the runtime directory. Use <code>--no-telemetry</code> if you need nothing there.</li>
-      <li><strong>Hugepage files left behind after a crash</strong>: SIGKILL, OOM or a segfault leave every map file (16 of them in section 5), and a clean exit leaves them too unless you use <code>--huge-unlink</code>. The next start then has less memory. Clean them in <code>ExecStartPre</code>, but only after proving that no process still maps them.</li>
+      <li><strong>Hugepage files left behind after a crash</strong>: SIGKILL, OOM or a segfault leave every map file (16 of them in section 5), and a clean exit leaves them too unless you use <code>--huge-unlink</code>. They pin that memory until someone deletes them. Usually that someone is the next DPDK primary on the same hugepage directory: by default its <code>rte_eal_init()</code> unlinks every unlocked map file, of any prefix. Nothing reclaims them if nothing starts there again, or if the next start uses <code>--huge-unlink=never</code>, and the stale runtime directory stays either way. Clean both in <code>ExecStartPre</code>, but only after proving that no process still maps them.</li>
       <li><strong><code>LimitMEMLOCK</code> left at the default</strong> with vfio-pci: DMA mapping fails at the first memory segment, as "Cannot set up DMA remapping".</li>
       <li><strong>A telemetry socket nobody else can use, or one everybody can</strong>: by default only the same uid can connect. Do not "fix" that with <code>chmod 777</code> on the runtime directory, which also opens <code>mp_socket</code> to any local user.</li>
       <li><strong>Parsing with <code>rte_pktmbuf_mtod_offset()</code> past the first segment</strong>, or trusting IHL or a length field: use <code>rte_pktmbuf_read()</code> and check every length against <code>pkt_len</code>.</li>
@@ -1531,7 +1583,7 @@ not in the table: none
         <div class="q-text">The BUG build of the parser crashed on <code>udp4_2seg</code>, a <em>valid</em> packet, before the mutator changed a single byte. What was wrong?</div>
         <div class="q-opts"><button class="q-opt">It read the UDP header with <code>rte_pktmbuf_mtod_offset()</code>, which only sees the first segment</button><button class="q-opt">The seed had a bad IPv4 checksum</button><button class="q-opt">UBSan does not allow 2-segment packets</button></div>
       </div>
-      <div class="q" data-answer="2" data-explain="The pool was 97.9% in use at t=4 with no loss yet. A ratio on the pool fires first; rx_nombuf/s follows a second later, and rx stalled after that. Counters alone (rx and tx) stayed plausible.">
+      <div class="q" data-answer="2" data-explain="The pool was 98.1% in use at t=4 with no loss yet. A ratio on the pool fires first; rx_nombuf/s follows a second later, and rx stalled after that. Counters alone (rx and tx) stayed plausible.">
         <div class="q-text">In the leak demo, which alert fired first, before a single packet was lost?</div>
         <div class="q-opts"><button class="q-opt"><code>rx_nombuf/s</code></button><button class="q-opt"><code>rx stalled</code></button><button class="q-opt"><code>pool in use</code></button></div>
       </div>
@@ -1556,16 +1608,20 @@ Server: 2 sockets x 8 cores (no SMT): socket 0 = CPUs 0-7, socket 1 = 8-15
 and BIOS settings, and with SMT each core has two CPU ids that BOTH go in
 isolcpus). NIC on socket 0. DPDK gets cores 2-7 of socket 0, 8 x 1 GB pages.
 
-default_hugepagesz=1G hugepagesz=1G hugepages=8 isolcpus=2-7 nohz_full=2-7
-rcu_nocbs=2-7 irqaffinity=0-1,8-15 intel_iommu=on iommu=pt
+default_hugepagesz=1G hugepagesz=1G hugepages=0:8,1:0 isolcpus=2-7
+nohz_full=2-7 rcu_nocbs=2-7 irqaffinity=0-1,8-15 intel_iommu=on iommu=pt
 
-default_hugepagesz=1G hugepagesz=1G hugepages=8
+default_hugepagesz=1G hugepagesz=1G hugepages=0:8,1:0
     1 GB pages must be reserved at boot (fragmentation makes runtime
-    allocation fail). hugepages=8 is split across NUMA nodes by the kernel
-    (4 + 4)! To get all 8 on node 0, reserve per node after boot instead:
+    allocation fail). The trap: a plain hugepages=8 is split across the
+    NUMA nodes by the kernel (4 + 4), so only 4 GB land next to the NIC!
+    The node format &lt;node&gt;:&lt;count&gt;[,&lt;node&gt;:&lt;count&gt;] (kernel 5.18 and later,
+    Documentation/admin-guide/kernel-parameters.txt, "hugepages=") reserves
+    all 8 on node 0 at boot. On older kernels: reserve per node through
+    sysfs very early in boot, before memory fragments,
     echo 8 &gt; /sys/devices/system/node/node0/hugepages/hugepages-1048576kB/nr_hugepages
-    (or dpdk-hugepages.py -p 1G -n 0 -r 8G) early in boot, before
-    memory fragments, or boot with 16 and accept 8 unused on node 1.
+    (or dpdk-hugepages.py -p 1G -n 0 -r 8G), or boot with 16 and accept 8
+    unused on node 1.
 isolcpus=2-7
     keep the scheduler away from the lcores; CPU 0-1 stay for the OS and
     the DPDK main lcore / control threads; socket 1 runs everything else.
@@ -1723,9 +1779,9 @@ Signed-off-by: Jane Developer &lt;jane@example.org&gt;
 </div>
 <footer class="site-footer">DPDK from Zero to Expert: Building Fast Packet Processing in User Space &middot; DPDK 26.11</footer>
 
-<script type="application/json" id="data-atlas">[{"kind":"example","name":"bbdev_app","path":"examples/bbdev_app","built":true,"chapter":27,"class":"bbdev","runnable":true,"note":"runs on virtual devices","ran_in":[]},{"kind":"example","name":"bond","path":"examples/bond","built":true,"chapter":12,"class":"ethdev","runnable":true,"note":"runs on virtual devices","ran_in":[]},{"kind":"example","name":"bpf","path":"examples/bpf","built":false,"chapter":28,"class":"bpf","runnable":false,"note":"BPF program sources (t1.c...), not an application","ran_in":[]},{"kind":"example","name":"cmdline","path":"examples/cmdline","built":true,"chapter":11,"class":"eal","runnable":true,"note":"runs on virtual devices","ran_in":[11]},{"kind":"example","name":"distributor","path":"examples/distributor","built":true,"chapter":15,"class":"distributor","runnable":true,"note":"runs on virtual devices","ran_in":[15]},{"kind":"example","name":"dma","path":"examples/dma","built":true,"chapter":27,"class":"dmadev","runnable":true,"note":"runs on virtual devices","ran_in":[27]},{"kind":"example","name":"ethtool","path":"examples/ethtool","built":true,"chapter":13,"class":"ethdev","runnable":true,"note":"runs on virtual devices","ran_in":[13]},{"kind":"example","name":"eventdev_pipeline","path":"examples/eventdev_pipeline","built":true,"chapter":25,"class":"eventdev","runnable":true,"note":"runs on virtual devices","ran_in":[]},{"kind":"example","name":"flow_filtering","path":"examples/flow_filtering","built":true,"chapter":20,"class":"rte_flow","runnable":false,"note":"net_tap/null refuse most rte_flow rules","ran_in":[]},{"kind":"example","name":"helloworld","path":"examples/helloworld","built":true,"chapter":3,"class":"eal","runnable":true,"note":"runs on virtual devices","ran_in":[1,3]},{"kind":"example","name":"ip_fragmentation","path":"examples/ip_fragmentation","built":true,"chapter":19,"class":"ip_frag","runnable":true,"note":"runs on virtual devices","ran_in":[]},{"kind":"example","name":"ip_reassembly","path":"examples/ip_reassembly","built":true,"chapter":19,"class":"ip_frag","runnable":true,"note":"runs on virtual devices","ran_in":[]},{"kind":"example","name":"ipsec-secgw","path":"examples/ipsec-secgw","built":true,"chapter":26,"class":"ipsec","runnable":true,"note":"runs on virtual devices","ran_in":[]},{"kind":"example","name":"ipv4_multicast","path":"examples/ipv4_multicast","built":true,"chapter":18,"class":"lpm","runnable":true,"note":"runs on virtual devices","ran_in":[]},{"kind":"example","name":"l2fwd","path":"examples/l2fwd","built":true,"chapter":10,"class":"ethdev","runnable":true,"note":"runs on virtual devices","ran_in":[10]},{"kind":"example","name":"l2fwd-cat","path":"examples/l2fwd-cat","built":false,"chapter":22,"class":"eal","runnable":false,"note":"not built: needs Intel CAT (libpqos)","ran_in":[]},{"kind":"example","name":"l2fwd-crypto","path":"examples/l2fwd-crypto","built":true,"chapter":26,"class":"cryptodev","runnable":true,"note":"runs on virtual devices","ran_in":[]},{"kind":"example","name":"l2fwd-event","path":"examples/l2fwd-event","built":true,"chapter":25,"class":"eventdev","runnable":true,"note":"runs on virtual devices","ran_in":[]},{"kind":"example","name":"l2fwd-jobstats","path":"examples/l2fwd-jobstats","built":true,"chapter":11,"class":"eal","runnable":true,"note":"runs on virtual devices","ran_in":[11]},{"kind":"example","name":"l2fwd-keepalive","path":"examples/l2fwd-keepalive","built":true,"chapter":11,"class":"eal","runnable":true,"note":"runs on virtual devices","ran_in":[11]},{"kind":"example","name":"l2fwd-macsec","path":"examples/l2fwd-macsec","built":true,"chapter":26,"class":"security","runnable":false,"note":"needs inline MACsec hardware","ran_in":[]},{"kind":"example","name":"l3fwd","path":"examples/l3fwd","built":true,"chapter":18,"class":"lpm/fib/acl","runnable":true,"note":"runs on virtual devices","ran_in":[18]},{"kind":"example","name":"l3fwd-graph","path":"examples/l3fwd-graph","built":true,"chapter":28,"class":"graph","runnable":true,"note":"runs on virtual devices","ran_in":[28]},{"kind":"example","name":"l3fwd-power","path":"examples/l3fwd-power","built":true,"chapter":22,"class":"power","runnable":false,"note":"no cpufreq or Rx interrupts on this VM","ran_in":[]},{"kind":"example","name":"link_status_interrupt","path":"examples/link_status_interrupt","built":true,"chapter":12,"class":"ethdev","runnable":false,"note":"needs a NIC with link interrupts","ran_in":[]},{"kind":"example","name":"simple_mp","path":"examples/multi_process/simple_mp","built":true,"chapter":16,"class":"multi-process","runnable":true,"note":"runs on virtual devices","ran_in":[]},{"kind":"example","name":"symmetric_mp","path":"examples/multi_process/symmetric_mp","built":true,"chapter":16,"class":"multi-process","runnable":true,"note":"runs on virtual devices","ran_in":[]},{"kind":"example","name":"hotplug_mp","path":"examples/multi_process/hotplug_mp","built":true,"chapter":16,"class":"multi-process","runnable":true,"note":"runs on virtual devices","ran_in":[16]},{"kind":"example","name":"mp_server","path":"examples/multi_process/client_server_mp/mp_server","built":true,"chapter":16,"class":"multi-process","runnable":true,"note":"runs on virtual devices","ran_in":[]},{"kind":"example","name":"mp_client","path":"examples/multi_process/client_server_mp/mp_client","built":true,"chapter":16,"class":"multi-process","runnable":true,"note":"runs on virtual devices","ran_in":[]},{"kind":"example","name":"ntb","path":"examples/ntb","built":false,"chapter":23,"class":"rawdev","runnable":false,"note":"not built: needs a Non-Transparent Bridge","ran_in":[]},{"kind":"example","name":"packet_ordering","path":"examples/packet_ordering","built":true,"chapter":15,"class":"reorder","runnable":true,"note":"runs on virtual devices","ran_in":[15]},{"kind":"example","name":"pipeline","path":"examples/pipeline","built":true,"chapter":28,"class":"swx","runnable":true,"note":"runs on virtual devices","ran_in":[28]},{"kind":"example","name":"ptp_tap_relay_sw","path":"examples/ptp_tap_relay_sw","built":true,"chapter":19,"class":"ethdev/ptp","runnable":true,"note":"runs on virtual devices","ran_in":[19]},{"kind":"example","name":"ptpclient","path":"examples/ptpclient","built":true,"chapter":19,"class":"ethdev/ptp","runnable":false,"note":"needs a NIC with IEEE 1588 timestamps","ran_in":[]},{"kind":"example","name":"qos_meter","path":"examples/qos_meter","built":true,"chapter":21,"class":"meter","runnable":true,"note":"runs on virtual devices","ran_in":[21]},{"kind":"example","name":"qos_sched","path":"examples/qos_sched","built":true,"chapter":21,"class":"sched","runnable":true,"note":"runs on virtual devices","ran_in":[21]},{"kind":"example","name":"rxtx_callbacks","path":"examples/rxtx_callbacks","built":true,"chapter":12,"class":"ethdev","runnable":true,"note":"runs on virtual devices","ran_in":[]},{"kind":"example","name":"efd_server","path":"examples/server_node_efd/efd_server","built":true,"chapter":17,"class":"efd","runnable":true,"note":"runs on virtual devices","ran_in":[]},{"kind":"example","name":"efd_node","path":"examples/server_node_efd/efd_node","built":true,"chapter":17,"class":"efd","runnable":true,"note":"runs on virtual devices","ran_in":[]},{"kind":"example","name":"service_cores","path":"examples/service_cores","built":true,"chapter":11,"class":"eal","runnable":true,"note":"runs on virtual devices","ran_in":[11]},{"kind":"example","name":"skeleton","path":"examples/skeleton","built":true,"chapter":8,"class":"ethdev","runnable":true,"note":"runs on virtual devices","ran_in":[1,8]},{"kind":"example","name":"timer","path":"examples/timer","built":true,"chapter":11,"class":"eal","runnable":true,"note":"runs on virtual devices","ran_in":[11]},{"kind":"example","name":"vdpa","path":"examples/vdpa","built":true,"chapter":24,"class":"vdpa","runnable":false,"note":"needs a vDPA device","ran_in":[]},{"kind":"example","name":"vhost","path":"examples/vhost","built":true,"chapter":24,"class":"vhost","runnable":true,"note":"runs on virtual devices","ran_in":[]},{"kind":"example","name":"vhost_blk","path":"examples/vhost_blk","built":true,"chapter":24,"class":"vhost","runnable":true,"note":"runs on virtual devices","ran_in":[]},{"kind":"example","name":"vhost_crypto","path":"examples/vhost_crypto","built":true,"chapter":24,"class":"vhost/crypto","runnable":true,"note":"runs on virtual devices","ran_in":[]},{"kind":"example","name":"vm_power_manager","path":"examples/vm_power_manager","built":false,"chapter":22,"class":"power","runnable":false,"note":"not built: needs libvirt","ran_in":[]},{"kind":"example","name":"vmdq","path":"examples/vmdq","built":true,"chapter":20,"class":"ethdev/vmdq","runnable":false,"note":"needs a NIC with VMDq pools","ran_in":[]},{"kind":"example","name":"vmdq_dcb","path":"examples/vmdq_dcb","built":true,"chapter":20,"class":"ethdev/dcb","runnable":false,"note":"needs a NIC with VMDq+DCB","ran_in":[]},{"kind":"app","name":"dpdk-dumpcap","path":"app/dumpcap","built":true,"chapter":16,"class":"pdump","runnable":true,"note":"installed on PATH","ran_in":[16]},{"kind":"app","name":"dpdk-fips_validation","path":"app/fips_validation","built":false,"chapter":26,"class":"cryptodev","runnable":false,"note":"not built","ran_in":[]},{"kind":"app","name":"dpdk-graph","path":"app/graph","built":true,"chapter":28,"class":"graph","runnable":true,"note":"installed on PATH","ran_in":[28]},{"kind":"app","name":"dpdk-pdump","path":"app/pdump","built":true,"chapter":16,"class":"pdump","runnable":true,"note":"installed on PATH","ran_in":[]},{"kind":"app","name":"dpdk-proc-info","path":"app/proc-info","built":true,"chapter":16,"class":"multi-process","runnable":true,"note":"installed on PATH","ran_in":[16]},{"kind":"app","name":"dpdk-test","path":"app/test","built":false,"chapter":29,"class":"unit tests","runnable":false,"note":"not built: tests=false in this build","ran_in":[]},{"kind":"app","name":"dpdk-test-acl","path":"app/test-acl","built":false,"chapter":18,"class":"acl","runnable":true,"note":"built from source in ch18","ran_in":[18]},{"kind":"app","name":"dpdk-test-bbdev","path":"app/test-bbdev","built":false,"chapter":27,"class":"bbdev","runnable":false,"note":"not built here (needs test vectors)","ran_in":[]},{"kind":"app","name":"dpdk-test-cmdline","path":"app/test-cmdline","built":false,"chapter":11,"class":"cmdline","runnable":false,"note":"not built (interactive cmdline unit test)","ran_in":[]},{"kind":"app","name":"dpdk-test-compress-perf","path":"app/test-compress-perf","built":false,"chapter":27,"class":"compressdev","runnable":true,"note":"one build attempt in ch27","ran_in":[27]},{"kind":"app","name":"dpdk-test-crypto-perf","path":"app/test-crypto-perf","built":true,"chapter":26,"class":"cryptodev","runnable":true,"note":"installed on PATH","ran_in":[26]},{"kind":"app","name":"dpdk-test-dma-perf","path":"app/test-dma-perf","built":false,"chapter":27,"class":"dmadev","runnable":true,"note":"one build attempt in ch27","ran_in":[27]},{"kind":"app","name":"dpdk-test-eventdev","path":"app/test-eventdev","built":true,"chapter":25,"class":"eventdev","runnable":true,"note":"installed on PATH","ran_in":[25]},{"kind":"app","name":"dpdk-test-fib","path":"app/test-fib","built":false,"chapter":18,"class":"fib","runnable":true,"note":"built from source in ch18","ran_in":[18]},{"kind":"app","name":"dpdk-test-flow-perf","path":"app/test-flow-perf","built":true,"chapter":20,"class":"rte_flow","runnable":true,"note":"installed on PATH","ran_in":[20]},{"kind":"app","name":"dpdk-test-gpudev","path":"app/test-gpudev","built":false,"chapter":27,"class":"gpudev","runnable":false,"note":"no gpudev driver here","ran_in":[]},{"kind":"app","name":"dpdk-test-mldev","path":"app/test-mldev","built":false,"chapter":27,"class":"mldev","runnable":false,"note":"no mldev driver with models here","ran_in":[]},{"kind":"app","name":"dpdk-testpmd","path":"app/test-pmd","built":true,"chapter":9,"class":"ethdev","runnable":true,"note":"installed on PATH","ran_in":[9,12,16,20,24,28]},{"kind":"app","name":"dpdk-test-regex","path":"app/test-regex","built":false,"chapter":27,"class":"regexdev","runnable":false,"note":"no regexdev driver here","ran_in":[]},{"kind":"app","name":"dpdk-test-sad","path":"app/test-sad","built":false,"chapter":26,"class":"ipsec","runnable":true,"note":"built from source in ch26","ran_in":[26]},{"kind":"app","name":"dpdk-test-security-perf","path":"app/test-security-perf","built":false,"chapter":26,"class":"security","runnable":false,"note":"not built: needs inline/lookaside security HW","ran_in":[]},{"kind":"app","name":"dpdk-validate-bpf","path":"app/validate-bpf","built":false,"chapter":28,"class":"bpf","runnable":true,"note":"built from source in ch28","ran_in":[28]},{"kind":"app","name":"dpdk-wycheproof_validation","path":"app/wycheproof_validation","built":false,"chapter":26,"class":"cryptodev","runnable":false,"note":"not built","ran_in":[]},{"kind":"usertool","name":"cpu_layout.py","path":"usertools/cpu_layout.py","built":true,"chapter":29,"class":"system","runnable":true,"note":"python script","ran_in":[]},{"kind":"usertool","name":"dpdk-devbind.py","path":"usertools/dpdk-devbind.py","built":true,"chapter":9,"class":"system","runnable":false,"note":"--status needs lspci (not installed); never bind eth0","ran_in":[9,23]},{"kind":"usertool","name":"dpdk-hugepages.py","path":"usertools/dpdk-hugepages.py","built":true,"chapter":4,"class":"system","runnable":true,"note":"python script","ran_in":[]},{"kind":"usertool","name":"dpdk-mbuf-history-parser.py","path":"usertools/dpdk-mbuf-history-parser.py","built":true,"chapter":13,"class":"mbuf","runnable":true,"note":"python script","ran_in":[]},{"kind":"usertool","name":"dpdk-pmdinfo.py","path":"usertools/dpdk-pmdinfo.py","built":true,"chapter":2,"class":"build","runnable":true,"note":"python script","ran_in":[2,23]},{"kind":"usertool","name":"dpdk-rss-flows.py","path":"usertools/dpdk-rss-flows.py","built":true,"chapter":15,"class":"rss","runnable":true,"note":"python script","ran_in":[20]},{"kind":"usertool","name":"dpdk-telemetry-client.py","path":"usertools/dpdk-telemetry-client.py","built":true,"chapter":13,"class":"telemetry","runnable":true,"note":"python script","ran_in":[]},{"kind":"usertool","name":"dpdk-telemetry-exporter.py","path":"usertools/dpdk-telemetry-exporter.py","built":true,"chapter":13,"class":"telemetry","runnable":true,"note":"python script","ran_in":[13]},{"kind":"usertool","name":"dpdk-telemetry-watcher.py","path":"usertools/dpdk-telemetry-watcher.py","built":true,"chapter":13,"class":"telemetry","runnable":true,"note":"python script","ran_in":[13]},{"kind":"usertool","name":"dpdk-telemetry.py","path":"usertools/dpdk-telemetry.py","built":true,"chapter":13,"class":"telemetry","runnable":true,"note":"python script","ran_in":[8,13,24,25]}]</script>
-<script type="application/json" id="data-rates">[[1.0, 31693, 0, 0, 0, 25.5, 1.0, "-"], [2.0, 31623, 0, 0, 0, 49.7, 1.1, "-"], [3.0, 31623, 0, 0, 0, 73.8, 1.2, "-"], [4.0, 31532, 0, 0, 0, 97.9, 1.2, "pool in use"], [5.0, 2750, 0, 943, 0, 100.0, 0.1, "rx_nombuf/s, pool in use"], [6.0, 0, 0, 996, 0, 100.0, 0.0, "rx_nombuf/s, pool in use, rx stalled"]]</script>
-<script type="application/json" id="data-budget">[["--no-huge", 16, 106.8, 106.8, 107.0, 1.8, 1.7, 1.8], ["--no-huge", 32, 107.1, 107.1, 107.4, 1.8, 1.7, 1.9], ["--no-huge", 64, 107.4, 107.2, 107.4, 1.7, 1.7, 1.8], ["hugepages", 16, 110.1, 109.8, 113.3, 0.1, 0.1, 0.1], ["hugepages", 32, 113.0, 112.5, 116.1, 0.1, 0.1, 0.1], ["hugepages", 64, 116.9, 116.7, 117.7, 0.1, 0.1, 0.1], ["hugepages --in-memory", 16, 109.7, 109.6, 110.0, 0.2, 0.1, 0.2], ["hugepages --in-memory", 32, 112.2, 112.0, 112.4, 0.2, 0.2, 0.2], ["hugepages --in-memory", 64, 116.5, 116.5, 116.7, 0.2, 0.2, 0.2]]</script>
+<script type="application/json" id="data-atlas">[{"kind":"example","name":"bbdev_app","path":"examples/bbdev_app","built":true,"chapter":27,"class":"bbdev","runnable":true,"note":"runs on virtual devices","ran_in":[]},{"kind":"example","name":"bond","path":"examples/bond","built":true,"chapter":12,"class":"ethdev","runnable":true,"note":"runs on virtual devices","ran_in":[]},{"kind":"example","name":"bpf","path":"examples/bpf","built":false,"chapter":28,"class":"bpf","runnable":false,"note":"BPF program sources (t1.c...), not an application","ran_in":[]},{"kind":"example","name":"cmdline","path":"examples/cmdline","built":true,"chapter":11,"class":"eal","runnable":true,"note":"runs on virtual devices","ran_in":[11]},{"kind":"example","name":"distributor","path":"examples/distributor","built":true,"chapter":15,"class":"distributor","runnable":true,"note":"runs on virtual devices","ran_in":[15]},{"kind":"example","name":"dma","path":"examples/dma","built":true,"chapter":27,"class":"dmadev","runnable":true,"note":"runs on virtual devices","ran_in":[27]},{"kind":"example","name":"ethtool","path":"examples/ethtool","built":true,"chapter":13,"class":"ethdev","runnable":true,"note":"runs on virtual devices","ran_in":[13]},{"kind":"example","name":"eventdev_pipeline","path":"examples/eventdev_pipeline","built":true,"chapter":25,"class":"eventdev","runnable":true,"note":"runs on virtual devices","ran_in":[]},{"kind":"example","name":"flow_filtering","path":"examples/flow_filtering","built":true,"chapter":20,"class":"rte_flow","runnable":false,"note":"net_tap/null refuse most rte_flow rules","ran_in":[]},{"kind":"example","name":"helloworld","path":"examples/helloworld","built":true,"chapter":3,"class":"eal","runnable":true,"note":"runs on virtual devices","ran_in":[1,3]},{"kind":"example","name":"ip_fragmentation","path":"examples/ip_fragmentation","built":true,"chapter":19,"class":"ip_frag","runnable":true,"note":"runs on virtual devices","ran_in":[]},{"kind":"example","name":"ip_reassembly","path":"examples/ip_reassembly","built":true,"chapter":19,"class":"ip_frag","runnable":true,"note":"runs on virtual devices","ran_in":[]},{"kind":"example","name":"ipsec-secgw","path":"examples/ipsec-secgw","built":true,"chapter":26,"class":"ipsec","runnable":true,"note":"runs on virtual devices","ran_in":[]},{"kind":"example","name":"ipv4_multicast","path":"examples/ipv4_multicast","built":true,"chapter":18,"class":"lpm","runnable":true,"note":"runs on virtual devices","ran_in":[]},{"kind":"example","name":"l2fwd","path":"examples/l2fwd","built":true,"chapter":10,"class":"ethdev","runnable":true,"note":"runs on virtual devices","ran_in":[10]},{"kind":"example","name":"l2fwd-cat","path":"examples/l2fwd-cat","built":false,"chapter":22,"class":"eal","runnable":false,"note":"not built: needs Intel CAT (libpqos)","ran_in":[]},{"kind":"example","name":"l2fwd-crypto","path":"examples/l2fwd-crypto","built":true,"chapter":26,"class":"cryptodev","runnable":true,"note":"runs on virtual devices","ran_in":[]},{"kind":"example","name":"l2fwd-event","path":"examples/l2fwd-event","built":true,"chapter":25,"class":"eventdev","runnable":true,"note":"runs on virtual devices","ran_in":[]},{"kind":"example","name":"l2fwd-jobstats","path":"examples/l2fwd-jobstats","built":true,"chapter":11,"class":"eal","runnable":true,"note":"runs on virtual devices","ran_in":[11]},{"kind":"example","name":"l2fwd-keepalive","path":"examples/l2fwd-keepalive","built":true,"chapter":11,"class":"eal","runnable":true,"note":"runs on virtual devices","ran_in":[11]},{"kind":"example","name":"l2fwd-macsec","path":"examples/l2fwd-macsec","built":true,"chapter":26,"class":"security","runnable":false,"note":"needs inline MACsec hardware","ran_in":[]},{"kind":"example","name":"l3fwd","path":"examples/l3fwd","built":true,"chapter":18,"class":"lpm/fib/acl","runnable":true,"note":"runs on virtual devices","ran_in":[18,22]},{"kind":"example","name":"l3fwd-graph","path":"examples/l3fwd-graph","built":true,"chapter":28,"class":"graph","runnable":true,"note":"runs on virtual devices","ran_in":[28]},{"kind":"example","name":"l3fwd-power","path":"examples/l3fwd-power","built":true,"chapter":22,"class":"power","runnable":false,"note":"no cpufreq or Rx interrupts on this VM","ran_in":[22]},{"kind":"example","name":"link_status_interrupt","path":"examples/link_status_interrupt","built":true,"chapter":12,"class":"ethdev","runnable":false,"note":"needs a NIC with link interrupts","ran_in":[]},{"kind":"example","name":"simple_mp","path":"examples/multi_process/simple_mp","built":true,"chapter":16,"class":"multi-process","runnable":true,"note":"runs on virtual devices","ran_in":[]},{"kind":"example","name":"symmetric_mp","path":"examples/multi_process/symmetric_mp","built":true,"chapter":16,"class":"multi-process","runnable":true,"note":"runs on virtual devices","ran_in":[]},{"kind":"example","name":"hotplug_mp","path":"examples/multi_process/hotplug_mp","built":true,"chapter":16,"class":"multi-process","runnable":true,"note":"runs on virtual devices","ran_in":[16]},{"kind":"example","name":"mp_server","path":"examples/multi_process/client_server_mp/mp_server","built":true,"chapter":16,"class":"multi-process","runnable":true,"note":"runs on virtual devices","ran_in":[]},{"kind":"example","name":"mp_client","path":"examples/multi_process/client_server_mp/mp_client","built":true,"chapter":16,"class":"multi-process","runnable":true,"note":"runs on virtual devices","ran_in":[]},{"kind":"example","name":"ntb","path":"examples/ntb","built":false,"chapter":23,"class":"rawdev","runnable":false,"note":"not built: needs a Non-Transparent Bridge","ran_in":[]},{"kind":"example","name":"packet_ordering","path":"examples/packet_ordering","built":true,"chapter":15,"class":"reorder","runnable":true,"note":"runs on virtual devices","ran_in":[15]},{"kind":"example","name":"pipeline","path":"examples/pipeline","built":true,"chapter":28,"class":"swx","runnable":true,"note":"runs on virtual devices","ran_in":[28]},{"kind":"example","name":"ptp_tap_relay_sw","path":"examples/ptp_tap_relay_sw","built":true,"chapter":19,"class":"ethdev/ptp","runnable":true,"note":"runs on virtual devices","ran_in":[19]},{"kind":"example","name":"ptpclient","path":"examples/ptpclient","built":true,"chapter":19,"class":"ethdev/ptp","runnable":false,"note":"needs a NIC with IEEE 1588 timestamps","ran_in":[]},{"kind":"example","name":"qos_meter","path":"examples/qos_meter","built":true,"chapter":21,"class":"meter","runnable":true,"note":"runs on virtual devices","ran_in":[21]},{"kind":"example","name":"qos_sched","path":"examples/qos_sched","built":true,"chapter":21,"class":"sched","runnable":true,"note":"runs on virtual devices","ran_in":[21]},{"kind":"example","name":"rxtx_callbacks","path":"examples/rxtx_callbacks","built":true,"chapter":12,"class":"ethdev","runnable":true,"note":"runs on virtual devices","ran_in":[]},{"kind":"example","name":"efd_server","path":"examples/server_node_efd/efd_server","built":true,"chapter":17,"class":"efd","runnable":true,"note":"runs on virtual devices","ran_in":[]},{"kind":"example","name":"efd_node","path":"examples/server_node_efd/efd_node","built":true,"chapter":17,"class":"efd","runnable":true,"note":"runs on virtual devices","ran_in":[]},{"kind":"example","name":"service_cores","path":"examples/service_cores","built":true,"chapter":11,"class":"eal","runnable":true,"note":"runs on virtual devices","ran_in":[11]},{"kind":"example","name":"skeleton","path":"examples/skeleton","built":true,"chapter":8,"class":"ethdev","runnable":true,"note":"runs on virtual devices","ran_in":[1,2,8]},{"kind":"example","name":"timer","path":"examples/timer","built":true,"chapter":11,"class":"eal","runnable":true,"note":"runs on virtual devices","ran_in":[11]},{"kind":"example","name":"vdpa","path":"examples/vdpa","built":true,"chapter":24,"class":"vdpa","runnable":false,"note":"needs a vDPA device","ran_in":[]},{"kind":"example","name":"vhost","path":"examples/vhost","built":true,"chapter":24,"class":"vhost","runnable":true,"note":"runs on virtual devices","ran_in":[]},{"kind":"example","name":"vhost_blk","path":"examples/vhost_blk","built":true,"chapter":24,"class":"vhost","runnable":true,"note":"runs on virtual devices","ran_in":[]},{"kind":"example","name":"vhost_crypto","path":"examples/vhost_crypto","built":true,"chapter":24,"class":"vhost/crypto","runnable":true,"note":"runs on virtual devices","ran_in":[]},{"kind":"example","name":"vm_power_manager","path":"examples/vm_power_manager","built":false,"chapter":22,"class":"power","runnable":false,"note":"not built: needs libvirt","ran_in":[]},{"kind":"example","name":"vmdq","path":"examples/vmdq","built":true,"chapter":20,"class":"ethdev/vmdq","runnable":false,"note":"needs a NIC with VMDq pools","ran_in":[]},{"kind":"example","name":"vmdq_dcb","path":"examples/vmdq_dcb","built":true,"chapter":20,"class":"ethdev/dcb","runnable":false,"note":"needs a NIC with VMDq+DCB","ran_in":[]},{"kind":"app","name":"dpdk-dumpcap","path":"app/dumpcap","built":true,"chapter":16,"class":"pdump","runnable":true,"note":"installed on PATH","ran_in":[16,30]},{"kind":"app","name":"dpdk-fips_validation","path":"app/fips_validation","built":false,"chapter":26,"class":"cryptodev","runnable":false,"note":"not built","ran_in":[]},{"kind":"app","name":"dpdk-graph","path":"app/graph","built":true,"chapter":28,"class":"graph","runnable":true,"note":"installed on PATH","ran_in":[28]},{"kind":"app","name":"dpdk-pdump","path":"app/pdump","built":true,"chapter":16,"class":"pdump","runnable":true,"note":"installed on PATH","ran_in":[]},{"kind":"app","name":"dpdk-proc-info","path":"app/proc-info","built":true,"chapter":16,"class":"multi-process","runnable":true,"note":"installed on PATH","ran_in":[16]},{"kind":"app","name":"dpdk-test","path":"app/test","built":false,"chapter":29,"class":"unit tests","runnable":false,"note":"not built: tests=false in this build","ran_in":[]},{"kind":"app","name":"dpdk-test-acl","path":"app/test-acl","built":false,"chapter":18,"class":"acl","runnable":true,"note":"built from source in ch18","ran_in":[18]},{"kind":"app","name":"dpdk-test-bbdev","path":"app/test-bbdev","built":false,"chapter":27,"class":"bbdev","runnable":false,"note":"not built here (needs test vectors)","ran_in":[]},{"kind":"app","name":"dpdk-test-cmdline","path":"app/test-cmdline","built":false,"chapter":11,"class":"cmdline","runnable":false,"note":"not built (interactive cmdline unit test)","ran_in":[]},{"kind":"app","name":"dpdk-test-compress-perf","path":"app/test-compress-perf","built":false,"chapter":27,"class":"compressdev","runnable":true,"note":"one build attempt in ch27","ran_in":[27]},{"kind":"app","name":"dpdk-test-crypto-perf","path":"app/test-crypto-perf","built":true,"chapter":26,"class":"cryptodev","runnable":true,"note":"installed on PATH","ran_in":[26]},{"kind":"app","name":"dpdk-test-dma-perf","path":"app/test-dma-perf","built":false,"chapter":27,"class":"dmadev","runnable":true,"note":"one build attempt in ch27","ran_in":[27]},{"kind":"app","name":"dpdk-test-eventdev","path":"app/test-eventdev","built":true,"chapter":25,"class":"eventdev","runnable":true,"note":"installed on PATH","ran_in":[25]},{"kind":"app","name":"dpdk-test-fib","path":"app/test-fib","built":false,"chapter":18,"class":"fib","runnable":true,"note":"built from source in ch18","ran_in":[18]},{"kind":"app","name":"dpdk-test-flow-perf","path":"app/test-flow-perf","built":true,"chapter":20,"class":"rte_flow","runnable":true,"note":"installed on PATH","ran_in":[20]},{"kind":"app","name":"dpdk-test-gpudev","path":"app/test-gpudev","built":false,"chapter":27,"class":"gpudev","runnable":false,"note":"no gpudev driver here","ran_in":[]},{"kind":"app","name":"dpdk-test-mldev","path":"app/test-mldev","built":false,"chapter":27,"class":"mldev","runnable":false,"note":"no mldev driver with models here","ran_in":[]},{"kind":"app","name":"dpdk-testpmd","path":"app/test-pmd","built":true,"chapter":9,"class":"ethdev","runnable":true,"note":"installed on PATH","ran_in":[2,8,9,12,13,15,16,20,22,24,28,30]},{"kind":"app","name":"dpdk-test-regex","path":"app/test-regex","built":false,"chapter":27,"class":"regexdev","runnable":false,"note":"no regexdev driver here","ran_in":[]},{"kind":"app","name":"dpdk-test-sad","path":"app/test-sad","built":false,"chapter":26,"class":"ipsec","runnable":true,"note":"built from source in ch26","ran_in":[26]},{"kind":"app","name":"dpdk-test-security-perf","path":"app/test-security-perf","built":false,"chapter":26,"class":"security","runnable":false,"note":"not built: needs inline/lookaside security HW","ran_in":[]},{"kind":"app","name":"dpdk-validate-bpf","path":"app/validate-bpf","built":false,"chapter":28,"class":"bpf","runnable":true,"note":"built from source in ch28","ran_in":[28]},{"kind":"app","name":"dpdk-wycheproof_validation","path":"app/wycheproof_validation","built":false,"chapter":26,"class":"cryptodev","runnable":false,"note":"not built","ran_in":[]},{"kind":"usertool","name":"cpu_layout.py","path":"usertools/cpu_layout.py","built":true,"chapter":29,"class":"system","runnable":true,"note":"python script","ran_in":[29]},{"kind":"usertool","name":"dpdk-devbind.py","path":"usertools/dpdk-devbind.py","built":true,"chapter":9,"class":"system","runnable":false,"note":"--status needs lspci (not installed); never bind eth0","ran_in":[9,23,29]},{"kind":"usertool","name":"dpdk-hugepages.py","path":"usertools/dpdk-hugepages.py","built":true,"chapter":4,"class":"system","runnable":true,"note":"python script","ran_in":[4,29]},{"kind":"usertool","name":"dpdk-mbuf-history-parser.py","path":"usertools/dpdk-mbuf-history-parser.py","built":true,"chapter":13,"class":"mbuf","runnable":true,"note":"python script","ran_in":[]},{"kind":"usertool","name":"dpdk-pmdinfo.py","path":"usertools/dpdk-pmdinfo.py","built":true,"chapter":2,"class":"build","runnable":true,"note":"python script","ran_in":[2,23]},{"kind":"usertool","name":"dpdk-rss-flows.py","path":"usertools/dpdk-rss-flows.py","built":true,"chapter":15,"class":"rss","runnable":true,"note":"python script","ran_in":[20]},{"kind":"usertool","name":"dpdk-telemetry-client.py","path":"usertools/dpdk-telemetry-client.py","built":true,"chapter":13,"class":"telemetry","runnable":true,"note":"python script","ran_in":[]},{"kind":"usertool","name":"dpdk-telemetry-exporter.py","path":"usertools/dpdk-telemetry-exporter.py","built":true,"chapter":13,"class":"telemetry","runnable":true,"note":"python script","ran_in":[13,29]},{"kind":"usertool","name":"dpdk-telemetry-watcher.py","path":"usertools/dpdk-telemetry-watcher.py","built":true,"chapter":13,"class":"telemetry","runnable":true,"note":"python script","ran_in":[13]},{"kind":"usertool","name":"dpdk-telemetry.py","path":"usertools/dpdk-telemetry.py","built":true,"chapter":13,"class":"telemetry","runnable":true,"note":"python script","ran_in":[8,13,24,25,30]}]</script>
+<script type="application/json" id="data-rates">[[1.0, 31696, 0, 0, 0, 25.5, 0.9, "-"], [2.0, 31698, 0, 0, 0, 49.7, 1.0, "-"], [3.0, 31659, 0, 0, 0, 73.9, 1.0, "-"], [4.0, 31695, 0, 0, 0, 98.1, 0.9, "pool in use"], [5.0, 2527, 0, 952, 0, 100.0, 0.1, "rx_nombuf/s, pool in use"], [6.0, 0, 0, 999, 0, 100.0, 0.0, "rx_nombuf/s, pool in use, rx stalled"]]</script>
+<script type="application/json" id="data-budget">[["--no-huge", 16, 106.6, 106.4, 106.6, 1.6, 1.5, 1.6], ["--no-huge", 32, 106.6, 106.6, 106.6, 1.5, 1.5, 1.6], ["--no-huge", 64, 106.8, 106.8, 109.5, 1.5, 1.5, 1.9], ["hugepages", 16, 108.6, 108.6, 109.3, 0.1, 0.1, 0.1], ["hugepages", 32, 110.3, 110.2, 110.5, 0.1, 0.1, 0.1], ["hugepages", 64, 114.1, 114.0, 114.4, 0.1, 0.1, 0.1], ["hugepages --in-memory", 16, 108.5, 108.5, 108.8, 0.1, 0.1, 0.1], ["hugepages --in-memory", 32, 110.2, 110.1, 110.4, 0.1, 0.1, 0.1], ["hugepages --in-memory", 64, 113.7, 113.6, 113.7, 0.1, 0.1, 0.1]]</script>
 <script src="../../assets/course.js"></script>
 <script src="ch29.js"></script>
 </body>

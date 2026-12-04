@@ -29,9 +29,10 @@
  *
  * Usage: router <EAL> -- --ip0 A --ip1 B [--queues N] [--copp on|off]
  *          [--route P/L,port[,gw]]... [--neigh IP,port,MAC]... [--pdump]
- *          [--no-shell] [--mbufs N]
+ *          [--no-shell] [--mbufs N] [--nl-rcvbuf BYTES] [--nl-delay-us N]
  */
 #include <getopt.h>
+#include <errno.h>
 #include <poll.h>
 #include <pthread.h>
 #include <unistd.h>
@@ -83,13 +84,15 @@ static unsigned int tap_ifindex[NB_WIRE];
 static RTE_ATOMIC(bool) copp_on = true;
 static volatile bool stop_workers, stop_nl;
 static bool nl_register = true;             /* false with --pdump */
+static int nl_rcvbuf;                       /* --nl-rcvbuf: 0 = kernel default */
+static unsigned int nl_delay_us;            /* --nl-delay-us: simulate a slow sync thread */
 static struct rte_mempool *pool;
 
 /* routes: LPM next_hop is an index into nh_tbl */
 struct nexthop { uint16_t port; rte_be32_t gw; };   /* gw 0 = connected */
 static struct nexthop nh_tbl[MAX_NH];
 static bool nh_used[MAX_NH];
-struct route { uint32_t prefix; uint8_t depth; uint32_t nh; bool used; char src[8]; };
+struct route { uint32_t prefix; uint8_t depth; uint32_t nh; bool used; bool stale; char src[8]; };
 static struct route routes[MAX_ROUTES];
 static rte_spinlock_t rt_lock = RTE_SPINLOCK_INITIALIZER;   /* writers only */
 static struct rte_lpm *lpm;
@@ -104,7 +107,10 @@ static struct rte_hash *neigh_hash;
 /* CoPP profiles (shared, read-only) and the ICMP-error rate limit */
 static struct rte_meter_srtcm_profile copp_prof[C_NUM], icmperr_prof;
 static struct rte_meter_srtcm_params copp_par[C_NUM] = {
-	[C_ARP]   = { .cir = 6000,    .cbs = 1200,  .ebs = 1200 },   /* ~100 ARP/s */
+	/* ARP: 6000 B/s = ~143 42-byte ARP frames/s (~100/s if padded to 60 B);
+	 * color-blind srTCM drops only red, so a burst of CBS+EBS = 2400 B
+	 * (~57 ARP frames) passes on top. Per lcore: N lcores punt N x CIR. */
+	[C_ARP]   = { .cir = 6000,    .cbs = 1200,  .ebs = 1200 },
 	[C_ICMP]  = { .cir = 20000,   .cbs = 4000,  .ebs = 4000 },
 	[C_OTHER] = { .cir = 1000000, .cbs = 65536, .ebs = 65536 },
 };
@@ -264,6 +270,19 @@ icmp_error(struct worker *wk, struct rte_mbuf *orig, uint8_t type, uint8_t code)
 	struct rte_icmp_hdr *icmp;
 	struct rte_mbuf *m;
 
+	/* RFC 1812 4.3.2.7: no ICMP error about a non-initial fragment (there
+	 * is no transport header to quote, and the first fragment already
+	 * caused one) ... */
+	if ((rte_be_to_cpu_16(oip->fragment_offset) & RTE_IPV4_HDR_OFFSET_MASK) != 0)
+		return;
+	/* ... nor to a source that is not one unicast host: 0.0.0.0,
+	 * 255.255.255.255, multicast/class E, or loopback */
+	{
+		uint32_t s = rte_be_to_cpu_32(oip->src_addr);
+
+		if (s == 0 || s == 0xffffffff || (s >> 28) >= 0xe || (s >> 24) == 127)
+			return;
+	}
 	/* never answer an ICMP error with an ICMP error */
 	if (oip->next_proto_id == IPPROTO_ICMP) {
 		struct rte_icmp_hdr *oi = (struct rte_icmp_hdr *)
@@ -607,9 +626,18 @@ route_add(uint32_t prefix, uint8_t depth, uint16_t port, rte_be32_t gw, const ch
 	}
 	nh_tbl[nh] = (struct nexthop){ port, gw };
 	nh_used[nh] = true;
+	/* Publish order: the next hop must be visible before the LPM entry
+	 * that points at it. rte_lpm_add() uses release stores for new tbl24
+	 * entries, but RELAXED stores when it writes into an existing tbl8
+	 * group (lib/lpm/rte_lpm.c: add_depth_small(), add_depth_big()), and
+	 * nh_tbl[] is a plain store, so on a weakly ordered
+	 * CPU (Arm, POWER) a reader could see the new index first and read a
+	 * stale next hop. The release fence orders them (free on x86). Readers
+	 * need no fence: nh_tbl[nhid] depends on the nhid they loaded. */
+	rte_atomic_thread_fence(rte_memory_order_release);
 	ret = rte_lpm_add(lpm, prefix, depth, nh);   /* readers see old or new nh */
 	if (ret == 0) {
-		routes[slot] = (struct route){ prefix, depth, nh, true, "" };
+		routes[slot] = (struct route){ prefix, depth, nh, true, false, "" };
 		snprintf(routes[slot].src, sizeof(routes[slot].src), "%s", src);
 	} else {
 		nh_used[nh] = false;
@@ -699,17 +727,94 @@ nl_handle(struct nlmsghdr *h)
 		route_del(rte_be_to_cpu_32(dst), rt->rtm_dst_len);
 }
 
-static void *
-nl_main(void *arg __rte_unused)
+/* Resync after a netlink overrun: mark every route learned from the kernel,
+ * dump, let the dump clear the mark (route_add rewrites the entry), and at
+ * NLMSG_DONE delete whatever is still marked: the kernel no longer has it. */
+static void
+routes_mark_stale(void)
 {
-	struct sockaddr_nl sa = { .nl_family = AF_NETLINK, .nl_groups = RTMGRP_IPV4_ROUTE };
+	unsigned int i;
+
+	rte_spinlock_lock(&rt_lock);
+	for (i = 0; i < MAX_ROUTES; i++)
+		routes[i].stale = routes[i].used && strcmp(routes[i].src, "kernel") == 0;
+	rte_spinlock_unlock(&rt_lock);
+}
+
+static unsigned int
+routes_sweep_stale(void)
+{
+	unsigned int i, n = 0;
+
+	for (i = 0; i < MAX_ROUTES; i++) {
+		uint32_t prefix = 0;
+		uint8_t depth = 0;
+		bool del;
+
+		rte_spinlock_lock(&rt_lock);
+		del = routes[i].used && routes[i].stale;
+		if (del)
+			prefix = routes[i].prefix, depth = routes[i].depth;
+		rte_spinlock_unlock(&rt_lock);
+		if (del && route_del(prefix, depth) == 0)   /* waits a grace period */
+			n++;
+	}
+	return n;
+}
+
+/* Full sync from the kernel on a separate, unsubscribed socket: mark the
+ * kernel routes stale, dump the main table, then delete what the dump did
+ * not mention. Used at start-up and after every overrun of the event
+ * socket. A dump on its own socket cannot be starved by a flood of events
+ * (on the event socket, a paused dump and a full buffer can stall). Returns
+ * the number of stale routes deleted, or -1 if the dump failed. */
+static int
+nl_dump(void)
+{
 	struct { struct nlmsghdr h; struct rtmsg r; } req = {
 		.h = { .nlmsg_len = NLMSG_LENGTH(sizeof(struct rtmsg)),
 		       .nlmsg_type = RTM_GETROUTE,
 		       .nlmsg_flags = NLM_F_REQUEST | NLM_F_DUMP, .nlmsg_seq = 1 },
 		.r = { .rtm_family = AF_INET },
 	};
+	struct timeval tmo = { .tv_sec = 1 };
 	char buf[16384];
+	bool done = false, fail = false;
+	int fd, n;
+
+	fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_ROUTE);
+	if (fd < 0)
+		return -1;
+	setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tmo, sizeof(tmo));
+	routes_mark_stale();
+	if (send(fd, &req, req.h.nlmsg_len, 0) < 0) {
+		close(fd);
+		return -1;
+	}
+	while (!done && !fail && (n = recv(fd, buf, sizeof(buf), 0)) > 0) {
+		struct nlmsghdr *h;
+
+		for (h = (struct nlmsghdr *)buf; NLMSG_OK(h, (unsigned int)n);
+		     h = NLMSG_NEXT(h, n)) {
+			if (h->nlmsg_type == RTM_NEWROUTE)
+				nl_handle(h);
+			else if (h->nlmsg_type == NLMSG_DONE)
+				done = true;
+			else if (h->nlmsg_type == NLMSG_ERROR)
+				fail = true;
+		}
+	}
+	close(fd);
+	/* a failed dump leaves the marks; the next sync retries */
+	return done ? (int)routes_sweep_stale() : -1;
+}
+
+static void *
+nl_main(void *arg __rte_unused)
+{
+	struct sockaddr_nl sa = { .nl_family = AF_NETLINK, .nl_groups = RTMGRP_IPV4_ROUTE };
+	char buf[16384];
+	unsigned int overruns = 0;
 	int fd;
 
 	/* A registered non-EAL thread gets an lcore id, so it may use mempool
@@ -730,23 +835,54 @@ nl_main(void *arg __rte_unused)
 	fflush(stdout);
 
 	fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_ROUTE);
-	if (fd < 0 || bind(fd, (struct sockaddr *)&sa, sizeof(sa)) < 0 ||
-	    send(fd, &req, req.h.nlmsg_len, 0) < 0) {   /* subscribe, then dump */
+	if (fd < 0 || bind(fd, (struct sockaddr *)&sa, sizeof(sa)) < 0) {
 		perror("[nl] netlink");
 		return NULL;
 	}
+	/* a small receive buffer makes overruns easy to provoke (test T8) */
+	if (nl_rcvbuf > 0 &&
+	    setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &nl_rcvbuf, sizeof(nl_rcvbuf)) < 0)
+		perror("[nl] SO_RCVBUF");
+	/* subscribe first, then dump: no event can fall between the two */
+	if (nl_dump() < 0)
+		printf("[nl] initial route dump failed\n");
 	while (!stop_nl) {
 		struct pollfd pfd = { .fd = fd, .events = POLLIN };
 		struct nlmsghdr *h;
-		int n;
+		int n = recv(fd, buf, sizeof(buf), MSG_DONTWAIT);
 
-		if (poll(&pfd, 1, 100) <= 0)
+		if (n < 0 && errno == ENOBUFS) {
+			/* The kernel dropped route events: our socket buffer
+			 * was full. The LPM may now miss adds AND deletes.
+			 * While the queue stays non-empty the kernel drops
+			 * more without reporting ENOBUFS again, so first
+			 * drain the queue, then resync from a full dump. */
+			overruns++;
 			continue;
-		n = recv(fd, buf, sizeof(buf), 0);
-		for (h = (struct nlmsghdr *)buf; n > 0 && NLMSG_OK(h, (unsigned int)n);
-		     h = NLMSG_NEXT(h, n))
+		}
+		if (n < 0) {                            /* EAGAIN: queue empty */
+			if (overruns != 0) {
+				int del = nl_dump();
+
+				printf("[nl] netlink overrun (ENOBUFS x%u): %s, %d stale "
+				       "route(s) deleted\n", overruns, del < 0 ?
+				       "resync dump FAILED" : "resynced from a full dump",
+				       del < 0 ? 0 : del);
+				fflush(stdout);
+				overruns = del < 0;             /* failed: retry */
+			} else {
+				poll(&pfd, 1, 100);
+			}
+			continue;
+		}
+		/* events queued behind the loss are replayed in order */
+		for (h = (struct nlmsghdr *)buf; NLMSG_OK(h, (unsigned int)n);
+		     h = NLMSG_NEXT(h, n)) {
 			if (h->nlmsg_type == RTM_NEWROUTE || h->nlmsg_type == RTM_DELROUTE)
 				nl_handle(h);
+			if (nl_delay_us)                /* test T8 only */
+				usleep(nl_delay_us);
+		}
 	}
 	close(fd);
 	if (nl_register)
@@ -770,7 +906,8 @@ sum_stats(struct wstats *t)
 	}
 }
 
-/* hist[] holds log2(cycles per packet) per burst: report the bucket's upper bound */
+/* hist[b] counts bursts whose cycles per packet were in [2^b, 2^(b+1) - 1]:
+ * report the bucket's exclusive upper bound 2^(b+1) */
 static uint64_t
 hist_pct(const struct wstats *t, double pct)
 {
@@ -1059,6 +1196,8 @@ main(int argc, char **argv)
 		{"route", required_argument, NULL, 'r'}, {"neigh", required_argument, NULL, 'n'},
 		{"pdump", no_argument, NULL, 'p'}, {"no-shell", no_argument, NULL, 's'},
 		{"mbufs", required_argument, NULL, 'm'},
+		{"nl-rcvbuf", required_argument, NULL, 'b'},
+		{"nl-delay-us", required_argument, NULL, 'd'},
 		{NULL, 0, NULL, 0}
 	};
 	struct rte_hash_parameters hp = {
@@ -1107,6 +1246,8 @@ main(int argc, char **argv)
 		case 'p': want_pdump = true; break;
 		case 's': no_shell = true; break;
 		case 'm': mbufs = atoi(optarg); break;
+		case 'b': nl_rcvbuf = atoi(optarg); break;
+		case 'd': nl_delay_us = atoi(optarg); break;
 		default: rte_exit(EXIT_FAILURE, "bad option\n");
 		}
 	}

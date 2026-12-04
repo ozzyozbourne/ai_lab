@@ -101,8 +101,9 @@ ls /dev/hugepages | grep -c ch30-opsmap_
 echo "--- acceptance"
 check "first attempt refused: a registered non-EAL thread disables multi-process" \
 	grep -q "refused secondary attachment" "$T5/dc0.txt"
-check "dumpcap (secondary) captured 10 packets from the running router" \
-	grep -q "received/dropped on interface 'net_af_packet1': 10/0" "$T5/dc.txt"
+# -c 10 stops after the burst that reaches 10, so 11 or 12 can happen
+check "dumpcap (secondary) captured >= 10 packets from the running router" \
+	grep -Eq "received/dropped on interface 'net_af_packet1': [1-9][0-9]+/0" "$T5/dc.txt"
 check "the captured packets are routed: TTL 63 out of wire 1" grep -q "ttl=63" "$T5/pc.txt"
 check "/capstone/stats answers through dpdk-telemetry.py with fwd > 0" \
 	grep -Eq '"fwd": [1-9]' "$T5/tel.txt"

@@ -61,6 +61,7 @@ static struct {
 	uint64_t rx, tx, arp_reply, arp_learn, arp_aged, arp_req_sent, garp;
 	uint64_t arp_miss_drop, icmp_echo, udp_echo, hw_cksum, sw_cksum;
 	uint64_t frag_drop, frag_in, reassembled, frag_out, prep_fail, ignored;
+	uint64_t bad_ip;
 } st;
 
 /* ---------- ARP cache --------------------------------------------------- */
@@ -214,9 +215,26 @@ handle_ipv4(struct rte_mbuf *m, struct rte_mbuf **out, uint16_t room)
 	struct rte_ether_hdr *eth = rte_pktmbuf_mtod(m, struct rte_ether_hdr *);
 	struct rte_ipv4_hdr *ip = (struct rte_ipv4_hdr *)(eth + 1);
 	const struct rte_ether_addr *dmac;
-	uint16_t ihl = rte_ipv4_hdr_len(ip);
+	uint16_t ihl, tot;
 	rte_be32_t a;
 
+	/* Never trust a header before checking it (RFC 1812 5.2.2, the same
+	 * checks stage 3's route_one() does): the caller only guaranteed 14+20
+	 * bytes. Version 4, 20 <= IHL <= what we hold, total length covers the
+	 * header and fits in the frame, header checksum correct. Without this,
+	 * a forged IHL of 15 makes us read the "UDP header" past the data. */
+	if ((ip->version_ihl >> 4) != 4 ||
+	    (ihl = rte_ipv4_hdr_len(ip)) < sizeof(*ip) ||
+	    rte_pktmbuf_data_len(m) < sizeof(*eth) + ihl ||
+	    (tot = rte_be_to_cpu_16(ip->total_length)) < ihl ||
+	    rte_pktmbuf_pkt_len(m) < sizeof(*eth) + tot ||
+	    rte_raw_cksum(ip, ihl) != 0xffff) {
+		st.bad_ip++;
+		goto drop;
+	}
+	/* drop Ethernet padding (frames shorter than 60 B are padded) */
+	if (rte_pktmbuf_pkt_len(m) > sizeof(*eth) + tot)
+		rte_pktmbuf_trim(m, rte_pktmbuf_pkt_len(m) - sizeof(*eth) - tot);
 	if (ip->dst_addr != my_ip)
 		goto drop;
 	if (rte_ipv4_frag_pkt_is_fragmented(ip)) {
@@ -247,6 +265,12 @@ handle_ipv4(struct rte_mbuf *m, struct rte_mbuf **out, uint16_t room)
 		goto drop;
 	}
 
+	/* ICMP and UDP headers are 8 bytes; after reassembly the whole
+	 * datagram may span segments, but its first 8 L4 bytes are in segment 0 */
+	if (rte_pktmbuf_data_len(m) < sizeof(*eth) + ihl + 8) {
+		st.bad_ip++;
+		goto drop;
+	}
 	if (ip->next_proto_id == IPPROTO_ICMP) {
 		struct rte_icmp_hdr *icmp = (struct rte_icmp_hdr *)((char *)ip + ihl);
 		uint16_t old_w, new_w;
@@ -440,9 +464,9 @@ main(int argc, char **argv)
 	printf("                 icmp_echo=%" PRIu64 " udp_echo=%" PRIu64
 	       " hw_cksum=%" PRIu64 " sw_cksum=%" PRIu64 " frag_in=%" PRIu64
 	       " frag_drop=%" PRIu64 " reassembled=%" PRIu64 " frag_out=%" PRIu64
-	       " prep_fail=%" PRIu64 "\n",
+	       " prep_fail=%" PRIu64 " bad_ip=%" PRIu64 "\n",
 	       st.icmp_echo, st.udp_echo, st.hw_cksum, st.sw_cksum, st.frag_in,
-	       st.frag_drop, st.reassembled, st.frag_out, st.prep_fail);
+	       st.frag_drop, st.reassembled, st.frag_out, st.prep_fail, st.bad_ip);
 	rte_eth_dev_stop(0);
 	rte_eth_dev_close(0);
 	rte_ip_frag_table_destroy(frag_tbl);

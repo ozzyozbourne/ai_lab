@@ -142,7 +142,7 @@
       </div>
       <div class="controls"></div>
     </div>
-    <p>Pick a backend: packets go down the left side (RX) and back up the right (TX), at a speed proportional to the log of the rate measured on this machine (section 12). The three cost flags (pointer pass, copy, system call) explain most of the ladder.</p>
+    <p>Pick a backend: packets go down the left side (Rx) and back up the right (Tx), at a speed proportional to the log of the rate measured on this machine (section 12). The three cost flags (pointer pass, copy, system call) explain most of the ladder.</p>
 
     <!-- ===================================================== 2 -->
     <h2 id="model"><span class="sec-num">2</span>The device model: buses, devices, drivers and classes</h2>
@@ -754,8 +754,8 @@ rte_dev_remove(&lt;net_null1&gt;) = 0
       <table class="compact">
         <thead><tr><th>PMD</th><th>Backend and mechanism</th><th>Useful devargs</th><th>Per-packet cost</th><th>Use it for</th></tr></thead>
         <tbody>
-          <tr><td><code>net_null</code></td><td>RX allocates mbufs and sets the length, TX frees</td><td><code>size=</code>, <code>copy=1</code>, <code>no-rx=1</code></td><td>mbuf alloc + free</td><td>loop overhead, CPU benchmarks, CI smoke tests</td></tr>
-          <tr><td><code>net_ring</code></td><td>TX enqueues mbuf pointers on an <code>rte_ring</code>, RX dequeues; <code>rte_eth_from_rings()</code> builds custom wiring (ch8)</td><td><code>nodeaction=name:node:ATTACH|CREATE</code></td><td>pointer move</td><td>wiring ports together inside one process</td></tr>
+          <tr><td><code>net_null</code></td><td>Rx allocates mbufs and sets the length, Tx frees</td><td><code>size=</code>, <code>copy=1</code>, <code>no-rx=1</code></td><td>mbuf alloc + free</td><td>loop overhead, CPU benchmarks, CI smoke tests</td></tr>
+          <tr><td><code>net_ring</code></td><td>Tx enqueues mbuf pointers on an <code>rte_ring</code>, Rx dequeues; <code>rte_eth_from_rings()</code> builds custom wiring (ch8)</td><td><code>nodeaction=name:node:ATTACH|CREATE</code></td><td>pointer move</td><td>wiring ports together inside one process</td></tr>
           <tr><td><code>net_pcap</code></td><td>libpcap on a file or interface</td><td><code>rx_pcap=</code>, <code>tx_pcap=</code>, <code>rx_iface=</code>, <code>tx_iface=</code>, <code>iface=</code>, <code>infinite_rx=1</code>, <code>eof=1</code></td><td>copy + file or socket I/O</td><td>replaying captures, writing results to disk, reproducers</td></tr>
           <tr><td><code>net_tap</code> / <code>net_tun</code></td><td>creates a kernel tap (L2) or tun (L3) netdev; <code>readv</code>/<code>writev</code> on its fd</td><td><code>iface=</code>, <code>mac=</code>, <code>remote=</code></td><td>system call + copy + kernel stack</td><td>exchanging traffic with kernel tools; exception path</td></tr>
           <tr><td><code>net_af_packet</code></td><td>AF_PACKET socket with PACKET_MMAP rings on an existing interface</td><td><code>iface=</code>, <code>qpairs=</code>, <code>fanout_mode=hash|lb|cpu|...</code>, <code>ignore_outgoing=1</code>, <code>framesz=</code>/<code>framecnt=</code></td><td>copy + <code>send()</code> kick</td><td>attaching to veth or a real interface without unbinding it; kernel-hash multi-queue</td></tr>
@@ -766,26 +766,26 @@ rte_dev_remove(&lt;net_null1&gt;) = 0
     </div>
 
     <h3 id="pmd-null">net_null and net_ring: the CPU-only baselines</h3>
-    <p>net_null is the default "port" of this course because it never runs out of packets. Its RX function allocates a burst from your mempool and sets each length to <code>size</code> (default 64); its TX function counts bytes and frees. With <code>copy=1</code> it also copies a dummy packet in and out. net_ring moves pointers through an <code>rte_ring</code>: a lone net_ring port receives what it sent, so it needs <code>--tx-first</code> to have anything in flight, and it does not count bytes (testpmd shows <code>Rx-bps: 0</code>).</p>
+    <p>net_null is the default "port" of this course because it never runs out of packets. Its Rx function allocates a burst from your mempool and sets each length to <code>size</code> (default 64); its Tx function counts bytes and frees. With <code>copy=1</code> it also copies a dummy packet in and out. net_ring moves pointers through an <code>rte_ring</code>: a lone net_ring port receives what it sent, so it needs <code>--tx-first</code> to have anything in flight, and it does not count bytes (testpmd shows <code>Rx-bps: 0</code>).</p>
     <div class="callout warning"><div class="callout-title">Found while measuring: net_null copy=1 leaks every transmitted mbuf</div>
-      <p>In 26.11 <code>eth_null_copy_tx()</code> copies each packet into a dummy buffer and returns, but never calls <code>rte_pktmbuf_free()</code> (compare <code>eth_null_tx()</code>, which does). Under io forwarding the 8192-mbuf pool is gone after about 8000 packets and RX stops, because <code>eth_null_copy_rx()</code> silently returns 0 when allocation fails (no <code>rx_nombuf</code> either). Recipe 9 in section 10 captures it. For copy-cost measurements use <code>rxonly</code>, where testpmd frees the mbufs; that is how the ladder measures it.</p>
+      <p>In 26.11 <code>eth_null_copy_tx()</code> copies each packet into a dummy buffer and returns, but never calls <code>rte_pktmbuf_free()</code> (compare <code>eth_null_tx()</code>, which does). Under io forwarding the 8192-mbuf pool is gone after about 8000 packets and Rx stops, because <code>eth_null_copy_rx()</code> silently returns 0 when allocation fails (no <code>rx_nombuf</code> either). Recipe 9 in section 10 captures it. For copy-cost measurements use <code>rxonly</code>, where testpmd frees the mbufs; that is how the ladder measures it.</p>
     </div>
 
     <h3 id="pmd-pcap">net_pcap: files in, files out</h3>
-    <p>One queue per stream argument: <code>rx_pcap=in.pcap</code> reads a file, <code>tx_pcap=out.pcap</code> writes one (with nanosecond timestamps, magic <code>0xa1b23c4d</code>), <code>rx_iface=eth1</code> reads a live interface. With no TX stream, TX drops; with no RX stream, RX returns nothing. <code>infinite_rx=1</code> loads the file into mbufs once and replays them forever, a cheap traffic source (57 Mpps here). <code>eof=1</code> reports link down at end of file. Section 9 replays a file through testpmd.</p>
+    <p>One queue per stream argument: <code>rx_pcap=in.pcap</code> reads a file, <code>tx_pcap=out.pcap</code> writes one (with nanosecond timestamps, magic <code>0xa1b23c4d</code>), <code>rx_iface=eth1</code> reads a live interface. With no Tx stream, Tx drops; with no Rx stream, Rx returns nothing. <code>infinite_rx=1</code> loads the file into mbufs once and replays them forever, a cheap traffic source (57 Mpps here). <code>eof=1</code> reports link down at end of file. Section 9 replays a file through testpmd.</p>
 
     <h3 id="pmd-tap">net_tap and net_tun: a real kernel interface</h3>
-    <p>net_tap opens <code>/dev/net/tun</code> and creates a netdev you can see with <code>ip link</code>; frames written by DPDK arrive in the kernel as if received on that interface, and frames the kernel sends to it appear on DPDK's RX queue. Each packet is one <code>readv()</code> or <code>writev()</code> system call plus a copy. The interface is deleted when the port closes. tap also supports a subset of <code>rte_flow</code> through TC rules, but no RETA, and <code>rte_flow</code> isolate/create fail here (ch20). net_tun is the L3 variant (no Ethernet header).</p>
+    <p>net_tap opens <code>/dev/net/tun</code> and creates a netdev you can see with <code>ip link</code>; frames written by DPDK arrive in the kernel as if received on that interface, and frames the kernel sends to it appear on DPDK's Rx queue. Each packet is one <code>readv()</code> or <code>writev()</code> system call plus a copy. The interface is deleted when the port closes. tap also supports a subset of <code>rte_flow</code> through TC rules, but no RETA, and <code>rte_flow</code> isolate/create fail here (ch20). net_tun is the L3 variant (no Ethernet header).</p>
 
     <h3 id="pmd-afpacket">net_af_packet: a socket on an existing interface</h3>
-    <p>net_af_packet does not create an interface; it opens an AF_PACKET socket on one you name (<code>iface=ch09a</code>) and maps the kernel's PACKET_MMAP RX and TX rings. RX copies frames out of the ring into mbufs; TX copies into the ring and calls <code>send()</code> to kick the kernel. Two options matter in labs: <code>ignore_outgoing=1</code> (new in 26.11) stops the socket from seeing its own transmitted frames, which otherwise come straight back on a veth; and <code>qpairs=N,fanout_mode=hash</code> spreads flows across N queues with the kernel's flow hash, the only real multi-queue steering available on this machine (ch15).</p>
+    <p>net_af_packet does not create an interface; it opens an AF_PACKET socket on one you name (<code>iface=ch09a</code>) and maps the kernel's PACKET_MMAP Rx and Tx rings. Rx copies frames out of the ring into mbufs; Tx copies into the ring and calls <code>send()</code> to kick the kernel. Two options matter in labs: <code>ignore_outgoing=1</code> (new in 26.11) stops the socket from seeing its own transmitted frames, which otherwise come straight back on a veth; and <code>qpairs=N,fanout_mode=hash</code> spreads flows across N queues with the kernel's flow hash, the only real multi-queue steering available on this machine (ch15).</p>
 
     <h3 id="pmd-afxdp">net_af_xdp: UMEM and four rings</h3>
     <p>AF_XDP is the kernel's fast path to user space. The PMD allocates a <span class="key-term">UMEM</span>, a region of frames shared with the kernel, and four single-producer/single-consumer rings that carry <em>frame addresses</em>, not data:</p>
     <ul>
       <li><strong>fill ring</strong> (user to kernel): empty frames the kernel may receive into.</li>
-      <li><strong>RX ring</strong> (kernel to user): descriptors of received frames.</li>
-      <li><strong>TX ring</strong> (user to kernel): frames to transmit.</li>
+      <li><strong>Rx ring</strong> (kernel to user): descriptors of received frames.</li>
+      <li><strong>Tx ring</strong> (user to kernel): frames to transmit.</li>
       <li><strong>completion ring</strong> (kernel to user): transmitted frames that can be reused.</li>
     </ul>
     <p>An XDP program attached to the interface's queue (<code>start_queue</code>, <code>queue_count</code>) redirects each packet into the socket with <code>bpf_redirect_map()</code>. On drivers with zero-copy support the NIC DMAs straight into UMEM; on a veth the kernel copies (copy mode), which is why af_xdp is only a little faster than af_packet here. Only traffic that lands on the bound queue reaches the socket.</p>
@@ -807,7 +807,7 @@ rte_dev_remove(&lt;net_null1&gt;) = 0
         <label><input type="checkbox" id="ax-nofill"> app stops refilling the fill ring</label>
       </div>
     </div>
-    <p>Each box is a frame number travelling through the rings; the data never moves. Tick "stops refilling": the fill ring drains and the kernel starts dropping, even though frames sit idle in the free list. That is the AF_XDP equivalent of <code>rx_nombuf</code>. Raise the arrival rate past the user-side service rate (3 per second here) and the RX ring fills.</p>
+    <p>Each box is a frame number travelling through the rings; the data never moves. Tick "stops refilling": the fill ring drains and the kernel starts dropping, even though frames sit idle in the free list. That is the AF_XDP equivalent of <code>rx_nombuf</code>. Raise the arrival rate past the user-side service rate (3 per second here) and the Rx ring fills.</p>
 
     <div class="callout note"><div class="callout-title">History: KNI and its replacements</div>
       <p>The Kernel NIC Interface was an out-of-tree kernel module (<code>rte_kni.ko</code>) that created <code>vEthX</code> netdevs for the "exception path" (send packets the app does not handle to the kernel). It broke with every kernel release and was a security worry, was deprecated in 22.11 and removed in 23.11. Its replacements are the PMDs in this section: net_tap (simplest), virtio_user with vhost-net (fastest, needs <code>/dev/vhost-net</code>, absent on this VM), af_xdp and af_packet. Old tutorials that mention <code>rte_kni_*</code> will not build.</p>
@@ -936,10 +936,10 @@ Port 0: 7A:A2:A9:1F:AF:45
         <title id="f6t">testpmd streams, lcores and port topologies</title>
         <rect class="svg-box c7" x="10" y="10" width="90" height="36"/><text class="svg-label center small" x="55" y="28">lcore 0: CLI</text>
         <rect class="svg-box c1" x="10" y="56" width="90" height="56"/><text class="svg-label center small" x="55" y="78">lcore 1</text><text class="svg-label center small muted" x="55" y="96">fwd core</text>
-        <rect class="svg-box c3" x="120" y="56" width="250" height="24"/><text class="svg-label small mono" x="128" y="72">stream RX P0/Q0 -&gt; TX P1/Q0</text>
-        <rect class="svg-box c3" x="120" y="86" width="250" height="24"/><text class="svg-label small mono" x="128" y="102">stream RX P1/Q0 -&gt; TX P0/Q0</text>
+        <rect class="svg-box c3" x="120" y="56" width="250" height="24"/><text class="svg-label small mono" x="128" y="72">stream Rx P0/Q0 -&gt; Tx P1/Q0</text>
+        <rect class="svg-box c3" x="120" y="86" width="250" height="24"/><text class="svg-label small mono" x="128" y="102">stream Rx P1/Q0 -&gt; Tx P0/Q0</text>
         <path class="svg-arrow c1" d="M100,72 L118,68 M100,96 L118,98"/>
-        <text class="svg-label small muted" x="10" y="140">one stream = (RX port, queue) to (TX port, queue);</text>
+        <text class="svg-label small muted" x="10" y="140">one stream = (Rx port, queue) to (Tx port, queue);</text>
         <text class="svg-label small muted" x="10" y="156">streams are shared out over --nb-cores lcores;</text>
         <text class="svg-label small muted" x="10" y="172">the engine (set fwd X) runs on each stream.</text>
         <text class="svg-label bold" x="400" y="20">--port-topology</text>
@@ -958,11 +958,11 @@ Port 0: 7A:A2:A9:1F:AF:45
         <text class="svg-label small" x="400" y="180">loop</text>
         <circle class="svg-fill-c4" cx="530" cy="176" r="11"/><text class="svg-label center small" x="530" y="180" style="fill:#fff">0</text>
         <path class="svg-arrow" d="M541,170 C570,150 570,202 541,182"/>
-        <text class="svg-label small muted" x="590" y="180">RX port = TX port</text>
+        <text class="svg-label small muted" x="590" y="180">Rx port = Tx port</text>
         <text class="svg-label small muted" x="400" y="218">loop: what comes in goes back out</text>
       </svg>
       </div>
-      <figcaption><span class="fig-num"></span>The main lcore runs the command line (or the stats printer); forwarding lcores run streams. Topology decides which TX port each RX port feeds.</figcaption>
+      <figcaption><span class="fig-num"></span>The main lcore runs the command line (or the stats printer); forwarding lcores run streams. Topology decides which Tx port each Rx port feeds.</figcaption>
     </figure>
 
     <h3 id="fwd-modes">The forward engines</h3>
@@ -986,8 +986,8 @@ Port 0: 7A:A2:A9:1F:AF:45
           <tr><td><code>--total-num-mbufs=N</code></td><td>Size of the mbuf pool. Always pass it here (see below).</td></tr>
           <tr><td><code>--port-topology=paired|chained|loop</code>, <code>--portmask</code></td><td>How ports feed each other; which ports forward.</td></tr>
           <tr><td><code>--rxq/--txq/--nb-cores/--rxd/--txd/--burst</code></td><td>Queues per port, forwarding cores, ring sizes, burst size.</td></tr>
-          <tr><td><code>--no-flush-rx</code></td><td>Do not drain RX queues at start (pcap files, vhost).</td></tr>
-          <tr><td><code>--max-pkt-len</code>, <code>--mbuf-size</code>, <code>--txpkts</code>, <code>--rxpkts</code></td><td>Jumbo frames, mbuf data room, TX segment lengths, RX split lengths.</td></tr>
+          <tr><td><code>--no-flush-rx</code></td><td>Do not drain Rx queues at start (pcap files, vhost).</td></tr>
+          <tr><td><code>--max-pkt-len</code>, <code>--mbuf-size</code>, <code>--txpkts</code>, <code>--rxpkts</code></td><td>Jumbo frames, mbuf data room, Tx segment lengths, Rx split lengths.</td></tr>
           <tr><td><code>--eth-peer=P,MAC</code>, <code>--txonly-multi-flow</code>, <code>--flowgen-flows=N</code></td><td>Destination MAC per port; vary the UDP source port; number of flowgen flows.</td></tr>
           <tr><td><code>--record-burst-stats</code></td><td>Burst-size histogram per stream in <code>show fwd stats</code>.</td></tr>
         </tbody>
@@ -1087,7 +1087,7 @@ Bye...</pre>
   TX-packets: 0              TX-dropped: 0             TX-total: 0
 <span class="hl">  $WORK/out.pcap: 0 frames</span></pre>
 </div>
-    <p class="output-caption">With <code>--no-flush-rx</code>: 100 in, 100 out, MACs swapped. Without it: zero. At <code>start</code>, testpmd's <code>flush_fwd_rx_queues()</code> drains every RX queue to discard stale packets, which for a pcap file means reading the whole file into the bin. The same trap appears with vhost in section 11.</p>
+    <p class="output-caption">With <code>--no-flush-rx</code>: 100 in, 100 out, MACs swapped. Without it: zero. At <code>start</code>, testpmd's <code>flush_fwd_rx_queues()</code> drains every Rx queue to discard stale packets, which for a pcap file means reading the whole file into the bin. The same trap appears with vhost in section 11.</p>
 
     <!-- ===================================================== 10 -->
     <h2 id="recipes"><span class="sec-num">10</span>testpmd recipes</h2>
@@ -1134,7 +1134,7 @@ Logical Core 2 (socket 0) forwards packets on 2 streams:
 </div>
       </div>
       <div class="tab-panel" data-tab="r2">
-        <p><strong>Jumbo frames.</strong> <code>--max-pkt-len=9000</code> sets the MTU to 9000 minus the 18-byte L2 overhead. An mbuf holds 2048 bytes of data, so a 9000-byte frame must be a chain: <code>set txpkts 2000,2000,2000,2000,1000</code> makes txonly build five-segment packets (ch7's chains). On a real NIC also enable <code>--enable-scatter</code> on RX.</p>
+        <p><strong>Jumbo frames.</strong> <code>--max-pkt-len=9000</code> sets the MTU to 9000 minus the 18-byte L2 overhead. An mbuf holds 2048 bytes of data, so a 9000-byte frame must be a chain: <code>set txpkts 2000,2000,2000,2000,1000</code> makes txonly build five-segment packets (ch7's chains). On a real NIC also enable <code>--enable-scatter</code> on Rx.</p>
         <div class="terminal" data-copy>
   <div class="term-bar"><span class="title">code/expected_output.txt</span></div>
 <pre><span class="prompt">$ </span><span class="cmd">dpdk-testpmd -l 0-1 --no-pci --no-huge -m 256 --file-prefix=ch09-r2 --vdev=net_null0 -- -i --total-num-mbufs=8192 --max-pkt-len=9000 &lt; recipes/r2_jumbo.txt</span>
@@ -1154,7 +1154,7 @@ Number of segments: 5
 </div>
       </div>
       <div class="tab-panel" data-tab="r3">
-        <p><strong>Buffer split</strong> (header and payload in different mbufs/pools) is a NIC feature. On a vdev the capability list is empty, so the offload is refused, and the RX split set with <code>set rxpkts</code> then makes queue setup fail. Capturing the refusal is the lesson: check <code>rx_offload capabilities</code> first.</p>
+        <p><strong>Buffer split</strong> (header and payload in different mbufs/pools) is a NIC feature. On a vdev the capability list is empty, so the offload is refused, and the Rx split set with <code>set rxpkts</code> then makes queue setup fail. Capturing the refusal is the lesson: check <code>rx_offload capabilities</code> first.</p>
         <div class="terminal" data-copy>
   <div class="term-bar"><span class="title">code/expected_output.txt</span></div>
 <pre><span class="prompt">$ </span><span class="cmd">dpdk-testpmd -l 0-1 --no-pci --no-huge -m 256 --file-prefix=ch09-r3 --vdev=net_null0 -- -i --total-num-mbufs=8192 &lt; recipes/r3_bufsplit.txt</span>
@@ -1202,7 +1202,7 @@ tx_q0_packets: 70501504
 tx_q0_bytes: 4512096256
 <span class="ch9-tpcmd">testpmd&gt; quit</span></pre>
 </div>
-        <p class="output-caption">Two traps in one run. The first delta was cleared <em>while forwarding</em>: net_null's RX counter is a plain variable updated by the forwarding lcore, so a reset from the CLI thread can be overwritten by a stale value (in an earlier run the RX side kept counting from start). Clear while stopped, as in the second block. And rx exceeds tx by about 0.3 M because the PMD also counts packets that testpmd's start-up flush threw away.</p>
+        <p class="output-caption">Two traps in one run. The first delta was cleared <em>while forwarding</em>: net_null's Rx counter is a plain variable updated by the forwarding lcore, so a reset from the CLI thread can be overwritten by a stale value (in an earlier run the Rx side kept counting from start). Clear while stopped, as in the second block. And rx exceeds tx by about 0.3 M because the PMD also counts packets that testpmd's start-up flush threw away.</p>
       </div>
       <div class="tab-panel" data-tab="r5">
         <p><strong>txonly shaping.</strong> <code>--eth-peer</code> sets the destination MAC, <code>--txpkts=64</code> the frame size, and <code>--txonly-multi-flow</code> varies the UDP source port (high byte from 0xC0, low byte = lcore id) so RSS on the receiver sees many flows. Written to a pcap file to inspect.</p>
@@ -1291,7 +1291,7 @@ Bye...</pre>
 </div>
       </div>
       <div class="tab-panel" data-tab="r9">
-        <p><strong>The copy=1 leak</strong> from section 7, captured. RX stops once the 8192-mbuf pool is used up (the low pps afterwards is the pool trickling as testpmd's own buffers come back).</p>
+        <p><strong>The copy=1 leak</strong> from section 7, captured. Rx stops once the 8192-mbuf pool is used up (the low pps afterwards is the pool trickling as testpmd's own buffers come back).</p>
         <div class="terminal" data-copy>
   <div class="term-bar"><span class="title">code/expected_output.txt</span></div>
 <pre><span class="prompt">$ </span><span class="cmd">dpdk-testpmd -l 0-1 --no-pci --no-huge -m 256 --file-prefix=ch09-r9 --vdev=net_null0,copy=1 --vdev=net_null1,copy=1 -- --total-num-mbufs=8192 --stats-period 1 --forward-mode=io</span>
@@ -1353,7 +1353,7 @@ Number of RXDs: 256
 <span class="ch9-tpcmd">testpmd&gt; quit</span>
 Port 0: link state change event</pre>
 </div>
-    <p class="output-caption">Read it as a story. The virtio side reports its RX and TX burst functions (<code>Scalar</code>, <code>Scalar in order</code>: in-order was negotiated, features <code>0x950008000</code>). It does not implement descriptor status (Invalid input). On the vhost side, <code>desc used count = 32</code>: the 32 packets are waiting in the virtqueue. After <code>start</code> the count is 0 but the vhost side's <code>stop</code> shows <code>RX-packets: 0</code>, and the virtio side's 631 million RX polls were all empty (<code>100% of 0 pkts</code>). testpmd's start-up flush ate the 32 packets, exactly as with the pcap file.</p>
+    <p class="output-caption">Read it as a story. The virtio side reports its Rx and Tx burst functions (<code>Scalar</code>, <code>Scalar in order</code>: in-order was negotiated, features <code>0x950008000</code>). It does not implement descriptor status (Invalid input). On the vhost side, <code>desc used count = 32</code>: the 32 packets are waiting in the virtqueue. After <code>start</code> the count is 0 but the vhost side's <code>stop</code> shows <code>RX-packets: 0</code>, and the virtio side's 631 million Rx polls were all empty (<code>100% of 0 pkts</code>). testpmd's start-up flush ate the 32 packets, exactly as with the pcap file.</p>
     <p>The fix is one flag on the vhost side. The same commands with <code>--no-flush-rx</code>:</p>
     <div class="terminal" data-copy>
   <div class="term-bar"><span class="title">code/expected_output.txt</span></div>
@@ -1464,7 +1464,7 @@ tx_q0_bytes: 4419182592
           <tr><td>counters</td><td><code>show port stats all</code>, <code>show port xstats 0</code>, <code>set xstats-hide-zero on</code>, <code>clear port stats|xstats all</code>, <code>show fwd stats all</code></td></tr>
           <tr><td>what the driver set up</td><td><code>show port info 0</code>, <code>show port summary all</code>, <code>show rxq info 0 0</code>, <code>show txq info 0 0</code>, <code>show port 0 rx_offload capabilities|configuration</code></td></tr>
           <tr><td>where the packets are</td><td><code>show port 0 rxq 0 desc 5 status</code>, <code>show port 0 rxq 0 desc used count</code></td></tr>
-          <tr><td>packet dumps</td><td><code>set verbose 1</code> (all but TX packets), <code>set verbose 2</code> (all but RX packets), <code>set verbose 3</code> (everything), <code>set verbose 0</code></td></tr>
+          <tr><td>packet dumps</td><td><code>set verbose 1</code> (all but Tx packets), <code>set verbose 2</code> (all but Rx packets), <code>set verbose 3</code> (everything), <code>set verbose 0</code></td></tr>
           <tr><td>burst sizes</td><td><code>--record-burst-stats</code> or <code>set record-burst-stats on</code>, then <code>show fwd stats all</code></td></tr>
           <tr><td>reconfigure</td><td><code>port stop all</code>; <code>port config all rxq|txq|rxd|txd N</code>; <code>port config 0 rx_offload X on</code>; <code>port start all</code></td></tr>
           <tr><td>hotplug</td><td><code>port attach net_pcap2,rx_pcap=f.pcap</code>; <code>port start 2</code>; <code>port stop 2</code>; <code>port detach 2</code></td></tr>
@@ -1507,7 +1507,7 @@ af_xdp       io, veth pair, tx_first        2.00     1.87     2.09</pre>
     <p class="output-caption">From <code>code/ladder.sh</code> (also <code>code/ladder.csv</code>). Orange bars stay in the process; teal bars involve the kernel or a second process.</p>
     <p>What the ladder teaches:</p>
     <ul>
-      <li><strong>ring &gt; null rxonly &gt; null copy=1 (rxonly)</strong>: moving a pointer is cheaper than allocating an mbuf, and one 64-byte memcpy on RX costs about 30% (rxonly vs rxonly; only <code>eth_null_copy_rx()</code>'s copy runs, since nothing is transmitted). <strong>null io</strong> sits below null rxonly because TX also has to free every mbuf. An io run with <code>copy=1</code> cannot be measured here: the copy-mode TX function never frees its mbufs and the pool drains (recipe 9).</li>
+      <li><strong>ring &gt; null rxonly &gt; null copy=1 (rxonly)</strong>: moving a pointer is cheaper than allocating an mbuf, and one 64-byte memcpy on Rx costs about 30% (rxonly vs rxonly; only <code>eth_null_copy_rx()</code>'s copy runs, since nothing is transmitted). <strong>null io</strong> sits below null rxonly because Tx also has to free every mbuf. An io run with <code>copy=1</code> cannot be measured here: the copy-mode Tx function never frees its mbufs and the pool drains (recipe 9).</li>
       <li><strong>pcap infinite_rx</strong> is a fast source because the file is pre-loaded; reading a real file would be much slower.</li>
       <li><strong>memif and vhost-user</strong> drop by an order of magnitude: one copy per direction, a second process on other vCPUs, and only 32 packets in flight. Their wide whiskers come from the other jobs on this VM.</li>
       <li><strong>tap, af_xdp, af_packet</strong> sit at 2-3 Mpps: every packet crosses the kernel. On a veth, af_xdp runs in copy mode and gains little over af_packet; with a zero-copy NIC driver the gap is large.</li>
@@ -1537,13 +1537,13 @@ dpdk-devbind.py --bind=ixgbe 0000:03:00.1   # give it back to the kernel driver<
     <ul>
       <li><strong>testpmd exits at once with "Creation of mbuf pool for socket 0 failed: Cannot allocate memory"</strong>: the default pool does not fit in <code>--no-huge -m 256</code>. Pass <code>--total-num-mbufs=8192</code>.</li>
       <li><strong>testpmd in a script stops immediately</strong>: no <code>-i</code>, no <code>--stats-period</code>, stdin at EOF. Use <code>--stats-period N</code> + <code>timeout -s INT</code>, or pipe commands into <code>-i</code>.</li>
-      <li><strong>A pcap replay or vhost test shows 0 packets</strong>: testpmd's start-up flush drained the RX queue. Add <code>--no-flush-rx</code>.</li>
+      <li><strong>A pcap replay or vhost test shows 0 packets</strong>: testpmd's start-up flush drained the Rx queue. Add <code>--no-flush-rx</code>.</li>
       <li><strong>The app starts but has no port</strong>: a mistyped devargs key fails the probe silently from the app's point of view ("EAL: Failed to probe device"). Check <code>rte_eth_dev_count_avail()</code> and read the EAL log.</li>
       <li><strong>SIGSEGV in <code>rte_eth_iterator_init()</code> or <code>rte_dev_iterator_init()</code></strong>: an ethdev filter without a driver part (<code>bus=vdev</code>, bare <code>class=eth</code>), or a string literal with a <code>/</code> passed to <code>RTE_DEV_FOREACH</code>. Use <code>class=eth,...</code>, device names, and writable buffers.</li>
       <li><strong><code>rte_vdev_init()</code> returns -1 and <code>rte_strerror()</code> says "Operation not permitted"</strong>: it returns a bare -1 for "no driver" and "probe failed". The log line has the real reason.</li>
       <li><strong>net_ring forwards nothing</strong>: nothing generates packets. Use <code>--tx-first</code>.</li>
       <li><strong>A veth ping-pong shows each packet twice, or rates double</strong>: af_packet sees its own transmitted frames. Use <code>ignore_outgoing=1</code>.</li>
-      <li><strong>Counters that do not add up after <code>clear port xstats</code></strong>: cleared while forwarding (racy on net_null RX), or packets drained by the start-up flush. Clear while stopped.</li>
+      <li><strong>Counters that do not add up after <code>clear port xstats</code></strong>: cleared while forwarding (racy on net_null Rx), or packets drained by the start-up flush. Clear while stopped.</li>
       <li><strong>libxdp warnings scare a reviewer</strong>: "No bpffs found ... Falling back to loading single prog" is benign for a single socket. Mount bpffs only if you need multiple XDP programs per interface.</li>
       <li><strong>Leftover <code>ch09*</code> interfaces or <code>/run/dpdk/ch09-*</code> after a crash</strong>: put cleanup in a <code>trap ... EXIT</code>.</li>
     </ul>
@@ -1621,10 +1621,10 @@ dpdk-devbind.py --bind=ixgbe 0000:03:00.1   # give it back to the kernel driver<
     </div>
     <div class="exercise">
       <div class="box-title">Exercise 2 <span class="tag medium">medium</span> csum mode flags</div>
-      <p>Build a pcap with two UDP frames whose checksum is 0 and two TCP frames with a wrong checksum, replay it through <code>--forward-mode=csum</code> into another pcap with <code>set verbose 1</code>, and explain every flag printed on RX and TX, the Bad-l4csum counter, and what changed in the output file.</p>
-      <details><summary>Hint</summary><p><code>mkpcap.py OUT N tcp</code> writes TCP frames with checksum 0xdead. Remember <code>--no-flush-rx</code> and <code>--port-topology=loop</code>. Ask yourself who is supposed to verify checksums on RX.</p></details>
+      <p>Build a pcap with two UDP frames whose checksum is 0 and two TCP frames with a wrong checksum, replay it through <code>--forward-mode=csum</code> into another pcap with <code>set verbose 1</code>, and explain every flag printed on Rx and Tx, the Bad-l4csum counter, and what changed in the output file.</p>
+      <details><summary>Hint</summary><p><code>mkpcap.py OUT N tcp</code> writes TCP frames with checksum 0xdead. Remember <code>--no-flush-rx</code> and <code>--port-topology=loop</code>. Ask yourself who is supposed to verify checksums on Rx.</p></details>
       <details><summary>Solution and captured output</summary>
-        <p><code>code/solutions/ex2_csum.sh</code>. RX flags are <code>..._CKSUM_UNKNOWN</code>: net_pcap does not verify checksums, so csum cannot count bad ones (Bad-l4csum stays 0 even though two are wrong). On TX the port offers no checksum offload, so csum computes them in software and sets only <code>RTE_MBUF_F_TX_IPV4</code> and <code>TX_L4_NO_CKSUM</code> (no hardware request). The output file has the two TCP checksums fixed, and the UDP ones still 0, because a zero UDP checksum means "none" and is left alone. ch10 implements the checksum itself; ch19 does it with hardware offload.</p>
+        <p><code>code/solutions/ex2_csum.sh</code>. Rx flags are <code>..._CKSUM_UNKNOWN</code>: net_pcap does not verify checksums, so csum cannot count bad ones (Bad-l4csum stays 0 even though two are wrong). On Tx the port offers no checksum offload, so csum computes them in software and sets only <code>RTE_MBUF_F_TX_IPV4</code> and <code>TX_L4_NO_CKSUM</code> (no hardware request). The output file has the two TCP checksums fixed, and the UDP ones still 0, because a zero UDP checksum means "none" and is left alone. ch10 implements the checksum itself; ch19 does it with hardware offload.</p>
         <div class="terminal" data-copy>
   <div class="term-bar"><span class="title">code/expected_output.txt</span></div>
 <pre>input:

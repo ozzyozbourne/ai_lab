@@ -305,7 +305,11 @@
     var path = [];
     function render() {
       var node = TREE, crumbs = [];
-      path.forEach(function (i) { crumbs.push(node.o[i][0]); node = node.o[i][1]; });
+      for (var pi = 0; pi < path.length; pi++) {
+        var opt = node.o && node.o[path[pi]];
+        if (!opt) { path.length = pi; break; } /* stale option index: stop walking */
+        crumbs.push(opt[0]); node = opt[1];
+      }
       $('tree-path').innerHTML = crumbs.length ? 'Path: ' + crumbs.map(esc).join(' &rarr; ') : 'Start here.';
       var opts = $('tree-opts'), leaf = $('tree-leaf');
       opts.innerHTML = ''; leaf.innerHTML = '';

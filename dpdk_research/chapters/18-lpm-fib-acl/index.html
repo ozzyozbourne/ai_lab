@@ -1012,13 +1012,13 @@ acl context &lt;ch18_big&gt;@0x110306a00
 
     <!-- ================================================================ -->
     <h2 id="l3fwd"><span class="sec-num">7</span>Putting it together: <code>l3fwd</code></h2>
-    <p><code>examples/l3fwd</code> is DPDK's reference IPv4/IPv6 forwarder and the benchmark everybody quotes. Per lcore it loops over its RX queues: <code>rte_eth_rx_burst</code>, look up each destination, rewrite the Ethernet header for the output port (destination MAC <code>02:00:00:00:00:0N</code> by default, source MAC of the port), decrement the TTL and patch the checksum, and queue the packet for TX. The lookup is pluggable:</p>
+    <p><code>examples/l3fwd</code> is DPDK's reference IPv4/IPv6 forwarder and the benchmark everybody quotes. Per lcore it loops over its Rx queues: <code>rte_eth_rx_burst</code>, look up each destination, rewrite the Ethernet header for the output port (destination MAC <code>02:00:00:00:00:0N</code> by default, source MAC of the port), decrement the TTL and patch the checksum, and queue the packet for Tx. The lookup is pluggable:</p>
     <div class="table-wrap">
       <table class="compact">
         <thead><tr><th>--lookup=</th><th>Table</th><th>Source</th><th>Default routes</th></tr></thead>
         <tbody>
           <tr><td><code>lpm</code> (default)</td><td><code>rte_lpm</code> + <code>rte_lpm6</code>; vector path uses <code>rte_lpm_lookupx4</code></td><td><code>l3fwd_lpm.c</code>, <code>l3fwd_lpm_sse.h</code></td><td>198.18.N.0/24 &rarr; port N (<code>lpm_default_v4.cfg</code>)</td></tr>
-          <tr><td><code>fib</code></td><td><code>rte_fib</code> DIR24_8 4 B, <code>default_nh</code> 999 = "use the RX port"</td><td><code>l3fwd_fib.c</code></td><td>same as lpm</td></tr>
+          <tr><td><code>fib</code></td><td><code>rte_fib</code> DIR24_8 4 B, <code>default_nh</code> 999 = "use the Rx port"</td><td><code>l3fwd_fib.c</code></td><td>same as lpm</td></tr>
           <tr><td><code>em</code></td><td><code>rte_hash</code> on the 5-tuple (<a href="../17-hash-exact-match/index.html">ch17</a>), multi-lookup in groups</td><td><code>l3fwd_em.c</code>, <code>l3fwd_em_hlm*.h</code></td><td><code>em_default_v4.cfg</code>; 4M-entry hash</td></tr>
           <tr><td><code>acl</code></td><td><code>rte_acl</code> with <code>@</code> (drop) and <code>R</code> (route) rules from <code>--rule_ipv4/--rule_ipv6</code></td><td><code>l3fwd_acl.c</code></td><td>none: rule files required</td></tr>
         </tbody>
@@ -1038,11 +1038,11 @@ acl context &lt;ch18_big&gt;@0x110306a00
           <tr><td>--no-huge -m 256</td><td>256 MiB of ordinary memory: enough for the 64 MiB LPM + LPM6 + mbufs. <code>em</code> mode needs <code>-m 1024</code> (its 4M-entry hash; below you can see <code>-m 256</code> fail).</td></tr>
           <tr><td>--vdev=net_pcapN,rx_pcap=..,tx_pcap=..</td><td>Port N reads packets from a pcap file and writes what it transmits to another (<a href="../09-virtual-devices-testpmd/index.html">ch9</a>). Both ports replay the same <code>in.pcap</code>.</td></tr>
           <tr><td>-p 0x3</td><td>Port mask: enable ports 0 and 1. l3fwd does not even install routes whose output port is outside the mask (see the fate rule below).</td></tr>
-          <tr><td>--config='(port,queue,lcore),...'</td><td>Which lcore polls which RX queue. <code>(0,0,1),(1,0,1)</code>: lcore 1 polls queue 0 of both ports. With N queues per port, list N tuples per port and l3fwd configures RSS to spread flows over them (multi-queue and RSS: <a href="../15-scale-out-rss-pipelines/index.html">ch15</a>).</td></tr>
+          <tr><td>--config='(port,queue,lcore),...'</td><td>Which lcore polls which Rx queue. <code>(0,0,1),(1,0,1)</code>: lcore 1 polls queue 0 of both ports. With N queues per port, list N tuples per port and l3fwd configures RSS to spread flows over them (multi-queue and RSS: <a href="../15-scale-out-rss-pipelines/index.html">ch15</a>).</td></tr>
           <tr><td>--lookup=lpm|fib|em|acl</td><td>The lookup method (the table above).</td></tr>
-          <tr><td>--parse-ptype</td><td>Classify packets in software. l3fwd dispatches on <code>mbuf-&gt;packet_type</code> (IPv4 or IPv6) and refuses to start if the port does not fill it in. Hardware NICs do; vdevs do not. With the flag, l3fwd installs an RX callback that parses the headers.</td></tr>
+          <tr><td>--parse-ptype</td><td>Classify packets in software. l3fwd dispatches on <code>mbuf-&gt;packet_type</code> (IPv4 or IPv6) and refuses to start if the port does not fill it in. Hardware NICs do; vdevs do not. With the flag, l3fwd installs an Rx callback that parses the headers.</td></tr>
           <tr><td>--disable-rss</td><td>Do not ask for RSS. <em>Optional</em> on these vdevs: without it, l3fwd masks the requested hash types with <code>dev_info.flow_type_rss_offloads</code>, falls back to <code>RTE_ETH_MQ_RX_NONE</code> for a one-queue port, prints <code>Port 0 modified RSS hash function based on hardware support, requested:0xa38c configured:0</code> and forwards exactly the same packets (the run just below the flag table shows it). It is kept only to make single-queue operation explicit. Multi-queue RSS: <a href="../15-scale-out-rss-pipelines/index.html">ch15</a>.</td></tr>
-          <tr><td>--relax-rx-offload</td><td>l3fwd asks for RX IPv4/UDP/TCP checksum offload. pcap cannot do it, and <code>rte_eth_dev_configure</code> fails with <code>-EINVAL</code>. With the flag, l3fwd drops the offloads the port lacks (offloads: <a href="../19-offloads-gso-gro-frag/index.html">ch19</a>).</td></tr>
+          <tr><td>--relax-rx-offload</td><td>l3fwd asks for Rx IPv4/UDP/TCP checksum offload. pcap cannot do it, and <code>rte_eth_dev_configure</code> fails with <code>-EINVAL</code>. With the flag, l3fwd drops the offloads the port lacks (offloads: <a href="../19-offloads-gso-gro-frag/index.html">ch19</a>).</td></tr>
           <tr><td>--rule_ipv4=F --rule_ipv6=F</td><td>Rule files (acl mode needs both; lpm/fib/em use built-in defaults when they are missing).</td></tr>
           <tr><td>others</td><td><code>-P</code> promiscuous, <code>--rx/tx-queue-size</code>, <code>--rx/tx-burst</code>, <code>--mbcache</code>, <code>--eth-dest=X,MAC</code>, <code>--max-pkt-len</code>, <code>--per-port-pool</code>, <code>--no-numa</code>, <code>--ipv6</code>, <code>--alg</code> (ACL algorithm), <code>--hash-entry-num=N</code> (em mode: populate the hash with N synthetic flows instead of the default table), and <code>--mode=eventdev</code> with <code>--eventq-sched</code>/<code>--event-eth-rxqs</code>/<code>--event-vector</code> (plus <code>--event-vector-size</code>, the maximum number of mbufs per event vector, and <code>--event-vector-tmo</code>, the timeout in ns to form a vector) to run the same lookups as an event pipeline (<a href="../25-eventdev-pipelines/index.html">ch25</a>).</td></tr>
         </tbody>
@@ -1088,23 +1088,23 @@ out1_norss.pcap 1000 pkts
 </div>
 
     <h3 id="l3fwd-fate">The fate of every packet</h3>
-    <p><code>in.pcap</code> holds 1000 UDP packets: 250 each to 198.18.0.x, 198.18.1.x, 198.18.2.x and 198.18.3.x, TTL 64. Both ports receive the whole file, so 2000 packets enter. The default route table sends 198.18.N.0/24 to port N, but only ports 0 and 1 are in <code>-p 0x3</code>. When l3fwd fills its tables it <em>skips</em> every route whose output port is not in the mask (<code>setup_lpm()</code> in <code>l3fwd_lpm.c</code>: <code>if ((1 &lt;&lt; route_base_v4[i].if_out &amp; enabled_port_mask) == 0) continue;</code>; <code>l3fwd_fib.c</code> and <code>l3fwd_em.c</code> do the same). That is why the log below shows only <code>Adding route 198.18.0.0/24</code> and <code>198.18.1.0/24</code>. So a packet to 198.18.2.x or 198.18.3.x is simply a <strong>miss</strong>: <code>rte_lpm_lookup()</code> returns <code>-ENOENT</code> and <code>lpm_get_ipv4_dst_port()</code> returns the RX port; the FIB returns its <code>default_nh</code> 999, which l3fwd also maps to the RX port. The rule is: <strong>a miss goes back out of the port it arrived on</strong>. There is a second safety net in the fast path (<code>l3fwd_lpm.h</code>: <code>if (dst_port &gt;= RTE_MAX_ETHPORTS || (enabled_port_mask &amp; 1 &lt;&lt; dst_port) == 0) dst_port = portid;</code>), but with the default tables it never fires for these packets; it matters for next hops that come from elsewhere, such as an ACL rule file that names a disabled port.</p>
+    <p><code>in.pcap</code> holds 1000 UDP packets: 250 each to 198.18.0.x, 198.18.1.x, 198.18.2.x and 198.18.3.x, TTL 64. Both ports receive the whole file, so 2000 packets enter. The default route table sends 198.18.N.0/24 to port N, but only ports 0 and 1 are in <code>-p 0x3</code>. When l3fwd fills its tables it <em>skips</em> every route whose output port is not in the mask (<code>setup_lpm()</code> in <code>l3fwd_lpm.c</code>: <code>if ((1 &lt;&lt; route_base_v4[i].if_out &amp; enabled_port_mask) == 0) continue;</code>; <code>l3fwd_fib.c</code> and <code>l3fwd_em.c</code> do the same). That is why the log below shows only <code>Adding route 198.18.0.0/24</code> and <code>198.18.1.0/24</code>. So a packet to 198.18.2.x or 198.18.3.x is simply a <strong>miss</strong>: <code>rte_lpm_lookup()</code> returns <code>-ENOENT</code> and <code>lpm_get_ipv4_dst_port()</code> returns the Rx port; the FIB returns its <code>default_nh</code> 999, which l3fwd also maps to the Rx port. The rule is: <strong>a miss goes back out of the port it arrived on</strong>. There is a second safety net in the fast path (<code>l3fwd_lpm.h</code>: <code>if (dst_port &gt;= RTE_MAX_ETHPORTS || (enabled_port_mask &amp; 1 &lt;&lt; dst_port) == 0) dst_port = portid;</code>), but with the default tables it never fires for these packets; it matters for next hops that come from elsewhere, such as an ACL rule file that names a disabled port.</p>
     <figure class="diagram">
       <div class="svg-scroll"><svg viewBox="0 0 720 312" role="img" aria-labelledby="f-fate-t">
         <title id="f-fate-t">Measured fate of the 2000 packets in lpm/fib, acl and em modes</title>
         <text class="svg-label bold" x="10" y="20">lpm and fib (measured: identical)</text>
         <rect class="svg-box c1" x="10" y="30" width="160" height="56"/>
-        <text class="svg-label center small" x="90" y="50">RX port 0: 1000 pkts</text>
-        <text class="svg-label center small" x="90" y="68">RX port 1: 1000 pkts</text>
+        <text class="svg-label center small" x="90" y="50">Rx port 0: 1000 pkts</text>
+        <text class="svg-label center small" x="90" y="68">Rx port 1: 1000 pkts</text>
         <path class="svg-arrow c3" d="M170,46 L250,46"/>
         <path class="svg-arrow c3" d="M170,70 L250,70"/>
         <rect class="svg-box c2" x="252" y="30" width="200" height="56"/>
         <text class="svg-label small mono" x="260" y="46">.0.x &rarr; port 0 (500)</text>
         <text class="svg-label small mono" x="260" y="62">.1.x &rarr; port 1 (500)</text>
-        <text class="svg-label small mono" x="260" y="78">.2/.3.x: miss &rarr; RX port</text>
+        <text class="svg-label small mono" x="260" y="78">.2/.3.x: miss &rarr; Rx port</text>
         <rect class="svg-box c5" x="470" y="30" width="240" height="56"/>
-        <text class="svg-label small" x="478" y="46">TX port 0: 1000 = 500 + 500 sent back</text>
-        <text class="svg-label small" x="478" y="62">TX port 1: 1000 = 500 + 500 sent back</text>
+        <text class="svg-label small" x="478" y="46">Tx port 0: 1000 = 500 + 500 sent back</text>
+        <text class="svg-label small" x="478" y="62">Tx port 1: 1000 = 500 + 500 sent back</text>
         <text class="svg-label small muted" x="478" y="78">all with TTL 63, new MACs</text>
         <path class="svg-arrow c3" d="M452,58 L468,58"/>
         <text class="svg-label bold" x="10" y="122">acl (R rules: .0,.2 &rarr; 0; .1,.3 &rarr; 1; @ rule drops udp &rarr; .3.x dport 2000-2002)</text>
@@ -1113,17 +1113,17 @@ out1_norss.pcap 1000 pkts
         <text class="svg-label small mono" x="260" y="164">.1.x, .3.x &rarr; port 1</text>
         <text class="svg-label small mono" x="260" y="180">@ match &rarr; drop (214)</text>
         <rect class="svg-box c5" x="470" y="132" width="240" height="56"/>
-        <text class="svg-label small" x="478" y="148">TX port 0: 1000</text>
-        <text class="svg-label small" x="478" y="164">TX port 1: 786 = 1000 - 214 dropped</text>
+        <text class="svg-label small" x="478" y="148">Tx port 0: 1000</text>
+        <text class="svg-label small" x="478" y="164">Tx port 1: 786 = 1000 - 214 dropped</text>
         <path class="svg-arrow c3" d="M170,160 L250,160"/>
         <path class="svg-arrow c3" d="M452,160 L468,160"/>
         <rect class="svg-box c4" x="400" y="194" width="60" height="22"/>
         <text class="svg-label center small" x="430" y="206">drop</text>
         <path class="svg-arrow c4" d="M352,188 L398,204"/>
-        <text class="svg-label bold" x="10" y="238">em with in.pcap: no 5-tuple is in the hash, every packet leaves by its RX port (1000 + 1000).</text>
+        <text class="svg-label bold" x="10" y="238">em with in.pcap: no 5-tuple is in the hash, every packet leaves by its Rx port (1000 + 1000).</text>
         <text class="svg-label bold" x="10" y="262">em with em.pcap (exercise 3): 198.18.0.x / .1.x hit &rarr; port 0 / 1;</text>
-        <text class="svg-label bold" x="10" y="280">.2/.3 flows not installed (ports 2/3 not in -p) &rarr; miss &rarr; RX port.</text>
-        <text class="svg-label small muted" x="10" y="302">Every forwarded packet: TTL 64 &rarr; 63, dst MAC 02:00:00:00:00:0N, src MAC of TX port N.</text>
+        <text class="svg-label bold" x="10" y="280">.2/.3 flows not installed (ports 2/3 not in -p) &rarr; miss &rarr; Rx port.</text>
+        <text class="svg-label small muted" x="10" y="302">Every forwarded packet: TTL 64 &rarr; 63, dst MAC 02:00:00:00:00:0N, src MAC of Tx port N.</text>
       </svg></div>
       <figcaption><span class="fig-num"></span>Packet fate in each mode, from <code>pcap_summary.py</code> on the real output files below.</figcaption>
     </figure>
@@ -1262,7 +1262,7 @@ out1_em-hit.pcap 1000 pkts
 </div></div>
     </div>
 
-    <div class="callout note"><div class="callout-title">Vector paths</div><p>On x86 l3fwd processes bursts in groups of 4 or 8: <code>l3fwd_lpm_sse.h</code> loads four destination addresses into one register and calls <code>rte_lpm_lookupx4</code>; <code>l3fwd_em_hlm.h</code> ("hash lookup multi") issues <code>rte_hash_lookup_bulk</code> on 8 keys; <code>l3fwd_sse.h</code> rewrites four Ethernet headers at once and groups packets with the same output port into one TX call (<code>port_groupx4</code>). <code>l3fwd_fib.c</code> calls <code>rte_fib_lookup_bulk</code> on the whole burst. The packet-type checks and RFC 1812 sanity checks (<code>rfc1812_process</code>) are done per packet.</p></div>
+    <div class="callout note"><div class="callout-title">Vector paths</div><p>On x86 l3fwd processes bursts in groups of 4 or 8: <code>l3fwd_lpm_sse.h</code> loads four destination addresses into one register and calls <code>rte_lpm_lookupx4</code>; <code>l3fwd_em_hlm.h</code> ("hash lookup multi") issues <code>rte_hash_lookup_bulk</code> on 8 keys; <code>l3fwd_sse.h</code> rewrites four Ethernet headers at once and groups packets with the same output port into one Tx call (<code>port_groupx4</code>). <code>l3fwd_fib.c</code> calls <code>rte_fib_lookup_bulk</code> on the whole burst. The packet-type checks and RFC 1812 sanity checks (<code>rfc1812_process</code>) are done per packet.</p></div>
 
     <!-- ================================================================ -->
     <h2 id="tools"><span class="sec-num">8</span>Benchmarks: <code>dpdk-test-fib</code> and <code>dpdk-test-acl</code> from source</h2>
@@ -2844,7 +2844,7 @@ run ./rib_walk -l 0 --no-pci --no-huge -m 64 --file-prefix=ch18-rib</code></pre>
           <button class="q-opt">Rules in network order, input in host order</button>
         </div>
       </div>
-      <div class="q" data-answer="2" data-explain="l3fwd never installed 198.18.2.0/24 -> port 2, because port 2 is not in -p 0x3. The lookup misses (rte_lpm_lookup returns -ENOENT), and l3fwd sends a miss back out of the RX port. Nothing is dropped; the TTL is still decremented.">
+      <div class="q" data-answer="2" data-explain="l3fwd never installed 198.18.2.0/24 -> port 2, because port 2 is not in -p 0x3. The lookup misses (rte_lpm_lookup returns -ENOENT), and l3fwd sends a miss back out of the Rx port. Nothing is dropped; the TTL is still decremented.">
         <div class="q-text">l3fwd runs with <code>-p 0x3</code> and the default routes. A packet to 198.18.2.9 arrives on port 1. Where does it go?</div>
         <div class="q-opts">
           <button class="q-opt">Dropped: port 2 is not enabled</button>
@@ -2896,7 +2896,7 @@ with open(out, &#x27;wb&#x27;) as f:
         net = i % 4                       # 198.18.0..3 -&gt; ports 0..3 in the table
         p = pkt([198, 18, net, 1], [198, 18, net, 0], 9, 9)   # src, dst
         f.write(struct.pack(&#x27;&lt;IIII&#x27;, 0, i, len(p), len(p)) + p)</code></pre>
-</div><p>The <code>em</code> tab in section 7 shows the run with <code>em.pcap</code>: port 0 transmits the 198.18.0.x packets from both RX ports, port 1 the 198.18.1.x packets.</p></details>
+</div><p>The <code>em</code> tab in section 7 shows the run with <code>em.pcap</code>: port 0 transmits the 198.18.0.x packets from both Rx ports, port 1 the 198.18.1.x packets.</p></details>
     </div>
     <div class="exercise">
       <div class="box-title">Exercise 4 <span class="tag stretch">stretch</span></div>
@@ -2952,7 +2952,7 @@ with open(out, &#x27;wb&#x27;) as f:
         <li><code>rte_rib</code> is the control-plane tree (lookup, parent, <code>get_nxt</code>, extension area); <code>rte_fib</code> owns a RIB and a pluggable data plane (DIR24_8 with 1-8 byte next hops, DUMMY; FIB6 TRIE), returns <code>default_nh</code> on a miss and has bulk lookups only.</li>
         <li>Deletes under live lookups can hand a reader a recycled tbl8 group: measured here even with <code>rte_lpm_lookup()</code>. Attach QSBR with <code>rte_lpm_rcu_qsbr_add</code>/<code>rte_fib_rcu_qsbr_add</code> (DQ or SYNC).</li>
         <li><code>rte_acl</code>: field definitions (type, size, offset, input_index), rules with priority, userdata and category mask, build then classify; host-order rules, network-order input; immutable after build; SIMD algorithms walk many packets in lockstep.</li>
-        <li><code>l3fwd</code> wires it together; on vdevs it needs <code>--parse-ptype</code> and <code>--relax-rx-offload</code>, routes to ports outside <code>-p</code> are never installed, and a lookup miss goes back out of the RX port.</li>
+        <li><code>l3fwd</code> wires it together; on vdevs it needs <code>--parse-ptype</code> and <code>--relax-rx-offload</code>, routes to ports outside <code>-p</code> are never installed, and a lookup miss goes back out of the Rx port.</li>
       </ul>
     </section>
 

@@ -176,7 +176,7 @@
         <thead><tr><th>Tool</th><th>Question it answers</th><th>Cost while running</th><th>Section</th></tr></thead>
         <tbody>
           <tr><td>Telemetry</td><td>"What are the numbers right now?" (counters, states, sizes)</td><td>zero until asked; a callback on another thread when asked</td><td><a href="#telemetry">2</a></td></tr>
-          <tr><td>Metrics, latency, bitrate</td><td>"How long does a packet stay? How many bits per second?"</td><td>an RX and a TX callback per burst; sampling</td><td><a href="#metrics">3</a></td></tr>
+          <tr><td>Metrics, latency, bitrate</td><td>"How long does a packet stay? How many bits per second?"</td><td>an Rx and a Tx callback per burst; sampling</td><td><a href="#metrics">3</a></td></tr>
           <tr><td>Trace</td><td>"What happened, in which order, when?"</td><td>~1 load + branch per disabled tracepoint; a few stores when enabled</td><td><a href="#trace">4</a></td></tr>
           <tr><td>Logs</td><td>"What did the program say?"</td><td>a level check per call; <code>RTE_LOG_DP</code> below the build level: nothing</td><td><a href="#logs">5</a></td></tr>
           <tr><td>gdb, ASan, mbuf checks</td><td>"Where exactly is the bug?"</td><td>stops the process / slows it 2x / a function call</td><td><a href="#gdb">7</a></td></tr>
@@ -502,19 +502,19 @@ INFO shutting down</pre>
     <p>Three small libraries cooperate to answer "how long does a packet stay in my application?" and "how many bits per second?":</p>
     <ul>
       <li><span class="key-term">lib/metrics</span> is a name &rarr; value table in a memzone (so secondary processes can read it). It has one row per port and one <em>global</em> row (<code>RTE_METRICS_GLOBAL</code> = -1). <code>rte_metrics_init(socket)</code> creates it; <code>rte_metrics_reg_name()</code> returns the key of a new name, and <code>rte_metrics_reg_names(names, n)</code> registers a <em>set</em> of names with consecutive keys and returns the first; <code>rte_metrics_update_value(port, key, v)</code> writes one value and <code>rte_metrics_update_values(port, key, vals, n)</code> writes a whole set at once (it refuses with <code>-ERANGE</code> to cross the border of the set that <code>key</code> belongs to); <code>rte_metrics_get_names()</code> and <code>rte_metrics_get_values(port, ...)</code> read. Values are <code>uint64_t</code>.</li>
-      <li><span class="key-term">lib/latencystats</span>: <code>rte_latencystats_init(samp_intvl_ns, NULL)</code> adds an RX callback and a TX callback (ch12's burst callbacks) to every queue that exists at that moment. Every <code>samp_intvl</code> ns the RX callback marks one packet: it stores the TSC in the mbuf's dynamic timestamp field and sets the timestamp flag. When a marked packet goes through <code>rte_eth_tx_burst()</code>, the TX callback computes <code>now - stamp</code> and updates min, max, an average (EWMA with weight 1/4) and a jitter estimate (RFC 3550 style, weight 1/16). <code>rte_latencystats_update()</code> copies them, converted to ns, into the global metrics row.</li>
+      <li><span class="key-term">lib/latencystats</span>: <code>rte_latencystats_init(samp_intvl_ns, NULL)</code> adds an Rx callback and a Tx callback (ch12's burst callbacks) to every queue that exists at that moment. Every <code>samp_intvl</code> ns the Rx callback marks one packet: it stores the TSC in the mbuf's dynamic timestamp field and sets the timestamp flag. When a marked packet goes through <code>rte_eth_tx_burst()</code>, the Tx callback computes <code>now - stamp</code> and updates min, max, an average (EWMA with weight 1/4) and a jitter estimate (RFC 3550 style, weight 1/16). <code>rte_latencystats_update()</code> copies them, converted to ns, into the global metrics row.</li>
       <li><span class="key-term">lib/bitratestats</span>: <code>rte_stats_bitrate_calc(bd, port)</code> reads <code>rte_eth_stats_get()</code>, computes the bits since the previous call, and writes <code>mean_bits_in/out</code> (last interval), <code>peak_bits_in/out</code> and <code>ewma_bits_in/out</code> (weight 20%) into the port's row. You call it on a fixed period, usually 1 s; the "per second" is your calling period.</li>
     </ul>
 
     <figure class="diagram">
       <div class="scroll-x">
       <svg viewBox="0 0 760 240" role="img" aria-labelledby="f-lat-t" style="min-width:600px">
-        <title id="f-lat-t">latencystats data path: the RX callback stamps one sampled mbuf with the TSC; the application processes the burst; the TX callback subtracts the stamp from the current TSC and updates min, avg, max and jitter in a memzone; rte_latencystats_update copies them into the rte_metrics global row; a telemetry endpoint of the application reads the metrics table.</title>
+        <title id="f-lat-t">latencystats data path: the Rx callback stamps one sampled mbuf with the TSC; the application processes the burst; the Tx callback subtracts the stamp from the current TSC and updates min, avg, max and jitter in a memzone; rte_latencystats_update copies them into the rte_metrics global row; a telemetry endpoint of the application reads the metrics table.</title>
         <rect class="svg-box c4" x="10" y="80" width="90" height="56"/>
-        <text class="svg-label center bold" x="55" y="104">RX queue</text>
+        <text class="svg-label center bold" x="55" y="104">Rx queue</text>
         <text class="svg-label center small" x="55" y="122">rx_burst</text>
         <rect class="svg-box c5" x="130" y="64" width="150" height="88"/>
-        <text class="svg-label center bold" x="205" y="84">RX callback</text>
+        <text class="svg-label center bold" x="205" y="84">Rx callback</text>
         <text class="svg-label center small" x="205" y="102">every samp_intvl:</text>
         <text class="svg-label center small mono" x="205" y="119">*ts(m) = rdtsc()</text>
         <text class="svg-label center small mono" x="205" y="136">ol_flags |= TS flag</text>
@@ -522,12 +522,12 @@ INFO shutting down</pre>
         <text class="svg-label center bold" x="370" y="104">your code</text>
         <text class="svg-label center small" x="370" y="122">--work-ns N</text>
         <rect class="svg-box c5" x="460" y="64" width="160" height="88"/>
-        <text class="svg-label center bold" x="540" y="84">TX callback</text>
+        <text class="svg-label center bold" x="540" y="84">Tx callback</text>
         <text class="svg-label center small mono" x="540" y="102">lat = rdtsc() - ts</text>
         <text class="svg-label center small" x="540" y="119">min, max, avg (1/4)</text>
         <text class="svg-label center small" x="540" y="136">jitter (1/16)</text>
         <rect class="svg-box c4" x="650" y="80" width="100" height="56"/>
-        <text class="svg-label center bold" x="700" y="104">TX queue</text>
+        <text class="svg-label center bold" x="700" y="104">Tx queue</text>
         <text class="svg-label center small" x="700" y="122">tx_burst</text>
         <path class="svg-arrow c3" d="M100,108 L126,108"/>
         <path class="svg-arrow c3" d="M280,108 L306,108"/>
@@ -549,7 +549,7 @@ INFO shutting down</pre>
         <text class="svg-label center small muted" x="380" y="40">latency = time from "PMD gave it to the app" to "app gave it to the PMD"</text>
       </svg>
       </div>
-      <figcaption><span class="fig-num"></span>What latencystats measures: the time a sampled packet spends between the RX and TX callbacks, that is, inside your application. It does not see time spent in the NIC or on the wire.</figcaption>
+      <figcaption><span class="fig-num"></span>What latencystats measures: the time a sampled packet spends between the Rx and Tx callbacks, that is, inside your application. It does not see time spent in the NIC or on the wire.</figcaption>
     </figure>
 
     <p>In 26.11 the old glue that exported the metrics table over telemetry (<code>rte_metrics_telemetry.h</code>, <code>rte_metrics_tel_reg_all_ethdev()</code> and friends) has been removed (<span class="src-path">doc/guides/rel_notes/release_26_11.rst</span>). So <code>latency_metrics.c</code> registers its own endpoint that walks the table:</p>
@@ -648,7 +648,7 @@ tel_latency(const char *cmd __rte_unused, const char *params __rte_unused,
 	return 0;
 }</code></pre>
     </div>
-    <p>The program forwards between two <code>net_null</code> ports for 3 s, once with no work and once spinning 5000 ns per burst. <code>net_null</code> hands out fresh mbufs on every RX call, just like a NIC on a busy wire, and frees what you send:</p>
+    <p>The program forwards between two <code>net_null</code> ports for 3 s, once with no work and once spinning 5000 ns per burst. <code>net_null</code> hands out fresh mbufs on every Rx call, just like a NIC on a busy wire, and frees what you send:</p>
     <div class="terminal" data-copy>
       <div class="term-bar"><span class="title">code/expected_output.txt (section 3)</span></div>
 <pre><span class="hl">########## 3. latency_metrics: latencystats + bitratestats + rte_metrics -&gt; /ch13/latency</span>
@@ -682,7 +682,7 @@ rte_latencystats_get: min_latency_ns=5057 avg_latency_ns=5148 max_latency_ns=925
     <p class="output-caption">Read the numbers. The program's own set (<code>ch13_work_ns</code>, <code>ch13_rx_pkts</code>, <code>ch13_tx_pkts</code>) got keys 0..2 from one <code>rte_metrics_reg_names()</code> call and is published with one <code>rte_metrics_update_values()</code> call at 10 Hz; asking for 4 values from that 3-name set returns <code>-ERANGE</code> (-34). <code>ch13_work_ns</code> is missing from the first run only because the endpoint skips zeros. With 5000 ns of "work", <code>min_latency_ns</code> is about 5057: the work plus about 60 ns of loop overhead. In the telemetry replies (taken at 2.2 s) the average moves from ~107 ns to ~5149 ns. The average is an EWMA, so a few slow samples move it: in this run the final average (5148 ns) stayed put, but in an earlier capture a burst of slow samples near the end (the VM being descheduled) pulled the final average of the 5000 ns run up to 7338 ns. That is why you should read the average next to the max. <code>max_latency_ns</code> (hundreds of microseconds) is such a deschedule, which is exactly what a max is for. The bitrate rows show <code>ewma</code> at about 36% of <code>mean</code>: after two calls an EWMA with weight 0.2 that started at 0 has reached 0.2 + 0.8&times;0.2 = 0.36 of the steady value. An EWMA needs several periods to settle; read <code>mean</code> for the last second.</p>
 
     <div class="callout pitfall"><div class="callout-title">Pitfall: latencystats on a loopback measures age, not latency</div>
-      <p>Run the same binary on two <code>net_ring</code> ports, which are loopbacks: 256 injected frames circulate forever, and each mbuf is received again and again <em>without being freed</em>. The RX callback skips packets whose timestamp flag is already set, and the TX callback measures from the first stamp. So "latency" becomes the time since the program started:</p>
+      <p>Run the same binary on two <code>net_ring</code> ports, which are loopbacks: 256 injected frames circulate forever, and each mbuf is received again and again <em>without being freed</em>. The Rx callback skips packets whose timestamp flag is already set, and the Tx callback measures from the first stamp. So "latency" becomes the time since the program started:</p>
 <div class="terminal"><pre><span class="hl">--- pitfall: the same program on a net_ring loopback (mbufs are recycled with their timestamp flag)</span>
 <span class="prompt">$ </span><span class="cmd">./latency_metrics -l 0 --no-pci --no-huge -m 128 --file-prefix=ch13-lat --vdev=net_ring0 --vdev=net_ring1 -- --seconds 2</span>
 rte_metrics_reg_names(3 names) -&gt; first key 0
@@ -692,11 +692,11 @@ net_ring loopback: injected 256 frames on port 0
 driver net_ring, work per burst 0 ns
 READY
 rte_metrics: 14 names registered
-  global  ch13_rx_pkts=271572928 ch13_tx_pkts=271572928 min_latency_ns=77 avg_latency_ns=1998573631 max_latency_ns=1999996824 jitter_ns=76328 samples=271311249
+  global  ch13_rx_pkts=273116608 ch13_tx_pkts=273116608 min_latency_ns=80 avg_latency_ns=1997745246 max_latency_ns=1999996863 jitter_ns=87022 samples=272857740
   port0  
   port1  
-rte_latencystats_get: min_latency_ns=77 avg_latency_ns=1998573631 max_latency_ns=1999996824 jitter_ns=76328 samples=271311249</pre></div>
-      <p>The same thing happens in a real application that keeps mbufs across bursts (a reassembly table, a software queue) or recycles an mbuf to send a reply. latencystats assumes "fresh mbuf on RX, freed after TX". Also notice that the port rows are empty here: <code>net_ring</code> does not count bytes, so bitratestats has nothing to divide.</p>
+rte_latencystats_get: min_latency_ns=80 avg_latency_ns=1997745246 max_latency_ns=1999996863 jitter_ns=87022 samples=272857740</pre></div>
+      <p>The same thing happens in a real application that keeps mbufs across bursts (a reassembly table, a software queue) or recycles an mbuf to send a reply. latencystats assumes "fresh mbuf on Rx, freed after Tx". Also notice that the port rows are empty here: <code>net_ring</code> does not count bytes, so bitratestats has nothing to divide.</p>
     </div>
 
     <!-- ============================================================ 4 -->
@@ -868,7 +868,7 @@ channel0_2: 16144 bytes, magic 0xc1fc1fc1, cpu_id 0, thread 'trace_demo_fp', 100
     t=    4.877 us     (+277 ns)  ch13.burst: port=0 nb_rx=32
     ... 997 more</pre>
     </div>
-    <p class="output-caption">Same source, two builds. In <code>trace_demo</code> the 1000 <code>ch13.burst</code> calls compiled to nothing: the channel file of the main thread holds two events (144 bytes). In <code>trace_demo_fp</code> it holds 1002 events (16,144 bytes = 144 + 1000 &times; 16). The disabled <code>port_cfg</code> call at the end ("not recorded") is indeed absent. Each thread that existed got its own channel file, even the EAL interrupt and multi-process threads that recorded nothing. The decoded gaps between bursts (~300 ns) are the cost of one <code>net_null</code> RX burst plus a free.</p>
+    <p class="output-caption">Same source, two builds. In <code>trace_demo</code> the 1000 <code>ch13.burst</code> calls compiled to nothing: the channel file of the main thread holds two events (144 bytes). In <code>trace_demo_fp</code> it holds 1002 events (16,144 bytes = 144 + 1000 &times; 16). The disabled <code>port_cfg</code> call at the end ("not recorded") is indeed absent. Each thread that existed got its own channel file, even the EAL interrupt and multi-process threads that recorded nothing. The decoded gaps between bursts (~300 ns) are the cost of one <code>net_null</code> Rx burst plus a free.</p>
 
     <figure class="diagram">
       <div class="scroll-x">
@@ -1294,7 +1294,7 @@ Shadow bytes around the buggy address:</pre>
       <li><code>rte_mbuf_check(m, is_header, &amp;reason)</code> returns 0 or -1 and a reason string: pool NULL, bad IOVA, bad virtual address, refcnt 0 or 0xffff, and for a packet header <code>data_len &gt; pkt_len</code>, a segment that overruns its buffer, a wrong <code>nb_segs</code> or <code>pkt_len</code>. <code>rte_mbuf_sanity_check(m, is_header)</code> does the same and calls <code>rte_panic</code> on failure. Both are normal functions, available in every build.</li>
       <li>Compiling <em>your</em> code with <code>-DRTE_LIBRTE_MBUF_DEBUG</code> turns on the checks hidden inside the inline mbuf functions (<code>__rte_mbuf_sanity_check</code> in <code>rte_pktmbuf_free</code>, <code>rte_mbuf_raw_alloc</code>, ...). The libraries keep whatever they were built with.</li>
       <li><code>rte_pktmbuf_dump(stdout, m, len)</code> prints the header fields and a hex dump of the first <code>len</code> data bytes. The end of the section 7.1 output shows both tools on <code>panic_demo -- --dump --sanity</code>: the dump of the healthy mbuf (<code>off=128</code> is the headroom, the marker text is in the hex), then <code>rte_mbuf_sanity_check(bad_mbuf, 1)</code> on the corrupted one. It gives no reason string back; it panics itself, so the reason ("data length too big in mbuf segment") and <code>PANIC in rte_mbuf_sanity_check()</code> appear in the panic message, followed by the backtrace and <code>abort()</code> (exit status 134 = 128 + SIGABRT).</li>
-      <li>Pool-level checks need a DPDK build option: <code>RTE_LIBRTE_MEMPOOL_DEBUG</code> adds cookies around every object and catches a double free on the second put. 26.11 also has <span class="key-term">mbuf history</span> (<span class="src-path">lib/mbuf/rte_mbuf_history.h</span>): with <code>RTE_MBUF_HISTORY_DEBUG</code> every mbuf records its last 16 operations (alloc, RX, TX, free by PMD/app, ...), dumped with <code>rte_mbuf_history_dump_all()</code> and decoded by <code>usertools/dpdk-mbuf-history-parser.py</code>. Neither option is enabled in this course build (<span class="src-path">config/rte_config.h</span>: "is not set").</li>
+      <li>Pool-level checks need a DPDK build option: <code>RTE_LIBRTE_MEMPOOL_DEBUG</code> adds cookies around every object and catches a double free on the second put. 26.11 also has <span class="key-term">mbuf history</span> (<span class="src-path">lib/mbuf/rte_mbuf_history.h</span>): with <code>RTE_MBUF_HISTORY_DEBUG</code> every mbuf records its last 16 operations (alloc, Rx, Tx, free by PMD/app, ...), dumped with <code>rte_mbuf_history_dump_all()</code> and decoded by <code>usertools/dpdk-mbuf-history-parser.py</code>. Neither option is enabled in this course build (<span class="src-path">config/rte_config.h</span>: "is not set").</li>
       <li><code>rte_mempool_in_use_count()</code> and <code>rte_mempool_avail_count()</code> (or telemetry <code>/mempool/info</code>) are the leak detector you always have: at a quiet moment, in-use must equal what you know you hold.</li>
     </ul>
 
@@ -2105,7 +2105,7 @@ debug labs done; leftover ch13tap interfaces: 0</pre>
       <ul>
         <li><strong>promisc_off</strong>: a port's receive filter drops frames for addresses it was not told about. <code>/ethdev/info</code> shows <code>promiscuous: 0</code> and <code>/ethdev/macs</code> lists the only accepted unicast address. <code>rte_eth_dev_mac_addr_add()</code> is the targeted fix; promiscuous mode is the blunt one.</li>
         <li><strong>mtu_noscatter</strong>: the drop is counted in <code>ierrors</code>, not in <code>imissed</code>; the program's own counters only see "nothing arrived". With <code>rxmode.mtu = 9000</code> but no SCATTER flag, <code>net_tap</code> only <em>warns</em> and scatters anyway; do not rely on that on real NICs.</li>
-        <li><strong>leak</strong>: once the pool is empty the PMD cannot refill, and RX simply returns 0. <code>net_null</code> does not count <code>rx_nombuf</code>; a real NIC PMD does. The telemetry signature is <code>common_pool_count</code> stuck near 0 and <code>ipackets</code> frozen.</li>
+        <li><strong>leak</strong>: once the pool is empty the PMD cannot refill, and Rx simply returns 0. <code>net_null</code> does not count <code>rx_nombuf</code>; a real NIC PMD does. The telemetry signature is <code>common_pool_count</code> stuck near 0 and <code>ipackets</code> frozen.</li>
         <li><strong>double_free</strong>: invisible to <code>rte_mbuf_check()</code> (a freed mbuf keeps <code>refcnt = 1</code>) and to ASan. The signature is an <code>in_use</code> count lower than what you hold (190 instead of 200), later a pool that is short of mbufs, and duplicate pointers in an audit. A double free is also a leak: the extra put fills the ring and a later bulk put is dropped silently.</li>
         <li><strong>two_lcores_one_queue</strong>: the result changes from run to run (sometimes 0 mbufs come back, sometimes 4096 with thousands of duplicates). Non-reproducible counts that do not add up are the classic sign of a data race; ch14 explains why, ch15 shows the right way to use more cores (one queue per lcore with RSS).</li>
       </ul>
@@ -2176,7 +2176,7 @@ rte_trace_save() -&gt; 0</pre>
         <div class="q-opts"><button class="q-opt">Periodic timers need a service core</button><button class="q-opt">Nothing on lcore 2 calls rte_timer_manage()</button><button class="q-opt">The timer subsystem must be initialised per lcore</button></div>
       </div>
       <div class="q" data-answer="2" data-explain="In 26.11 struct rte_eth_stats has port totals only; per-queue counters exist only as xstats (rx_q0_packets, ...), also via /ethdev/xstats (ch12).">
-        <div class="q-text">Where do you read per-queue RX packet counts in DPDK 26.11?</div>
+        <div class="q-text">Where do you read per-queue Rx packet counts in DPDK 26.11?</div>
         <div class="q-opts"><button class="q-opt">struct rte_eth_stats.q_ipackets[]</button><button class="q-opt">rte_eth_dev_set_rx_queue_stats_mapping() then rte_eth_stats_get()</button><button class="q-opt">xstats such as rx_q0_packets (rte_eth_xstats_get or /ethdev/xstats)</button></div>
       </div>
       <div class="controls"><button class="btn small quiz-reset" type="button">Reset</button></div>
@@ -2586,7 +2586,7 @@ main(int argc, char **argv)
       <li><strong>A telemetry callback that takes a lock held by an lcore</strong>: the client hangs and, worse, the lcore may stall if it waits for the callback. Read counters with relaxed atomics; never block in a callback.</li>
       <li><strong>Reply truncated or null</strong>: the JSON must fit in 16 KB, a dict in 256 entries, an array in 512. Split big answers by parameter (<code>/x/info,&lt;id&gt;</code>).</li>
       <li><strong><code>/eal/lcore/usage</code> is empty</strong>: nobody registered <code>rte_lcore_register_usage_cb()</code> (testpmd: <code>--record-core-cycles</code>).</li>
-      <li><strong>latencystats numbers that grow with uptime</strong>: mbufs are recycled without passing through a fresh RX (loopbacks, reassembly, in-place replies). Call <code>rte_latencystats_init()</code> after the queues are set up; queues created later have no callbacks.</li>
+      <li><strong>latencystats numbers that grow with uptime</strong>: mbufs are recycled without passing through a fresh Rx (loopbacks, reassembly, in-place replies). Call <code>rte_latencystats_init()</code> after the queues are set up; queues created later have no callbacks.</li>
       <li><strong>Using the removed <code>rte_metrics_tel_*</code> API</strong> from an older tutorial: it is gone in 26.11; write your own endpoint (section 3).</li>
       <li><strong>Empty trace</strong>: no <code>--trace</code> regex (nothing is enabled by default), a regex typo (only logged), a fast-path tracepoint without <code>RTE_ENABLE_TRACE_FP</code>, or a <code>--trace-dir</code> whose parent does not exist (error only at save time).</li>
       <li><strong>Link error "undefined reference to __rte_trace_point_emit_field" or deprecation warnings</strong>: missing <code>-DALLOW_EXPERIMENTAL_API</code>; for generic tracepoints also <code>#include &lt;rte_eal_trace.h&gt;</code>.</li>
@@ -2614,7 +2614,7 @@ main(int argc, char **argv)
       </div>
       <div class="q" data-answer="1" data-explain="latencystats measures RX callback to TX callback, which is the time inside the application; jitter is a smoothed absolute difference of consecutive samples.">
         <div class="q-text">What exactly does avg_latency_ns from lib/latencystats measure?</div>
-        <div class="q-opts"><button class="q-opt">Wire-to-wire latency including the NIC</button><button class="q-opt">A smoothed average of the time sampled packets spend between the RX and the TX callbacks</button><button class="q-opt">The average time of one rte_eth_rx_burst() call</button></div>
+        <div class="q-opts"><button class="q-opt">Wire-to-wire latency including the NIC</button><button class="q-opt">A smoothed average of the time sampled packets spend between the Rx and the Tx callbacks</button><button class="q-opt">The average time of one rte_eth_rx_burst() call</button></div>
       </div>
       <div class="q" data-answer="2" data-explain="Without RTE_ENABLE_TRACE_FP the FP tracepoint body is compiled out. --trace only enables tracepoints that exist in the binary.">
         <div class="q-text">An RTE_TRACE_POINT_FP tracepoint never shows up in the trace even with --trace='.*'. Why?</div>
@@ -2627,20 +2627,20 @@ main(int argc, char **argv)
     <h2 id="exercises">Exercises</h2>
     <div class="exercise">
       <div class="box-title">Exercise 1 <span class="tag easy">easy</span></div>
-      <p>Add an endpoint <code>/ch13/port_rates</code> that returns, for every port, the RX and TX packets per second <em>since the previous call</em>. An optional parameter selects one port.</p>
+      <p>Add an endpoint <code>/ch13/port_rates</code> that returns, for every port, the Rx and Tx packets per second <em>since the previous call</em>. An optional parameter selects one port.</p>
       <details><summary>Hint</summary><p>Keep the previous <code>rte_eth_stats</code> snapshot and TSC in a static struct. Two clients can call at once: protect it with an <code>rte_spinlock_t</code> (short critical section, no lcore ever takes it).</p></details>
       <details><summary>Solution</summary><p><code>code/solutions/port_rates.c</code>; its run is in section 2 of <code>expected_output.txt</code>:</p>
 <div class="terminal"><pre><span class="hl">########## 2. exercise solutions 1 and 2: /ch13/port_rates and a pps poller</span>
 <span class="prompt">$ </span><span class="cmd">./port_rates -l 0-1 --no-pci --no-huge -m 128 --file-prefix=ch13-rates --vdev=net_null0 --vdev=net_null1 -- --seconds 5 &amp;</span>
 <span class="prompt">$ </span><span class="cmd">printf '/ch13/port_rates\n/ch13/port_rates,1\n' | dpdk-telemetry.py -f ch13-rates   (twice, 1 s apart)</span>
-{"/ch13/port_rates": {"interval_ms": 615, "port0": {"rx_pps": 1533717, "tx_pps": 1533717}, "port1": {"rx_pps": 1533717, "tx_pps": 1533717}}}
-{"/ch13/port_rates": {"interval_ms": 0, "port1": {"rx_pps": 1558369, "tx_pps": 1558369}}}
-{"/ch13/port_rates": {"interval_ms": 1030, "port0": {"rx_pps": 1535039, "tx_pps": 1535039}, "port1": {"rx_pps": 1535039, "tx_pps": 1535039}}}
+{"/ch13/port_rates": {"interval_ms": 641, "port0": {"rx_pps": 1516449, "tx_pps": 1516449}, "port1": {"rx_pps": 1516499, "tx_pps": 1516499}}}
+{"/ch13/port_rates": {"interval_ms": 0, "port1": {"rx_pps": 1155795, "tx_pps": 1155795}}}
+{"/ch13/port_rates": {"interval_ms": 1031, "port0": {"rx_pps": 1532951, "tx_pps": 1532951}, "port1": {"rx_pps": 1532951, "tx_pps": 1532951}}}
 <span class="prompt">$ </span><span class="cmd">solutions/poll_pps.sh ch13-rates 0 4</span>
-port 0: rx   1.533 Mpps  tx   1.533 Mpps
-port 0: rx   1.536 Mpps  tx   1.536 Mpps
-port 0: rx   1.513 Mpps  tx   1.513 Mpps
-port 0: rx   1.531 Mpps  tx   1.531 Mpps
+port 0: rx   1.535 Mpps  tx   1.535 Mpps
+port 0: rx   1.535 Mpps  tx   1.535 Mpps
+port 0: rx   1.535 Mpps  tx   1.535 Mpps
+port 0: rx   1.534 Mpps  tx   1.534 Mpps
 register /ch13/port_rates -&gt; 0
 READY</pre></div></details>
     </div>
@@ -2658,7 +2658,7 @@ READY</pre></div></details>
     </div>
     <div class="exercise">
       <div class="box-title">Exercise 4 <span class="tag stretch">stretch</span></div>
-      <p>Using <code>trace_demo_fp</code>'s trace, extend <code>ctf_peek.py</code> to print a histogram of the gaps between consecutive <code>ch13.burst</code> events. Then build <code>trace_demo_fp</code> with <code>--trace='lib\.ethdev\.rx\.burst.*'</code> added: because <code>trace_fp_on.h</code> also enables the inline fast-path tracepoints of <code>rte_ethdev.h</code>, ethdev's own RX tracepoint appears. Compare its timestamps with yours.</p>
+      <p>Using <code>trace_demo_fp</code>'s trace, extend <code>ctf_peek.py</code> to print a histogram of the gaps between consecutive <code>ch13.burst</code> events. Then build <code>trace_demo_fp</code> with <code>--trace='lib\.ethdev\.rx\.burst.*'</code> added: because <code>trace_fp_on.h</code> also enables the inline fast-path tracepoints of <code>rte_ethdev.h</code>, ethdev's own Rx tracepoint appears. Compare its timestamps with yours.</p>
     </div>
     <div class="exercise">
       <div class="box-title">Exercise 5 <span class="tag stretch">stretch</span></div>
@@ -2675,7 +2675,7 @@ READY</pre></div></details>
       <ul>
         <li>Telemetry is a JSON-over-SEQPACKET server in every DPDK process: one hello, <code>command[,params]</code> requests, replies of at most 16 KB, a pthread per client. Add endpoints with <code>rte_telemetry_register_cmd()</code> and <code>rte_tel_data_*</code>; read shared counters with relaxed atomics.</li>
         <li><code>rte_lcore_register_usage_cb()</code> makes <code>/eal/lcore/usage</code> meaningful; <code>dpdk-telemetry-exporter.py</code> with your own endpoint module brings it all to Prometheus.</li>
-        <li>latencystats measures time between the RX and TX callbacks of sampled packets; bitratestats turns ethdev byte counters into bits per calling period; lib/metrics stores both. In 26.11 you expose the table with your own endpoint.</li>
+        <li>latencystats measures time between the Rx and Tx callbacks of sampled packets; bitratestats turns ethdev byte counters into bits per calling period; lib/metrics stores both. In 26.11 you expose the table with your own endpoint.</li>
         <li>Tracepoints: declare with <code>RTE_TRACE_POINT</code>, register once, enable with <code>--trace</code>; fast-path ones need <code>RTE_ENABLE_TRACE_FP</code> at compile time. Output is CTF: TSDL metadata plus one binary channel per thread.</li>
         <li><code>RTE_LOG_DP</code> below <code>RTE_LOG_DP_LEVEL</code> costs nothing; <code>RTE_LOG</code> always costs a call.</li>
         <li>gdb: break on PMD burst functions, not the inline wrappers; <code>rte_panic</code> leaves a backtrace and a core; ASan and <code>rte_mbuf_check()</code> catch some bugs but not mempool double frees.</li>

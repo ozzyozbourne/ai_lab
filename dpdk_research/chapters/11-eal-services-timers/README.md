@@ -45,3 +45,12 @@ Single step by hand, for example the shell:
 
 `-DALLOW_EXPERIMENTAL_API` is needed because `rte_argparse_parse()` and
 `rte_argparse_parse_type()` (step 5, exercise 4) are experimental in DPDK 26.11.
+
+## Comparing your run with expected_output.txt
+
+Counters, timestamps and addresses differ from run to run. The keepalive
+lines also depend on timing: the relay state that follows `UNUSED` or `GONE`
+(step 3), and the raw state printed by `show keepalive` after `stall`
+(step 4), can be either `MISSING` or `ALIVE`, depending on whether the
+watchdog checked before or after the worker's next heartbeat. Both are
+correct; the chapter page (keepalive section) explains why.

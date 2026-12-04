@@ -196,6 +196,7 @@
     });
     function show(fi) {
       var fr = FRAMES[cur], b = bytesOf(fr.bytes);
+      if (fi != null && !fr.fields[fi]) fi = null; /* stale index from a previous frame */
       cells.forEach(function (c) { c.classList.remove('on'); });
       Array.prototype.forEach.call(flist.children, function (c, i) { c.classList.toggle('on', i === fi); });
       if (fi === null) {

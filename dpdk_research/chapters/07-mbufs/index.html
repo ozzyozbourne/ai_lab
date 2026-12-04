@@ -125,10 +125,10 @@ if (unlikely(nb_tx &lt; nb_rx)) {
         <text class="svg-label small center" x="45" y="96">header</text>
         <rect class="svg-box c3" x="70" y="60" width="80" height="56"/>
         <text class="svg-label small center bold" x="110" y="80">CL0</text>
-        <text class="svg-label small center" x="110" y="96">RX fields</text>
+        <text class="svg-label small center" x="110" y="96">Rx fields</text>
         <rect class="svg-box c5" x="150" y="60" width="80" height="56"/>
         <text class="svg-label small center bold" x="190" y="80">CL1</text>
-        <text class="svg-label small center" x="190" y="96">TX, dynfields</text>
+        <text class="svg-label small center" x="190" y="96">Tx, dynfields</text>
         <rect class="svg-box c1" x="230" y="60" width="34" height="56"/>
         <text class="svg-label small center" x="247" y="88">priv</text>
         <rect class="svg-slot" x="264" y="60" width="90" height="56"/>
@@ -158,7 +158,7 @@ if (unlikely(nb_tx &lt; nb_rx)) {
     <h2 id="layout"><span class="sec-num">2</span>The two cache lines</h2>
     <p><code>struct rte_mbuf</code> is defined in <span class="src-path">lib/mbuf/rte_mbuf_core.h</span> with <code>__rte_cache_aligned</code>, and its field order is a performance decision. On receive, a driver writes a handful of fields for every packet; on a 64-byte-line CPU it is far cheaper if they are all in <strong>one</strong> cache line. So:</p>
     <ul>
-      <li><strong>Cache line 0 (bytes 0-63)</strong> holds everything the RX path needs: the buffer addresses, <code>data_off</code>, <code>refcnt</code>, <code>nb_segs</code>, <code>port</code>, <code>ol_flags</code>, <code>packet_type</code>, the lengths, VLAN, the RSS hash and <code>pool</code>. Two groups are laid out for single wide stores: the 8-byte <code>rearm_data</code> (<code>data_off</code>, <code>refcnt</code>, <code>nb_segs</code>, <code>port</code>), which a vector driver resets with one 64-bit write when it gives a buffer back to the NIC, and the 24-byte <code>rx_descriptor_fields1</code> (packet type through <code>buf_len</code>), which it fills from the RX descriptor with one or two SIMD stores (ch23).</li>
+      <li><strong>Cache line 0 (bytes 0-63)</strong> holds everything the Rx path needs: the buffer addresses, <code>data_off</code>, <code>refcnt</code>, <code>nb_segs</code>, <code>port</code>, <code>ol_flags</code>, <code>packet_type</code>, the lengths, VLAN, the RSS hash and <code>pool</code>. Two groups are laid out for single wide stores: the 8-byte <code>rearm_data</code> (<code>data_off</code>, <code>refcnt</code>, <code>nb_segs</code>, <code>port</code>), which a vector driver resets with one 64-bit write when it gives a buffer back to the NIC, and the 24-byte <code>rx_descriptor_fields1</code> (packet type through <code>buf_len</code>), which it fills from the Rx descriptor with one or two SIMD stores (ch23).</li>
       <li><strong>Cache line 1 (bytes 64-127)</strong> holds fields used on transmit or in slower paths: <code>next</code> (chains), the <code>tx_offload</code> bitfields, <code>shinfo</code> (external buffers), <code>priv_size</code>, <code>timesync</code> and 36 bytes of <code>dynfield1</code> handed out at run time.</li>
     </ul>
     <p>The program below prints <code>offsetof()</code> for every field on this build. Hover or tap the fields in the explorer that follows to read what each one means; the colours are the same as in Figure 1.</p>
@@ -210,8 +210,8 @@ RTE_IOVA_IN_MBUF=1 RTE_PKTMBUF_HEADROOM=128 RTE_MBUF_DEFAULT_BUF_SIZE=2176
         <div class="wide-svg"><svg viewBox="0 0 680 320" role="img" aria-label="The 128 bytes of struct rte_mbuf as two rows of 64 bytes with every field at its offset, and below it the 2176-byte buffer drawn to scale with headroom, data and tailroom"></svg></div>
         <div class="ch7-legend">
           <span><span class="sw" style="background:var(--c2-soft);border-color:var(--c2)"></span>constant, set at pool creation</span>
-          <span><span class="sw" style="background:var(--c3-soft);border-color:var(--c3)"></span>written per packet on RX</span>
-          <span><span class="sw" style="background:var(--c5-soft);border-color:var(--c5)"></span>TX / slow path</span>
+          <span><span class="sw" style="background:var(--c3-soft);border-color:var(--c3)"></span>written per packet on Rx</span>
+          <span><span class="sw" style="background:var(--c5-soft);border-color:var(--c5)"></span>Tx / slow path</span>
           <span><span class="sw" style="background:var(--c7-soft);border-color:var(--c7)"></span>dynamic fields</span>
         </div>
         <div class="ch7-info" aria-live="polite"></div>
@@ -727,11 +727,11 @@ after free: in_use=0 (the data buffers stay pinned to their mbufs)
     <p class="output-caption">The pool element is 152 bytes: the 128-byte mbuf plus a 24-byte shinfo per mbuf; the data is all in our <code>rte_malloc</code> region. Consecutive mbufs point 2176 bytes apart inside it.</p>
 
     <!-- ===================================================================== -->
-    <h2 id="olflags"><span class="sec-num">10</span>Offload flags, packet types and TX lengths</h2>
+    <h2 id="olflags"><span class="sec-num">10</span>Offload flags, packet types and Tx lengths</h2>
     <p>The 64-bit <code>ol_flags</code> word is the conversation between the application and the NIC driver. It holds three kinds of bits (all named <code>RTE_MBUF_F_*</code> since 21.11; the old <code>PKT_*</code> names are gone):</p>
     <ul>
-      <li><strong>RX status bits</strong> (0-22), written by the driver: "the NIC checked the IP checksum and it is good", "hash.rss is valid", "a VLAN tag was stripped into vlan_tci". Some are 2-bit fields: the IP checksum status is <code>UNKNOWN</code> (neither bit), <code>BAD</code>, <code>GOOD</code> or <code>NONE</code> (both), so you test it with a mask: <code>(m-&gt;ol_flags &amp; RTE_MBUF_F_RX_IP_CKSUM_MASK) == RTE_MBUF_F_RX_IP_CKSUM_GOOD</code>.</li>
-      <li><strong>TX request bits</strong> (41-60), written by the application: "compute the IPv4 checksum", "segment this TCP packet", "insert vlan_tci". They only work if the port has the matching <code>RTE_ETH_TX_OFFLOAD_*</code> capability enabled (ch8, ch19), and they come with a contract: set <code>l2_len</code>/<code>l3_len</code>/<code>l4_len</code> in <code>tx_offload</code>, zero the IP checksum field, seed the L4 checksum with the pseudo-header sum.</li>
+      <li><strong>Rx status bits</strong> (0-22), written by the driver: "the NIC checked the IP checksum and it is good", "hash.rss is valid", "a VLAN tag was stripped into vlan_tci". Some are 2-bit fields: the IP checksum status is <code>UNKNOWN</code> (neither bit), <code>BAD</code>, <code>GOOD</code> or <code>NONE</code> (both), so you test it with a mask: <code>(m-&gt;ol_flags &amp; RTE_MBUF_F_RX_IP_CKSUM_MASK) == RTE_MBUF_F_RX_IP_CKSUM_GOOD</code>.</li>
+      <li><strong>Tx request bits</strong> (41-60), written by the application: "compute the IPv4 checksum", "segment this TCP packet", "insert vlan_tci". They only work if the port has the matching <code>RTE_ETH_TX_OFFLOAD_*</code> capability enabled (ch8, ch19), and they come with a contract: set <code>l2_len</code>/<code>l3_len</code>/<code>l4_len</code> in <code>tx_offload</code>, zero the IP checksum field, seed the L4 checksum with the pseudo-header sum.</li>
       <li><strong>Internal bits</strong> 61 (<code>EXTERNAL</code>) and 62 (<code>INDIRECT</code>), set by the library; and bits 23-40, which are not fixed at all but handed out at run time as <strong>dynamic flags</strong> (section 11).</li>
     </ul>
     <p>Pick a recipe; the board lights the bits it needs and shows the C code. Click individual squares to build your own value.</p>
@@ -741,8 +741,8 @@ after free: in_use=0 (the data buffers stay pinned to their mbufs)
       <div class="widget-body">
         <div class="wide-svg"><svg viewBox="0 0 680 196" role="img" aria-label="The 64 bits of ol_flags as four rows of 16 squares, coloured by kind"></svg></div>
         <div class="ch7-legend">
-          <span><span class="sw" style="background:var(--c1-soft);border-color:var(--c1)"></span>RX status (driver writes)</span>
-          <span><span class="sw" style="background:var(--c5-soft);border-color:var(--c5)"></span>TX request (app writes)</span>
+          <span><span class="sw" style="background:var(--c1-soft);border-color:var(--c1)"></span>Rx status (driver writes)</span>
+          <span><span class="sw" style="background:var(--c5-soft);border-color:var(--c5)"></span>Tx request (app writes)</span>
           <span><span class="sw" style="background:var(--c4-soft);border-color:var(--c4)"></span>internal (library)</span>
           <span><span class="sw" style="background:transparent;border-style:dashed"></span>dynamic flags (23-40)</span>
           <span><span class="sw" style="background:var(--surface-2)"></span>unused</span>
@@ -752,18 +752,18 @@ after free: in_use=0 (the data buffers stay pinned to their mbufs)
         <div class="ch7-olcode"></div>
       </div>
       <div class="controls ch7-recipes">
-        <button class="btn small" type="button" data-recipe="rxgood">RX: cksums good</button>
-        <button class="btn small" type="button" data-recipe="ipck">TX: IPv4 cksum</button>
-        <button class="btn small" type="button" data-recipe="udpck">TX: IPv4+UDP cksum</button>
-        <button class="btn small" type="button" data-recipe="tso">TX: TSO</button>
-        <button class="btn small" type="button" data-recipe="vxlan">TX: VXLAN cksums</button>
-        <button class="btn small" type="button" data-recipe="vlan">TX: VLAN insert</button>
+        <button class="btn small" type="button" data-recipe="rxgood">Rx: cksums good</button>
+        <button class="btn small" type="button" data-recipe="ipck">Tx: IPv4 cksum</button>
+        <button class="btn small" type="button" data-recipe="udpck">Tx: IPv4+UDP cksum</button>
+        <button class="btn small" type="button" data-recipe="tso">Tx: TSO</button>
+        <button class="btn small" type="button" data-recipe="vxlan">Tx: VXLAN cksums</button>
+        <button class="btn small" type="button" data-recipe="vlan">Tx: VLAN insert</button>
         <button class="btn small" type="button" data-recipe="clone">clone of extbuf</button>
         <button class="btn small" type="button" data-recipe="dyn">our dynflags</button>
         <button class="btn small" type="button" data-clear>clear</button>
       </div>
     </div>
-    <p class="output-caption">Bit numbers and recipes come from <span class="src-path">lib/mbuf/rte_mbuf_core.h</span> and the TX offload section of <span class="src-path">doc/guides/prog_guide/mbuf_lib.rst</span>. The dynamic bits 23-25 are what <code>dynfield_demo</code> was given on this run.</p>
+    <p class="output-caption">Bit numbers and recipes come from <span class="src-path">lib/mbuf/rte_mbuf_core.h</span> and the Tx offload section of <span class="src-path">doc/guides/prog_guide/mbuf_lib.rst</span>. The dynamic bits 23-25 are what <code>dynfield_demo</code> was given on this run.</p>
 
     <h3 id="ptype">packet_type</h3>
     <p>NICs that parse headers report what they found in the 32-bit <code>packet_type</code>, built from 4-bit nibbles: L2 (bits 0-3), L3 (4-7), L4 (8-11), tunnel (12-15), then inner L2, L3, L4. You compare a nibble through its mask, e.g. <code>(m-&gt;packet_type &amp; RTE_PTYPE_L3_MASK) == RTE_PTYPE_L3_IPV4</code>. Many virtual PMDs report nothing (0); lib/net can parse in software (ch10), and <code>rte_eth_dev_get_supported_ptypes()</code> asks a port what it can classify (ch19).</p>
@@ -830,7 +830,7 @@ packet_type 0x01113211 = L2_ETHER L3_IPV4 L4_UDP TUNNEL_VXLAN INNER_L2_ETHER INN
       <li>Registering the same name with the same parameters again returns the same offset, so independent modules can share a field. There is no unregister. Registrations are stored in shared memory, so secondary processes (ch16) see the primary's, but only a primary may register.</li>
       <li>Names starting with <code>rte_</code> are reserved for DPDK; well-known ones include <code>rte_dynfield_timestamp</code>, <code>rte_flow_dynfield_metadata</code> and the reorder library's sequence number.</li>
     </ul>
-    <p>The <strong>timestamp</strong> has helpers, because drivers and applications must agree on it: <code>rte_mbuf_dyn_rx_timestamp_register(&amp;offset, &amp;rx_flag)</code> registers the shared 8-byte field and an RX flag ("this mbuf has an RX timestamp"), and <code>rte_mbuf_dyn_tx_timestamp_register(&amp;offset, &amp;tx_flag)</code> the same field plus a TX flag ("send at this time"). ch19 (PTP and hardware timestamps) and ch22 (latency measurement) use them.</p>
+    <p>The <strong>timestamp</strong> has helpers, because drivers and applications must agree on it: <code>rte_mbuf_dyn_rx_timestamp_register(&amp;offset, &amp;rx_flag)</code> registers the shared 8-byte field and an Rx flag ("this mbuf has an Rx timestamp"), and <code>rte_mbuf_dyn_tx_timestamp_register(&amp;offset, &amp;tx_flag)</code> the same field plus a Tx flag ("send at this time"). ch19 (PTP and hardware timestamps) and ch22 (latency measurement) use them.</p>
 
     <div class="code-block">
   <div class="code-head"><span class="file">code/dynfield_demo.c</span><span class="lang">C</span></div>
@@ -877,7 +877,7 @@ rx timestamp field = 123456789
 == 6. after registration ==
 <span class="dim">[... 33 more lines in expected_output.txt ...]</span></pre>
 </div>
-    <p class="output-caption">Our 8-byte field asked for 8-byte alignment, so it landed at 96, not at 92 where <code>dynfield1</code> starts: bytes 92-95 stay free for a 4-byte field. The timestamp went to 104; RX and TX timestamp share it with different flags. <code>rte_pktmbuf_reset()</code> cleared our flag but not the field bytes, which is the rule: <strong>a dynamic field is only valid if its flag (or your own protocol) says so</strong>.</p>
+    <p class="output-caption">Our 8-byte field asked for 8-byte alignment, so it landed at 96, not at 92 where <code>dynfield1</code> starts: bytes 92-95 stay free for a 4-byte field. The timestamp went to 104; Rx and Tx timestamp share it with different flags. <code>rte_pktmbuf_reset()</code> cleared our flag but not the field bytes, which is the rule: <strong>a dynamic field is only valid if its flag (or your own protocol) says so</strong>.</p>
 
     <figure class="diagram">
       <div class="wide-svg"><svg viewBox="0 0 720 150" role="img" aria-labelledby="f-dyn-t">
@@ -959,12 +959,12 @@ build default               : ring_mp_mc
     <p>An mbuf has exactly one owner at any moment, and only the owner may touch it. The owner changes at well-defined calls:</p>
     <figure class="diagram">
       <div class="wide-svg"><svg viewBox="0 0 720 250" role="img" aria-labelledby="f-own-t">
-        <title id="f-own-t">Ownership cycle: the pool gives mbufs to the RX driver, which fills RX descriptors; rx_burst hands them to the application; tx_burst hands accepted ones to the TX driver; on TX completion the driver frees them back to the pool; unsent and dropped mbufs are freed by the application</title>
+        <title id="f-own-t">Ownership cycle: the pool gives mbufs to the Rx driver, which fills Rx descriptors; rx_burst hands them to the application; tx_burst hands accepted ones to the Tx driver; on Tx completion the driver frees them back to the pool; unsent and dropped mbufs are freed by the application</title>
         <text class="svg-title" x="20" y="20">Who owns an mbuf</text>
         <rect class="svg-box c2" x="20" y="100" width="120" height="56"/><text class="svg-label center bold" x="80" y="120">mempool</text><text class="svg-label small center" x="80" y="140">free mbufs</text>
-        <rect class="svg-box c4" x="200" y="40" width="140" height="56"/><text class="svg-label center bold" x="270" y="60">RX driver</text><text class="svg-label small center" x="270" y="80">mbufs in RX ring</text>
+        <rect class="svg-box c4" x="200" y="40" width="140" height="56"/><text class="svg-label center bold" x="270" y="60">Rx driver</text><text class="svg-label small center" x="270" y="80">mbufs in Rx ring</text>
         <rect class="svg-box c1" x="400" y="100" width="140" height="56"/><text class="svg-label center bold" x="470" y="120">application</text><text class="svg-label small center" x="470" y="140">bufs[] after rx_burst</text>
-        <rect class="svg-box c4" x="200" y="170" width="140" height="56"/><text class="svg-label center bold" x="270" y="190">TX driver</text><text class="svg-label small center" x="270" y="210">until NIC sent it</text>
+        <rect class="svg-box c4" x="200" y="170" width="140" height="56"/><text class="svg-label center bold" x="270" y="190">Tx driver</text><text class="svg-label small center" x="270" y="210">until NIC sent it</text>
         <path class="svg-arrow c2" d="M110,100 C130,60 160,60 196,62"/>
         <text class="svg-label small" x="150" y="126">raw_alloc / refill</text>
         <path class="svg-arrow c4" d="M340,70 C380,72 420,80 450,97"/>
@@ -973,7 +973,7 @@ build default               : ring_mp_mc
         <text class="svg-label small" x="420" y="196">rte_eth_tx_burst()</text>
         <text class="svg-label small muted" x="420" y="210">(accepted ones only)</text>
         <path class="svg-arrow c4" d="M200,200 C150,200 110,190 90,160"/>
-        <text class="svg-label small" x="30" y="214">TX completion:</text>
+        <text class="svg-label small" x="30" y="214">Tx completion:</text>
         <text class="svg-label small" x="30" y="228">prefree_seg / free_seg</text>
         <path class="svg-arrow c1 dashed" d="M540,128 C700,128 700,14 420,16 C160,18 60,40 60,96"/>
         <text class="svg-label small" x="548" y="178">unsent or dropped:</text>
@@ -981,7 +981,7 @@ build default               : ring_mp_mc
       </svg></div>
       <figcaption><span class="fig-num"></span>The ownership cycle. After <code>rte_eth_tx_burst()</code> returns <code>n</code>, the first <code>n</code> mbufs belong to the driver; touching or freeing them is a use-after-free. The rest are still yours (the skeleton's free loop).</figcaption>
     </figure>
-    <p>How does the TX driver give mbufs back? When the NIC reports descriptors done, the driver calls <code>rte_pktmbuf_prefree_seg(m)</code> on each transmitted segment. It returns <code>m</code> if this was the last reference (and has already reset the invariant fields), or NULL if someone else still holds it (a clone, a retransmit queue). The driver collects the returned mbufs and puts them back with one <code>rte_mempool_put_bulk()</code>; <code>rte_pktmbuf_free_seg()</code> is the one-at-a-time version. This is segment-level: the driver frees each descriptor's segment, not whole chains. You will write such a loop in ch23.</p>
+    <p>How does the Tx driver give mbufs back? When the NIC reports descriptors done, the driver calls <code>rte_pktmbuf_prefree_seg(m)</code> on each transmitted segment. It returns <code>m</code> if this was the last reference (and has already reset the invariant fields), or NULL if someone else still holds it (a clone, a retransmit queue). The driver collects the returned mbufs and puts them back with one <code>rte_mempool_put_bulk()</code>; <code>rte_pktmbuf_free_seg()</code> is the one-at-a-time version. This is segment-level: the driver frees each descriptor's segment, not whole chains. You will write such a loop in ch23.</p>
     <div class="code-block">
   <div class="code-head"><span class="file">code/pool_ops.c</span><span class="lang">C</span></div>
 <pre data-lines data-start="165"><code class="language-c">	void *back[32];   /* room for a full TX burst (put_bulk reads only nb entries) */
@@ -1013,7 +1013,7 @@ build default               : ring_mp_mc
     <ul>
       <li><code>rte_mbuf_check(m, is_header, &amp;reason)</code> validates pool, addresses, refcnt, lengths and segment counts, returning a reason string. <code>rte_mbuf_sanity_check()</code> does the same but panics; with <code>RTE_LIBRTE_MBUF_DEBUG</code> defined at build time, the library itself calls it inside alloc, free, clone and the helpers. That catches broken invariants, not a plain double free: after the first free the mbuf is back in the pool with <code>refcnt = 1</code>, <code>next = NULL</code>, <code>nb_segs = 1</code>, so the second free passes every mbuf check. A put of an object that is already free is caught by the mempool debug build (<code>RTE_LIBRTE_MEMPOOL_DEBUG</code>), whose per-object cookies make <span class="src-path">lib/mempool/rte_mempool.c</span> (<code>rte_mempool_check_cookies()</code>) panic with <code>bad header cookie (put)</code>.</li>
       <li><code>rte_pktmbuf_dump()</code> (sections 4-5) and <code>rte_mempool_audit()</code> (ch6).</li>
-      <li><strong>mbuf history</strong> (new in 25.11): in a build with <code>RTE_MBUF_HISTORY_DEBUG</code>, each mbuf records its last 16 lifecycle events (alloc, RX, TX, free, plus your own marks via <code>rte_mbuf_history_mark_bulk()</code>) in a dynamic field. <code>rte_mbuf_history_dump_all()</code> writes them out and <span class="src-path">usertools/dpdk-mbuf-history-parser.py</span> turns the dump into readable sequences and flags repeated events such as two frees in a row.</li>
+      <li><strong>mbuf history</strong> (new in 25.11): in a build with <code>RTE_MBUF_HISTORY_DEBUG</code>, each mbuf records its last 16 lifecycle events (alloc, Rx, Tx, free, plus your own marks via <code>rte_mbuf_history_mark_bulk()</code>) in a dynamic field. <code>rte_mbuf_history_dump_all()</code> writes them out and <span class="src-path">usertools/dpdk-mbuf-history-parser.py</span> turns the dump into readable sequences and flags repeated events such as two frees in a row.</li>
     </ul>
 
     <div class="code-block">
@@ -1080,7 +1080,7 @@ alloc -&gt; b=0x1040f2040   SAME mbuf handed out twice: two owners, silent corru
       <li><strong><code>data_room_size</code> without the headroom</strong>: the frame does not fit (section 3).</li>
       <li><strong>Unaligned private size</strong>: <code>priv_size</code> must be a multiple of 8, or pool creation fails with <code>EINVAL</code>.</li>
       <li><strong>Testing a 2-bit checksum status with <code>&amp;</code></strong>: <code>m-&gt;ol_flags &amp; RTE_MBUF_F_RX_IP_CKSUM_GOOD</code> is also true for <code>NONE</code>. Mask first.</li>
-      <li><strong>Setting TX offload flags the port did not enable</strong>: the result is undefined and driver-dependent. Often the flags are simply ignored, so packets go out with wrong checksums. Enable the matching <code>RTE_ETH_TX_OFFLOAD_*</code> capability first and run <code>rte_eth_tx_prepare()</code> before <code>rte_eth_tx_burst()</code> (ch19).</li>
+      <li><strong>Setting Tx offload flags the port did not enable</strong>: the result is undefined and driver-dependent. Often the flags are simply ignored, so packets go out with wrong checksums. Enable the matching <code>RTE_ETH_TX_OFFLOAD_*</code> capability first and run <code>rte_eth_tx_prepare()</code> before <code>rte_eth_tx_burst()</code> (ch19).</li>
       <li><strong>Hard-coding a dynfield offset or flag bit</strong>, or trusting a dynfield without its flag: offsets differ between programs and fields survive <code>reset</code>.</li>
       <li><strong>Raw alloc/free on mbufs that break the invariant</strong> (refcnt not 1, chained, attached): pool corruption.</li>
       <li><strong>Freeing an external buffer yourself</strong> while mbufs still point at it: only the <code>free_cb</code> knows when the last reference is gone.</li>
@@ -1242,11 +1242,11 @@ order: ts b
       <div class="box-title">Summary</div>
       <ul>
         <li>An mbuf is one mempool element: a 128-byte <code>struct rte_mbuf</code>, an optional private area, and a buffer that starts with 128 bytes of headroom. <code>m-&gt;pool</code> lets anyone free it.</li>
-        <li>Cache line 0 holds everything the RX path writes (two groups designed for wide stores); cache line 1 holds TX, chain and dynamic-field data.</li>
+        <li>Cache line 0 holds everything the Rx path writes (two groups designed for wide stores); cache line 1 holds Tx, chain and dynamic-field data.</li>
         <li><code>data_off</code> and <code>data_len</code> define a window; <code>append/prepend/adj/trim</code> move its edges without copying and fail cleanly (NULL / -1) instead of clamping. <code>mtod</code> checks nothing.</li>
         <li>Chains link segments through <code>next</code>; packet-wide metadata lives only in the head. <code>rte_pktmbuf_read</code> copies only when a range crosses segments.</li>
         <li><code>free</code> drops a reference. Clones share a direct mbuf's buffer and count there; external buffers count in their shinfo and call your <code>free_cb</code>. Clones are read-only; <code>rte_pktmbuf_copy</code> gives private bytes.</li>
-        <li><code>ol_flags</code> carries RX status, TX requests (with the <code>tx_offload</code> lengths), internal bits and dynamic flags; <code>packet_type</code> carries the parsed layers.</li>
+        <li><code>ol_flags</code> carries Rx status, Tx requests (with the <code>tx_offload</code> lengths), internal bits and dynamic flags; <code>packet_type</code> carries the parsed layers.</li>
         <li>Dynamic fields and flags are assigned by name at run time; store or look up the offset, and trust a field only with its flag. Timestamps have dedicated register helpers.</li>
         <li>The pool handler comes from <code>--mbuf-pool-ops-name</code>, the platform, or <code>ring_mp_mc</code>; drivers return transmitted segments with <code>prefree_seg</code> + bulk put. Ownership passes at rx_burst and tx_burst; mbuf bugs are silent without the debug aids.</li>
       </ul>
@@ -1255,7 +1255,7 @@ order: ts b
     <section class="references">
       <h2 id="references">References</h2>
       <ol>
-        <li>Programmer's Guide, Mbuf Library <span class="src-path">doc/guides/prog_guide/mbuf_lib.rst</span> (layout figures, TX offload recipes, dynamic fields, debug)</li>
+        <li>Programmer's Guide, Mbuf Library <span class="src-path">doc/guides/prog_guide/mbuf_lib.rst</span> (layout figures, Tx offload recipes, dynamic fields, debug)</li>
         <li><span class="src-path">lib/mbuf/rte_mbuf_core.h</span>: <code>struct rte_mbuf</code>, every <code>RTE_MBUF_F_*</code> bit, <code>struct rte_mbuf_ext_shared_info</code></li>
         <li><span class="src-path">lib/mbuf/rte_mbuf.h</span>: pool creation (<code>_by_ops</code>, <code>_extbuf</code>), helpers, clone/attach/detach, <code>prefree_seg</code>, <code>rte_mbuf_check</code></li>
         <li><span class="src-path">lib/mbuf/rte_mbuf.c</span>: <code>rte_pktmbuf_init</code>, <code>__rte_pktmbuf_read</code>, <code>rte_pktmbuf_dump</code>, linearize, copy</li>
@@ -1265,7 +1265,7 @@ order: ts b
         <li><span class="src-path">lib/mbuf/rte_mbuf_history.h</span> and <span class="src-path">usertools/dpdk-mbuf-history-parser.py</span>: mbuf history</li>
         <li><span class="src-path">examples/ipv4_multicast/main.c</span>: header pool + clone pool multicast</li>
         <li><span class="src-path">examples/skeleton/basicfwd.c</span>: the x-ray loop</li>
-        <li><span class="src-path">app/test-pmd/csumonly.c</span>: real use of the TX offload flags and lengths</li>
+        <li><span class="src-path">app/test-pmd/csumonly.c</span>: real use of the Tx offload flags and lengths</li>
         <li>Course research note: <span class="src-path">research/04-mbuf-mempool-ring.md</span> (section 3)</li>
       </ol>
     </section>

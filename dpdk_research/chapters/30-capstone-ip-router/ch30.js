@@ -119,7 +119,9 @@
 
     function build() {
       CJ.$$(':scope > .controls, :scope > .stepper-caption, :scope > .predict', root).forEach(function (e) { e.remove(); });
-      if (stepper) stepper.pause();
+      /* Destroy the old stepper: it removes its keydown listener from
+         #w-fwd, so arrow keys never drive a stale stepper. */
+      if (stepper) { if (stepper.destroy) stepper.destroy(); else stepper.pause(); stepper = null; }
       var ttl = +selTtl.value, dstS = selDst.value, known = chkN.checked;
       var src = ipNum('10.30.1.2'), dst = ipNum(dstS);
       var w = [0x4500, 0x0030, 0x1234, 0x4000, (ttl << 8) | 17, 0, src >>> 16, src & 0xffff, dst >>> 16, dst & 0xffff];

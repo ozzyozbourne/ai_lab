@@ -229,6 +229,9 @@
       var current = null;
       function build(name) {
         var scn = SCN[name];
+        /* Tear down the previous stepper (timer + keydown listener) before
+           reusing the same stage element. */
+        if (current) { if (current.destroy) current.destroy(); else current.pause(); current = null; }
         stage.innerHTML = '';
         var svg = S.el('svg', { viewBox: '0 0 720 300', role: 'img', 'aria-label': 'IPC sequence: ' + name });
         stage.appendChild(svg);

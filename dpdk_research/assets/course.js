@@ -488,12 +488,15 @@
     bNext.addEventListener('click', function () { self.pause(); self.next(); });
     bPlay.addEventListener('click', function () { self.toggle(); });
     if (!root.hasAttribute('tabindex')) root.tabIndex = 0;
-    root.addEventListener('keydown', function (e) {
+    this.root = root;
+    this._onKey = function (e) {
+      if (self.destroyed || !document.contains(self.caption)) return;
       if (e.target.closest && e.target.closest('input, select, textarea, .predict')) return;
       if (e.key === 'ArrowRight') { e.preventDefault(); self.pause(); self.next(); }
       else if (e.key === 'ArrowLeft') { e.preventDefault(); self.pause(); self.prev(); }
       else if (e.key === ' ' && e.target === root) { e.preventDefault(); self.toggle(); }
-    });
+    };
+    root.addEventListener('keydown', this._onKey);
     this.go(0);
   }
   Stepper.prototype.go = function (i) {
@@ -532,11 +535,20 @@
     this.timer = null;
     this.b.play.textContent = '▶ Play'; this.b.play.title = 'Play';
   };
+  /* Tear down before building a replacement stepper on the same root:
+     stops the timer, removes the keydown listener and any predict box. */
+  Stepper.prototype.destroy = function () {
+    this.pause();
+    this.clearPredict();
+    if (this.root && this._onKey) this.root.removeEventListener('keydown', this._onKey);
+    this.destroyed = true;
+  };
   Stepper.prototype.toggle = function () { if (this.timer) this.pause(); else this.play(); };
   Stepper.prototype.clearPredict = function () { if (this.predictEl) { this.predictEl.remove(); this.predictEl = null; } };
   Stepper.prototype.ask = function (i) {
     var self = this, p = this.steps[i].predict;
     this.clearPredict();
+    if (this.destroyed || !this.caption.parentNode) return;
     var box = document.createElement('div');
     box.className = 'predict';
     var q = document.createElement('div'); q.className = 'predict-q'; q.innerHTML = 'Predict: ' + p.question;

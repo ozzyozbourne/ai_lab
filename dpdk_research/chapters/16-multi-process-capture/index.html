@@ -1,0 +1,2720 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>16 Multi-Process DPDK and Packet Capture | DPDK from Zero to Expert</title>
+<meta name="description" content="Primary and secondary DPDK processes sharing hugepage memory at identical addresses, rte_mp IPC, multi-process hotplug, primary death and start-up errors, then packet capture with pdump, pcapng and dpdk-dumpcap, what capture costs, and dpdk-proc-info.">
+<link rel="stylesheet" href="../../assets/course.css">
+<style>
+  /* ---- chapter 16 specific ---- */
+  .scroll-x.ch16-wide > svg { min-width: 640px; }
+  .seg-btns { display: flex; flex-wrap: wrap; gap: .35rem; margin-bottom: .6rem; }
+  .seg-btns .btn[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--heading); }
+  .ctl-row { display: flex; flex-wrap: wrap; gap: .5rem 1rem; align-items: center; margin: .4rem 0 .6rem; font-size: .88rem; }
+  .ctl-row label { display: inline-flex; gap: .35rem; align-items: center; flex-wrap: wrap; }
+  .ctl-row select { font: inherit; padding: .2rem .35rem; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); max-width: 100%; }
+  .w-out { font-size: .9rem; padding: .5rem .75rem; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-2); margin-top: .5rem; min-height: 2.6em; }
+  .w-note { font-size: .84rem; color: var(--text-muted); margin: .5rem 0 0; }
+  .ok-cell { color: var(--tip); font-weight: 600; }
+  .bad-cell { color: var(--pitfall); font-weight: 600; }
+  table.errtab td:first-child { font-family: var(--font-mono); font-size: .8rem; }
+  .checklist li { margin-bottom: .3rem; }
+</style>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <button class="btn small toc-toggle" type="button" aria-label="Table of contents">&#9776;</button>
+  <a class="brand" href="../../index.html"><span>DPDK</span> Zero to Expert</a>
+  <span class="crumb">Chapter 16 &middot; Multi-Process and Capture</span>
+  <button class="btn small theme-toggle" type="button">Theme</button>
+  <div class="progress-bar"></div>
+</header>
+
+<div class="page">
+  <nav class="sidebar" data-auto-toc aria-label="On this page"></nav>
+
+  <main id="main" class="content">
+    <nav class="chapter-nav" aria-label="Chapter navigation">
+      <a class="prev" href="../15-scale-out-rss-pipelines/index.html"><span class="dir">&larr; Previous</span><span class="ttl">15 &middot; Scaling Out Across Cores</span></a>
+      <a class="index" href="../../index.html">Course index</a>
+      <a class="next" href="../17-hash-exact-match/index.html"><span class="dir">Next &rarr;</span><span class="ttl">17 &middot; Exact-Match Lookup</span></a>
+    </nav>
+
+    <header class="chapter-header">
+      <div class="chapter-kicker">Chapter 16</div>
+      <h1>Multi-Process DPDK and Packet Capture: Primary/Secondary, IPC, dumpcap, pcapng and proc-info</h1>
+      <p class="chapter-subtitle">Run several processes on one DPDK memory, talk between them with <code>rte_mp</code>, survive (or at least detect) the death of the primary, and use the tools built on top of this: packet capture with <code>dpdk-dumpcap</code> and statistics with <code>dpdk-proc-info</code>. You will also measure what capture costs a running data plane.</p>
+      <ul class="meta-row">
+        <li><span class="badge level-advanced">Advanced</span></li>
+        <li><span class="badge">~120 min</span></li>
+        <li><span class="badge">Prerequisites: ch4, ch5, ch6, ch7, ch12, ch13, ch14</span></li>
+        <li><span class="tag api">rte_mp_request_sync</span></li>
+        <li><span class="tag api">rte_pdump_init</span></li>
+        <li><span class="tag api">rte_pcapng_copy</span></li>
+      </ul>
+    </header>
+
+    <section class="objectives">
+      <div class="box-title">Learning objectives</div>
+      <ul>
+        <li>Explain how a secondary process finds the primary (the runtime directory and the <code>fcntl</code> lock) and why every object must live at the <em>same virtual address</em> in every process.</li>
+        <li>Decide what can be shared between processes (memzones, rings, mempools, <code>rte_malloc</code> memory) and what cannot (function pointers, <code>malloc</code> memory, lcore variables, per-lcore caches on a shared lcore id).</li>
+        <li>Use <code>rte_mp</code> IPC: messages, synchronous and asynchronous requests, replies, timeouts and broadcasts, and the threading rules of IPC callbacks.</li>
+        <li>Build a two-process pipeline over a shared ring and mempool, restart the secondary without leaking mbufs, and detect the death of the primary with <code>rte_eal_primary_proc_alive()</code>.</li>
+        <li>Recognise the multi-process start-up errors from their exact messages, and keep the shared hugepage pool clean.</li>
+        <li>Explain the capture path (pdump callbacks, BPF filter, <code>rte_pcapng_copy()</code>, shared ring, pcapng writer), read a pcapng file block by block, run <code>dpdk-dumpcap</code> and <code>dpdk-proc-info</code> against a live primary, and capture safely in production.</li>
+      </ul>
+    </section>
+
+    <section class="tools-box">
+      <div class="box-title">Tools for this chapter</div>
+      <ul>
+        <li><code>code/mp_ipc</code>, <code>code/mp_pipeline</code>, <code>code/pcapng_write</code>: the chapter's programs (one binary plays primary or secondary).</li>
+        <li><code>dpdk-testpmd</code> as the primary that tools attach to; <code>net_pcap</code> with <code>infinite_rx=1</code> as a traffic source, <code>net_null</code> as a sink.</li>
+        <li><code>dpdk-dumpcap</code>, <code>dpdk-proc-info</code> (in <code>dpdk-install/bin</code>, on <code>PATH</code>) and the prebuilt <code>$DPDK_SRC/build/examples/dpdk-hotplug_mp</code>.</li>
+        <li><code>code/pcapng_dump.py</code> (prints pcapng blocks) and <code>code/mkpcap.py</code> (makes test pcaps). There is no tcpdump or Wireshark here.</li>
+        <li>Hugepages: primaries use <code>-m 64</code>; <code>run.sh</code> deletes <code>/dev/hugepages/ch16-*map_*</code> and <code>/run/dpdk/ch16-*</code> when it exits.</li>
+      </ul>
+    </section>
+
+    <!-- ============================================================ 1 -->
+    <h2 id="why"><span class="sec-num">1</span>Why more than one process?</h2>
+    <p>Until now every DPDK program in this course was a single process: <code>rte_eal_init()</code> reserved memory, probed devices and launched lcores, and when the process exited everything went away. That is the normal case. But there are good reasons to have <em>several processes</em> work on the same DPDK memory and the same ports:</p>
+    <ul>
+      <li><strong>Tools that attach to a running application.</strong> You cannot run <code>tcpdump</code> on a port that DPDK owns: the kernel never sees the packets. Instead <code>dpdk-dumpcap</code> starts as a second process, joins the application's memory and asks it to copy packets. <code>dpdk-proc-info</code> reads port statistics and mempool state the same way. Neither tool needs any code in your application beyond one call (<code>rte_pdump_init()</code>, which testpmd already makes).</li>
+      <li><strong>Splitting work.</strong> One process owns the ports and distributes packets; other processes do the heavy work and can be restarted independently (the <span class="key-term">client-server model</span> of <code>examples/multi_process/client_server_mp</code>).</li>
+      <li><strong>Peers.</strong> Several copies of the same program each handle their own queues of the same ports (the <span class="key-term">symmetric model</span> of <code>symmetric_mp</code>).</li>
+    </ul>
+    <p>What multi-process is <em>not</em>: a security boundary. Every process maps the same memory read-write, so a bug in one can corrupt all of them. The documentation says it plainly: secondaries must have the same permissions and trust level, the same DPDK version, the same device allow/block options, and run in the same mount and PID namespaces as the primary (<span class="src-path">doc/guides/prog_guide/multi_proc_support.rst</span>).</p>
+
+    <figure class="diagram">
+      <div class="scroll-x ch16-wide">
+      <svg viewBox="0 0 760 250" role="img" aria-labelledby="f-models-t">
+        <title id="f-models-t">Three ways processes share one DPDK memory: symmetric peers, client-server with rings, and tools that attach to a running primary.</title>
+        <text class="svg-title center" x="125" y="18">Symmetric peers</text>
+        <rect class="svg-box c4" x="45" y="32" width="160" height="34"/>
+        <text class="svg-label center small" x="125" y="49">port 0: queue 0 | queue 1</text>
+        <rect class="svg-box c1" x="20" y="110" width="100" height="44"/>
+        <text class="svg-label center small" x="70" y="126">primary</text>
+        <text class="svg-label center small" x="70" y="142">queue 0</text>
+        <rect class="svg-box c1" x="130" y="110" width="100" height="44"/>
+        <text class="svg-label center small" x="180" y="126">secondary</text>
+        <text class="svg-label center small" x="180" y="142">queue 1</text>
+        <path class="svg-arrow c4 both" d="M90,68 L72,108"/>
+        <path class="svg-arrow c4 both" d="M160,68 L178,108"/>
+        <rect class="svg-box c2" x="20" y="186" width="210" height="34"/>
+        <text class="svg-label center small" x="125" y="203">shared hugepages: mbuf pool</text>
+
+        <text class="svg-title center" x="380" y="18">Client-server</text>
+        <rect class="svg-box c4" x="320" y="32" width="120" height="34"/>
+        <text class="svg-label center small" x="380" y="49">ports</text>
+        <rect class="svg-box c1" x="320" y="88" width="120" height="34"/>
+        <text class="svg-label center small" x="380" y="105">server = primary</text>
+        <path class="svg-arrow c4" d="M380,66 L380,86"/>
+        <rect class="svg-box c5" x="282" y="140" width="80" height="22"/>
+        <text class="svg-label center small" x="322" y="151">ring 0</text>
+        <rect class="svg-box c5" x="398" y="140" width="80" height="22"/>
+        <text class="svg-label center small" x="438" y="151">ring 1</text>
+        <path class="svg-arrow c5" d="M360,122 L330,138"/>
+        <path class="svg-arrow c5" d="M400,122 L430,138"/>
+        <rect class="svg-box c1" x="272" y="186" width="100" height="34"/>
+        <text class="svg-label center small" x="322" y="203">client 0 (sec.)</text>
+        <rect class="svg-box c1" x="388" y="186" width="100" height="34"/>
+        <text class="svg-label center small" x="438" y="203">client 1 (sec.)</text>
+        <path class="svg-arrow c5" d="M322,162 L322,184"/>
+        <path class="svg-arrow c5" d="M438,162 L438,184"/>
+
+        <text class="svg-title center" x="640" y="18">Tools attach</text>
+        <rect class="svg-box c1" x="560" y="32" width="160" height="44"/>
+        <text class="svg-label center small" x="640" y="48">your app = primary</text>
+        <text class="svg-label center small mono" x="640" y="64">rte_pdump_init()</text>
+        <rect class="svg-box c6" x="560" y="110" width="160" height="30"/>
+        <text class="svg-label center small" x="640" y="125">rte_mp IPC + memory</text>
+        <rect class="svg-box c7" x="545" y="176" width="90" height="44"/>
+        <text class="svg-label center small" x="590" y="192">dpdk-dumpcap</text>
+        <text class="svg-label center small" x="590" y="208">secondary</text>
+        <rect class="svg-box c7" x="645" y="176" width="90" height="44"/>
+        <text class="svg-label center small" x="690" y="192">dpdk-proc-info</text>
+        <text class="svg-label center small" x="690" y="208">secondary</text>
+        <path class="svg-arrow c6 both" d="M640,78 L640,108"/>
+        <path class="svg-arrow c6 both" d="M610,142 L595,174"/>
+        <path class="svg-arrow c6 both" d="M670,142 L685,174"/>
+        <text class="svg-label center small muted" x="380" y="242">every box in one picture shares the same hugepage memory and the same --file-prefix</text>
+      </svg>
+      </div>
+      <figcaption><span class="fig-num"></span>The three deployment models. Only the primary initialises memory and configures ports; secondaries join that memory. The last model is the one you will use most: tools joining your application.</figcaption>
+    </figure>
+
+    <!-- ============================================================ 2 -->
+    <h2 id="primary-secondary"><span class="sec-num">2</span>Primary, secondary and the runtime directory</h2>
+    <p>Two EAL options decide which group a process joins and what role it plays:</p>
+    <ul>
+      <li><code>--file-prefix=&lt;name&gt;</code> names the group (default <code>rte</code>). Processes with the same prefix share memory; processes with different prefixes ignore each other. In this course every chapter uses its own prefix, which is what lets dozens of DPDK programs run side by side on one machine.</li>
+      <li><code>--proc-type=primary|secondary|auto</code> picks the role. There is exactly one <span class="key-term">primary</span> per group: it creates the shared configuration, reserves hugepages and probes devices. Any number of <span class="key-term">secondaries</span> attach to what the primary built. <code>auto</code> means "secondary if a primary is running, otherwise primary".</li>
+    </ul>
+    <p>The primary writes its shared state into a <span class="key-term">runtime directory</span>, <code>$RUNTIME_DIRECTORY/dpdk/&lt;prefix&gt;/</code> if that environment variable is set (systemd's <code>RuntimeDirectory=</code>), else <code>/run/dpdk/&lt;prefix&gt;/</code> when running as root (<code>$XDG_RUNTIME_DIR/dpdk/&lt;prefix&gt;</code> or <code>/tmp/dpdk/&lt;prefix&gt;</code> otherwise; see <span class="src-path">lib/eal/unix/eal_filesystem.c</span>). Under systemd, secondaries and tools must see the same variable to find the group. This is what our primary created (<code>/var/run</code> is a symlink to <code>/run</code>):</p>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt (section 1)</span></div>
+<pre><span class="prompt">$ </span><span class="cmd">./mp_ipc -l 0 -m 64 --no-pci --file-prefix=ch16-ipc --proc-type=primary &amp;</span>
+<span class="prompt">$ </span><span class="cmd">ls /run/dpdk/ch16-ipc   # the runtime directory the primary created</span>
+config dpdk_telemetry.v2 fbarray_memseg-2048k-0-0 fbarray_memzone hugepage_info mp_socket 
+<span class="prompt">$ </span><span class="cmd">ls /dev/hugepages | grep -c ch16-ipcmap_   # its hugepage files</span>
+32</pre>
+    </div>
+    <div class="table-wrap">
+      <table class="compact">
+        <thead><tr><th>File</th><th>What it is</th></tr></thead>
+        <tbody>
+          <tr><td><code>config</code></td><td>The <code>struct rte_mem_config</code>: memory segment lists, memzone table, tail queues of named objects (rings, mempools, hashes). Every process maps it at the same address. The primary holds an <code>fcntl()</code> write lock on its <code>memsegs</code> field for as long as it lives.</td></tr>
+          <tr><td><code>fbarray_memseg-2048k-0-0</code></td><td>The array of 2 MB pages of NUMA node 0: which page is in use, and at which virtual address.</td></tr>
+          <tr><td><code>fbarray_memzone</code></td><td>The memzone table that <code>rte_memzone_lookup()</code> searches.</td></tr>
+          <tr><td><code>hugepage_info</code></td><td>The hugepage sizes and mount points the primary found, so a secondary does not have to guess.</td></tr>
+          <tr><td><code>mp_socket</code></td><td>The primary's unix datagram socket for <code>rte_mp</code> IPC. Each secondary adds its own <code>mp_socket_&lt;pid&gt;_&lt;tsc&gt;</code>.</td></tr>
+          <tr><td><code>dpdk_telemetry.v2</code></td><td>The telemetry socket from ch13 (primary only).</td></tr>
+          <tr><td><code>/dev/hugepages/ch16-ipcmap_0_*</code></td><td>Not in the runtime directory but part of the group: the hugetlbfs files that hold the memory (here 32 x 2 MB for <code>-m 64</code>). Secondaries map these same files.</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>How does <code>--proc-type=auto</code> know whether a primary is running? It opens <code>config</code> and tries to take the same <code>fcntl(F_SETLK)</code> write lock (<code>eal_proc_type_detect()</code> in <span class="src-path">lib/eal/linux/eal.c</span>). If the file exists and the lock attempt fails, someone else holds it: become a secondary. The lock is released by the kernel when the primary dies, however it dies, which makes it a reliable "is the primary alive" signal. <code>rte_eal_primary_proc_alive()</code> uses the same trick with <code>lockf(F_TEST)</code>.</p>
+    <p>A secondary then maps <code>config</code> at the primary's address, reads the memseg arrays and maps every hugepage file at <em>exactly</em> the virtual address the primary used. Step through it:</p>
+
+    <div class="widget" id="w-vas">
+      <div class="widget-head"><span class="widget-title">Two address spaces, one memory</span><span class="badge">predict, then step</span></div>
+      <div class="widget-body">
+        <div class="scroll-x ch16-wide"><svg viewBox="0 0 760 476" role="img" aria-label="Primary and secondary address spaces mapping the same hugepages at identical virtual addresses"></svg></div>
+      </div>
+    </div>
+
+    <p>Why must the addresses be identical? Because DPDK objects are full of raw pointers. A ring header points to its slots, a mempool points to its ring and its memory chunks, an mbuf points to its buffer (<code>buf_addr</code>) and to its pool. If the secondary mapped the same pages at a different address, every one of those pointers would be wrong. So the EAL reserves the same virtual ranges in the secondary, and fails if it cannot. With address-space randomisation (ASLR) the range is occasionally already taken by a shared library or the stack. The secondary then fails with one of these 26.11 messages: <code>Cannot mmap memory for rte_config at [%p], got [%p] - please use '--base-virtaddr' option</code> (<span class="src-path">lib/eal/linux/eal.c</span>), <code>Cannot reserve %llu bytes at [%p] - please use '--base-virtaddr' option</code> or <code>Cannot get a virtual area at requested address: %p (got %p)</code> (both <span class="src-path">lib/eal/common/eal_common_memory.c</span>). As the EAL itself suggests, the fix is <code>--base-virtaddr</code> on the <em>primary</em> to move DPDK's window somewhere quieter.</p>
+
+    <div class="callout pitfall"><div class="callout-title">Pitfall: never call rte_eal_primary_proc_alive() in the primary</div>
+      <p>POSIX record locks have a nasty rule: when a process closes <em>any</em> file descriptor of a file, it loses <em>all</em> its locks on that file. <code>rte_eal_primary_proc_alive()</code> opens <code>config</code>, tests the lock and closes the descriptor. Called from the primary, it returns 0 (a process never conflicts with its own lock) and silently drops the primary's lock. We found this while writing the chapter: the next <code>--proc-type=auto</code> process decided it was the PRIMARY, re-initialised the shared files under the running primary and failed with <code>EAL: Cannot allocate memzone list</code>; in one attempt the real primary then died with SIGFPE. <code>mp_errors.sh</code> reproduces it (case E5 below). Only secondaries and outside tools should ask whether the primary is alive.</p>
+    </div>
+
+    <!-- ============================================================ 3 -->
+    <h2 id="sharing"><span class="sec-num">3</span>What can be shared, and what cannot</h2>
+    <p>The rule follows from the picture above: <strong>anything that lives in DPDK memory and is found by name is shared; anything that lives in the process itself is not.</strong></p>
+
+    <figure class="diagram">
+      <div class="scroll-x ch16-wide">
+      <svg viewBox="0 0 760 300" role="img" aria-labelledby="f-share-t">
+        <title id="f-share-t">Shareable objects in DPDK memory versus process-private things</title>
+        <rect class="svg-box c2" x="10" y="10" width="365" height="280"/>
+        <text class="svg-title center" x="192" y="32">Shared: in hugepage memory, found by name</text>
+        <text class="svg-label small" x="26" y="60">rte_memzone_reserve() / rte_memzone_lookup()</text>
+        <text class="svg-label small" x="26" y="84">rte_ring_create() / rte_ring_lookup()</text>
+        <text class="svg-label small" x="26" y="108">rte_pktmbuf_pool_create() / rte_mempool_lookup()</text>
+        <text class="svg-label small" x="26" y="132">rte_malloc() memory, if its pointer is passed</text>
+        <text class="svg-label small" x="26" y="156">rte_hash_create() / rte_hash_find_existing()</text>
+        <text class="svg-label small muted" x="40" y="174">... but use rte_hash_lookup_with_hash() (see text)</text>
+        <text class="svg-label small" x="26" y="198">rte_eth_dev_data: port state, MACs, queue pointers</text>
+        <text class="svg-label small" x="26" y="222">pdump stats memzone (rte_pdump_stats() reads it)</text>
+        <text class="svg-label small" x="26" y="246">any struct you place in a memzone (pointers into</text>
+        <text class="svg-label small" x="40" y="264">DPDK memory stay valid everywhere)</text>
+        <rect class="svg-box c4" x="385" y="10" width="365" height="280"/>
+        <text class="svg-title center" x="567" y="32">Private: per process</text>
+        <text class="svg-label small" x="400" y="60">function pointers (code is at a random address)</text>
+        <text class="svg-label small" x="400" y="84">malloc(), stack and global variables</text>
+        <text class="svg-label small" x="400" y="108">file descriptors (pass them with rte_mp: num_fds)</text>
+        <text class="svg-label small" x="400" y="132">rte_eth_fp_ops: the burst function table</text>
+        <text class="svg-label small" x="400" y="156">lcore variables (RTE_LCORE_VAR_*), rte_lcore_id()</text>
+        <text class="svg-label small" x="400" y="180">interrupts and link events (primary only)</text>
+        <text class="svg-label small" x="400" y="204">rte_thread_register() non-EAL threads</text>
+        <text class="svg-label small" x="400" y="228">--vdev given to a secondary (process-local)</text>
+        <text class="svg-label small bold" x="400" y="256">Shared but NOT thread-safe across a shared lcore id:</text>
+        <text class="svg-label small" x="400" y="274">per-lcore mempool caches -&gt; distinct -l lists</text>
+      </svg>
+      </div>
+      <figcaption><span class="fig-num"></span>The sharing rule. The green objects are written once by whoever creates them and found by name by everyone else. The red column is what bites people.</figcaption>
+    </figure>
+
+    <p>Three entries deserve an explanation:</p>
+    <ul>
+      <li><strong><code>rte_hash</code>.</strong> The hash table lives in shared memory, but it stores a pointer to the hash <em>function</em>, which is only valid in the process that created it. A secondary that calls <code>rte_hash_lookup()</code> may jump into nowhere. Compute the hash yourself in each process and use <code>rte_hash_add_key_with_hash()</code> / <code>rte_hash_lookup_with_hash()</code> (ch17 covers the hash library).</li>
+      <li><strong>ethdev.</strong> The port's <code>struct rte_eth_dev_data</code> (state, queues, MAC addresses) is in shared memory, so a secondary can call <code>rte_eth_rx_burst()</code> on a queue the primary configured, read statistics, or add burst callbacks. But each process has its own <code>rte_eth_fp_ops</code> table of function pointers, filled when the secondary probes the device. Only the primary configures, starts and stops ports. Link-status interrupts (ch12) are delivered to the primary only.</li>
+      <li><strong>Mempool caches.</strong> Each mempool has one cache per lcore id <em>in the shared pool structure</em>. Two processes running on the same lcore id use the same cache without any lock. That is why every process of a group needs a <em>distinct</em> <code>-l</code> list: there is no error message, just silent corruption (we show it in E4).</li>
+    </ul>
+
+    <h3 id="mp-ipc-code">The secondary side of mp_ipc.c</h3>
+    <p><code>mp_ipc.c</code> is one binary with two roles. The primary reserves a memzone and fills a small struct that holds four pointers: to itself, to an <code>rte_malloc</code> buffer, to a <code>malloc</code> buffer and to a function. The secondary finds the zone by name and compares those pointers with its own view of the world:</p>
+    <div class="code-block">
+      <div class="code-head"><span class="file">code/mp_ipc.c (struct and secondary)</span><span class="lang">C</span></div>
+<pre data-lines data-start="52" data-hl="54-57"><code class="language-c">struct shared {
+	char   text[64];
+	void  *self;                 /* address of this struct, as the primary saw it */
+	void  *dpdk_buf;             /* rte_malloc() memory: shareable */
+	void  *heap_buf;             /* malloc() memory: private to the primary */
+	void  *func;                 /* &amp;on_ping in the primary: not portable */
+	RTE_ATOMIC(uint32_t) pings;  /* requests served by the primary */
+	RTE_ATOMIC(uint32_t) done;   /* set by the secondary when it is finished */
+};</code></pre>
+<pre data-lines data-start="168" data-hl="177,182-183,189-191"><code class="language-c">static void run_secondary(void)
+{
+	const struct rte_memzone *mz;
+	struct rte_mp_msg req;
+	struct rte_mp_reply rep;
+	struct timespec ts = { .tv_sec = 1 };
+	struct timespec short_ts = { .tv_nsec = 300 * 1000 * 1000 };
+	int i, ret;
+
+	mz = rte_memzone_lookup(MZ_NAME);
+	if (mz == NULL)
+		rte_exit(EXIT_FAILURE, &quot;memzone &#x27;%s&#x27; not found\n&quot;, MZ_NAME);
+	sh = mz-&gt;addr;
+
+	printf(&quot;[S] pid %d memzone &#x27;%s&#x27; va=%p (primary stored %p) -&gt; %s\n&quot;,
+	       getpid(), mz-&gt;name, mz-&gt;addr, sh-&gt;self,
+	       mz-&gt;addr == sh-&gt;self ? &quot;SAME address&quot; : &quot;DIFFERENT address&quot;);
+	printf(&quot;[S] text: &#x27;%s&#x27;\n&quot;, sh-&gt;text);
+	/* A pointer into DPDK memory works as-is in the secondary: */
+	printf(&quot;[S] dpdk_buf %p -&gt; &#x27;%s&#x27;\n&quot;, sh-&gt;dpdk_buf, (char *)sh-&gt;dpdk_buf);
+	/* A malloc() pointer is only meaningful in the primary: do not touch it. */
+	printf(&quot;[S] heap_buf %p is primary-private heap memory (not dereferenced)\n&quot;,
+	       sh-&gt;heap_buf);
+	printf(&quot;[S] &amp;on_ping here=%p, primary stored %p -&gt; %s\n&quot;,
+	       (void *)on_ping, sh-&gt;func,
+	       (void *)on_ping == sh-&gt;func ? &quot;same (no ASLR?)&quot; :
+	       &quot;DIFFERENT: function pointers are not shareable&quot;);
+	printf(&quot;[S] primary alive: %d\n&quot;, rte_eal_primary_proc_alive(NULL));
+</code></pre>
+    </div>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt (section 1, secondary)</span></div>
+<pre><span class="prompt">$ </span><span class="cmd">./mp_ipc -l 1 --no-pci --file-prefix=ch16-ipc --proc-type=auto</span>
+<span class="hl">EAL: Auto-detected process type: SECONDARY</span>
+<span class="dim">EAL: Multi-process socket /var/run/dpdk/ch16-ipc/mp_socket_4059_279a4895970</span>
+<span class="dim">EAL: Selected IOVA mode &#x27;PA&#x27;</span>
+<span class="hl">[S] pid 4059 memzone &#x27;ch16_shared&#x27; va=0x1041fdf00 (primary stored 0x1041fdf00) -&gt; SAME address</span>
+[S] text: &#x27;written by primary pid 4038&#x27;
+[S] dpdk_buf 0x1041fde40 -&gt; &#x27;rte_malloc buffer of the primary&#x27;
+[S] heap_buf 0x555b545d01f0 is primary-private heap memory (not dereferenced)
+<span class="hl">[S] &amp;on_ping here=0x55e4f33d8e20, primary stored 0x555b3b8f5e20 -&gt; DIFFERENT: function pointers are not shareable</span>
+[S] primary alive: 1</pre>
+    </div>
+    <p class="output-caption">The memzone is at <code>0x1041fdf00</code> in both processes, and the pointer the primary stored in it is equal to the address the secondary got from the lookup. The <code>rte_malloc</code> buffer reads fine. The function pointer differs by more than 2 GB: same binary, but each process loaded it at a random address. The IOVA mode is <code>PA</code> because these are real hugepages (ch4).</p>
+
+    <h3 id="rules">The rules for a working group</h3>
+    <ul>
+      <li><strong>Hugepages.</strong> A primary started with <code>--no-huge</code> or <code>--in-memory</code> keeps its memory private, so no secondary can attach. Tools like <code>dpdk-dumpcap</code> then fail with <code>EAL init failed: is primary process running?</code>. Primaries that tools should attach to need real hugepages (here <code>-m 64</code>).</li>
+      <li><strong>Same prefix, same version.</strong> The same <code>--file-prefix</code> and the same DPDK release (the shared structures have no version field you can rely on). The same binary is not required (dumpcap is a different program) but function pointers only make sense within one binary.</li>
+      <li><strong>Same memory options.</strong> If the primary used <code>--legacy-mem</code> or <code>--single-file-segments</code>, every secondary must too. Options such as <code>-m</code> are ignored by a secondary: it uses what the primary reserved, and asks the primary (over IPC) if it needs more.</li>
+      <li><strong>Distinct lcores.</strong> No two processes of a group may use the same lcore id.</li>
+      <li><strong>Primary first, primary last.</strong> A secondary cannot start without a primary, and cannot survive the primary in any useful way (section 6).</li>
+    </ul>
+
+    <!-- ============================================================ 4 -->
+    <h2 id="ipc"><span class="sec-num">4</span>Talking between processes: rte_mp IPC</h2>
+    <p>Shared memory moves data. Sometimes you also need to <em>tell</em> another process something: "attach this device", "start capturing on port 0", "please answer this question". The EAL has a small message API for that, <code>rte_mp</code>, declared in <span class="src-path">lib/eal/include/rte_eal.h</span> and implemented in <span class="src-path">lib/eal/common/eal_common_proc.c</span>. It is built on unix datagram sockets in the runtime directory, it is not meant for the fast path, and it has three kinds of traffic:</p>
+    <div class="table-wrap">
+      <table class="compact">
+        <thead><tr><th>Call</th><th>Kind</th><th>Waits?</th><th>Reply</th></tr></thead>
+        <tbody>
+          <tr><td><code>rte_mp_sendmsg(&amp;msg)</code></td><td>message</td><td>no</td><td>none; best effort notification</td></tr>
+          <tr><td><code>rte_mp_request_sync(&amp;req, &amp;reply, &amp;ts)</code></td><td>request</td><td>yes, up to <code>ts</code></td><td>in <code>reply.msgs[]</code>; <strong>the caller must <code>free(reply.msgs)</code></strong></td></tr>
+          <tr><td><code>rte_mp_request_async(&amp;req, &amp;ts, clb)</code></td><td>request</td><td>no</td><td><code>clb(request, reply)</code> runs later; the EAL frees the replies</td></tr>
+          <tr><td><code>rte_mp_reply(&amp;msg, peer)</code></td><td>reply</td><td>no</td><td>answers one request; <code>peer</code> comes from the callback</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>The direction is fixed: anything a <strong>secondary</strong> sends goes to the primary only; anything the <strong>primary</strong> sends goes to <em>all</em> secondaries. There is no secondary-to-secondary or primary-to-one-secondary path (except <code>rte_mp_reply()</code>, which answers a specific request). On the receiving side you register a named callback:</p>
+    <pre><code class="language-c">typedef int (*rte_mp_t)(const struct rte_mp_msg *msg, const void *peer);
+int  rte_mp_action_register(const char *name, rte_mp_t action);
+void rte_mp_action_unregister(const char *name);
+
+struct rte_mp_msg {
+	char name[RTE_MP_MAX_NAME_LEN];                /* 64: must match the action name   */
+	int len_param;
+	int num_fds;                                   /* file descriptors travel too      */
+	alignas(8) uint8_t param[RTE_MP_MAX_PARAM_LEN]; /* 256 bytes of payload             */
+	int fds[RTE_MP_MAX_FD_NUM];                    /* 253 in the 26.11 header          */
+};
+struct rte_mp_reply { int nb_sent; int nb_received; struct rte_mp_msg *msgs; };</code></pre>
+    <p>The callbacks run in a dedicated control thread (<code>dpdk-mp-msg</code>), not on an lcore, and they have strict rules (the header and the programmer's guide repeat them):</p>
+    <ul>
+      <li><strong>Always reply to a request</strong>, even on error. Returning a negative value does not send anything; the requester simply waits until its timeout.</li>
+      <li><strong>No memory allocation</strong> in DPDK memory and no new synchronous requests inside a callback: the memory subsystem itself uses IPC, so this can deadlock. The IPC thread is single-threaded, so a request sent from inside a callback can never be answered.</li>
+      <li><strong>Keep it short.</strong> Long work goes to another thread. <code>lib/pdump</code> shows the pattern: its primary-side callback copies the request and calls <code>rte_eal_alarm_set(1, __pdump_request, bundle)</code>, so the real work (and a broadcast to the other secondaries) happens in the interrupt thread (<span class="src-path">lib/pdump/rte_pdump.c</span>, <code>pdump_handle_secondary_request()</code>).</li>
+    </ul>
+
+    <div class="widget" id="w-ipc">
+      <div class="widget-head"><span class="widget-title">rte_mp message sequences</span><span class="badge">predict, then step</span></div>
+      <div class="widget-body">
+        <div class="seg-btns" role="group" aria-label="Scenario">
+          <button class="btn small" type="button" data-scn="sync">sync request</button>
+          <button class="btn small" type="button" data-scn="timeout">no handler: timeout</button>
+          <button class="btn small" type="button" data-scn="bcast">primary broadcast</button>
+          <button class="btn small" type="button" data-scn="async">async request</button>
+        </div>
+        <div class="ipc-stage scroll-x ch16-wide"></div>
+      </div>
+    </div>
+
+    <p>Here is the primary's callback from <code>mp_ipc.c</code> and the requests the secondary made. Note <code>peer</code>: an opaque value (in practice the requester's socket path) that you pass straight to <code>rte_mp_reply()</code>.</p>
+    <div class="code-block">
+      <div class="code-head"><span class="file">code/mp_ipc.c (primary callback)</span><span class="lang">C</span></div>
+<pre data-lines data-start="66" data-hl="78-79"><code class="language-c">/* ---- IPC callbacks run in the &quot;dpdk-mp-msg&quot; control thread, not on an
+ * lcore. Keep them short, do not malloc, and always reply to a request. */
+static int on_ping(const struct rte_mp_msg *msg, const void *peer)
+{
+	struct rte_mp_msg reply;
+	uint32_t n = rte_atomic_fetch_add_explicit(&amp;sh-&gt;pings, 1,
+			rte_memory_order_relaxed) + 1;
+
+	memset(&amp;reply, 0, sizeof(reply));
+	snprintf(reply.name, sizeof(reply.name), &quot;%s&quot;, ACT_PING);
+	reply.len_param = snprintf((char *)reply.param, sizeof(reply.param),
+			&quot;pong #%u to &#x27;%.*s&#x27; from primary pid %d&quot;, n,
+			msg-&gt;len_param, (const char *)msg-&gt;param, getpid()) + 1;
+	return rte_mp_reply(&amp;reply, peer);   /* peer = requester&#x27;s socket path */
+}</code></pre>
+<pre data-lines data-start="200" data-hl="206-207,210,219,226"><code class="language-c">	/* 1) synchronous request to the primary (unicast) */
+	for (i = 0; i &lt; 2; i++) {
+		memset(&amp;req, 0, sizeof(req));
+		snprintf(req.name, sizeof(req.name), &quot;%s&quot;, ACT_PING);
+		req.len_param = snprintf((char *)req.param, sizeof(req.param),
+				&quot;ping %d&quot;, i) + 1;
+		ret = rte_mp_request_sync(&amp;req, &amp;rep, &amp;ts);
+		if (ret &lt; 0) {
+			/* rte_errno is only meaningful when the call failed */
+			printf(&quot;[S] request failed: %s\n&quot;, rte_strerror(rte_errno));
+		} else if (rep.nb_received != 1) {
+			/* call succeeded but the reply is missing */
+			printf(&quot;[S] request &#x27;%s&#x27;: nb_sent=%d nb_received=%d (no reply)\n&quot;,
+			       ACT_PING, rep.nb_sent, rep.nb_received);
+		} else {
+			printf(&quot;[S] request &#x27;%s&#x27;: nb_sent=%d nb_received=%d reply=&#x27;%s&#x27;\n&quot;,
+			       ACT_PING, rep.nb_sent, rep.nb_received,
+			       (char *)rep.msgs[0].param);
+		}
+		free(rep.msgs);   /* the caller always owns reply.msgs (may be NULL) */
+	}
+
+	/* 2) a request nobody answers: the primary logs &quot;Cannot find action&quot;
+	 * and never replies, so we wait the full timeout. */
+	memset(&amp;req, 0, sizeof(req));
+	snprintf(req.name, sizeof(req.name), &quot;%s&quot;, ACT_NOBODY);
+	if (rte_mp_request_sync(&amp;req, &amp;rep, &amp;short_ts) &lt; 0)
+		printf(&quot;[S] request &#x27;%s&#x27;: rte_errno=%d (%s), nb_sent=%d nb_received=%d\n&quot;,
+		       ACT_NOBODY, rte_errno, rte_strerror(rte_errno),
+		       rep.nb_sent, rep.nb_received);
+	free(rep.msgs);   /* NULL here, free(NULL) is fine */</code></pre>
+    </div>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt (section 1, rest)</span></div>
+<pre><span class="hl">[S] request &#x27;ch16_ping&#x27;: nb_sent=1 nb_received=1 reply=&#x27;pong #1 to &#x27;ping 0&#x27; from primary pid 4038&#x27;</span>
+<span class="hl">[S] request &#x27;ch16_ping&#x27;: nb_sent=1 nb_received=1 reply=&#x27;pong #2 to &#x27;ping 1&#x27; from primary pid 4038&#x27;</span>
+<span class="err">EAL: Fail to recv reply for request /var/run/dpdk/ch16-ipc/mp_socket:ch16_nobody</span>
+<span class="err">[S] request &#x27;ch16_nobody&#x27;: rte_errno=110 (Connection timed out), nb_sent=1 nb_received=0</span>
+[S] got broadcast &#x27;ch16_bye&#x27;: primary is shutting down
+[S] done
+<span class="dim">--- primary output:</span>
+<span class="dim">EAL: Multi-process socket /var/run/dpdk/ch16-ipc/mp_socket</span>
+<span class="dim">EAL: Selected IOVA mode &#x27;PA&#x27;</span>
+[P] pid 4038 memzone &#x27;ch16_shared&#x27; va=0x1041fdf00 iova=0x11e1fdf00 len=128
+[P] dpdk_buf=0x1041fde40 heap_buf=0x555b545d01f0 &amp;on_ping=0x555b3b8f5e20
+[P] action &#x27;ch16_ping&#x27; registered, waiting for a secondary...
+<span class="err">EAL: Cannot find action: ch16_nobody</span>
+[P] memzone text now: &#x27;overwritten by secondary pid 4059&#x27;
+<span class="hl">[P] broadcast &#x27;ch16_bye&#x27;: nb_sent=1 nb_received=1</span>
+[P]   reply 0: bye from secondary pid 4059
+[P] served 2 ping(s), exiting
+<span class="prompt">$ </span><span class="cmd">ls /dev/hugepages | grep -c ch16-ipcmap_   # after a CLEAN exit</span>
+32</pre>
+    </div>
+    <p class="output-caption">Two requests answered (<code>nb_sent=1 nb_received=1</code>). The request to <code>"ch16_nobody"</code> costs the full 300 ms timeout and ends with <code>rte_errno=110</code>; the primary only logs <code>Cannot find action</code>. The primary's broadcast reached the one secondary. Note the last line: the hugepage files are still there after a <em>clean</em> exit (section 8).</p>
+
+    <!-- ============================================================ 5 -->
+    <h2 id="pipeline"><span class="sec-num">5</span>A pipeline across two processes</h2>
+    <p>IPC is for control. For data, processes share rings and mempools exactly as lcores did in ch5 and ch6. <code>mp_pipeline.c</code> is the client-server model in miniature: the primary creates the pool <code>"ch16_pool"</code> (4095 mbufs, cache 64), an SP/SC ring <code>"ch16_ring"</code> and a control memzone, and produces mbufs that carry a sequence number. The secondary finds all three by name, consumes, checks the sequence and frees the mbufs, which go back into the <em>same</em> pool the primary allocates from.</p>
+    <div class="code-block">
+      <div class="code-head"><span class="file">code/mp_pipeline.c (secondary loop)</span><span class="lang">C</span></div>
+<pre data-lines data-start="141" data-hl="143-145,165,178,184,207"><code class="language-c">static void run_secondary(double secs, int leak)
+{
+	struct rte_mempool *mp = rte_mempool_lookup(POOL_NAME);
+	struct rte_ring *r = rte_ring_lookup(RING_NAME);
+	const struct rte_memzone *mz = rte_memzone_lookup(CTL_NAME);
+	struct ctl *c;
+	struct rte_mbuf *m[BURST];
+	uint64_t hz = rte_get_tsc_hz(), now;
+	uint64_t start = rte_get_tsc_cycles(), next = start + hz;
+	uint64_t check = start + hz / 10, end = start + (uint64_t)(secs * hz);
+	uint64_t got = 0, expect = UINT64_MAX, gaps = 0;
+	unsigned int i, n;
+	int primary_gone = 0;
+
+	if (mp == NULL || r == NULL || mz == NULL)
+		rte_exit(EXIT_FAILURE, &quot;lookup failed (is the primary running?)\n&quot;);
+	c = mz-&gt;addr;
+	printf(&quot;[S] pid %d found pool=%p ring=%p ctl=%p (same addresses as the primary)\n&quot;,
+	       getpid(), (void *)mp, (void *)r, (void *)c);
+	fflush(stdout);
+	rte_atomic_fetch_add_explicit(&amp;c-&gt;consumers, 1, rte_memory_order_acq_rel);
+
+	while ((now = rte_get_tsc_cycles()) &lt; end &amp;&amp;
+	       !rte_atomic_load_explicit(&amp;c-&gt;stop, rte_memory_order_acquire)) {
+		n = rte_ring_dequeue_burst(r, (void **)m, BURST, NULL);
+		for (i = 0; i &lt; n; i++) {
+			uint64_t s = *rte_pktmbuf_mtod(m[i], uint64_t *);
+			if (expect != UINT64_MAX &amp;&amp; s != expect)
+				gaps++;
+			expect = s + 1;
+		}
+		if (n &gt; 0) {
+			got += n;
+			if (leak &amp;&amp; got &gt; 1000) {   /* keep this burst and walk away */
+				printf(&quot;[S] leak mode: exiting while holding %u mbufs\n&quot;, n);
+				break;
+			}
+			rte_pktmbuf_free_bulk(m, n);   /* back into the shared pool */
+			rte_atomic_fetch_add_explicit(&amp;c-&gt;consumed, n,
+						      rte_memory_order_relaxed);
+		}
+		if (now &gt;= check) {                /* is the primary still there? */
+			check = now + hz / 10;
+			if (!rte_eal_primary_proc_alive(NULL)) {
+				primary_gone = 1;
+				break;
+			}
+		}
+		if (now &gt;= next) {
+			next += hz;
+			printf(&quot;[S] consumed=%&quot; PRIu64 &quot; seq_gaps=%&quot; PRIu64 &quot;\n&quot;, got, gaps);
+			fflush(stdout);
+		}
+	}
+	if (primary_gone) {
+		printf(&quot;[S] PRIMARY IS GONE (rte_eal_primary_proc_alive()=0): stopping.&quot;
+		       &quot; consumed=%&quot; PRIu64 &quot;, ring still holds %u mbufs\n&quot;,
+		       got, rte_ring_count(r));
+		printf(&quot;[S] shared memory is still mapped here, but nobody can &quot;
+		       &quot;re-create the group: exit and restart everything\n&quot;);
+	} else {
+		printf(&quot;[S] stopping: consumed=%&quot; PRIu64 &quot; seq_gaps=%&quot; PRIu64 &quot;\n&quot;,
+		       got, gaps);
+	}
+	/* Our lcore&#x27;s mempool cache lives in the SHARED pool: flush it so the
+	 * next process does not find mbufs parked in a cache slot nobody uses. */
+	rte_mempool_cache_flush(rte_mempool_default_cache(mp, rte_lcore_id()), mp);
+	rte_atomic_fetch_sub_explicit(&amp;c-&gt;consumers, 1, rte_memory_order_acq_rel);
+	fflush(stdout);
+}</code></pre>
+    </div>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt (section 2)</span></div>
+<pre><span class="prompt">$ </span><span class="cmd">./mp_pipeline -l 0 -m 64 --no-pci --file-prefix=ch16-pipe --proc-type=primary -- 4 &amp;</span>
+<span class="prompt">$ </span><span class="cmd">./mp_pipeline -l 1 --no-pci --file-prefix=ch16-pipe --proc-type=secondary -- 2.5</span>
+<span class="dim">EAL: Multi-process socket /var/run/dpdk/ch16-pipe/mp_socket_4078_27aaacbb2b2</span>
+<span class="dim">EAL: Selected IOVA mode &#x27;PA&#x27;</span>
+[S] pid 4078 found pool=0x1041e9d80 ring=0x10389dd00 ctl=0x10389dc40 (same addresses as the primary)
+[S] consumed=26924327 seq_gaps=0
+[S] consumed=52817855 seq_gaps=0
+[S] stopping: consumed=66608519 seq_gaps=0
+<span class="dim">--- primary output:</span>
+<span class="dim">EAL: Multi-process socket /var/run/dpdk/ch16-pipe/mp_socket</span>
+<span class="dim">EAL: Selected IOVA mode &#x27;PA&#x27;</span>
+[P] pid 4070 created pool=0x1041e9d80 ring=0x10389dd00 ctl=0x10389dc40, producing for 4 s
+[P] produced=2807568 ring_count=160 consumers=1
+[P] produced=29942275 ring_count=192 consumers=1
+[P] produced=55905501 ring_count=192 consumers=1
+[P] done: produced=66609542 consumed=66608519 drained_from_ring=1023 ring_full_events=13635
+[P] pool &#x27;ch16_pool&#x27;: size=4095 avail=4095 in_use=0
+<span class="hl">[P] RESULT: no mbufs leaked</span></pre>
+    </div>
+    <p class="output-caption">Same addresses for pool, ring and control block. About 26 million mbufs per second crossed from one process to the other with no sequence gaps (a software ring between two cores of this VM; there is no copy, only pointers move). At the end the primary drained the ring and the pool is whole: <code>in_use=0</code>.</p>
+
+    <h3 id="restart">Restarting a secondary without leaks</h3>
+    <p>A secondary can come and go while the primary runs. To leave nothing behind it must (1) free every mbuf it dequeued, and (2) flush <em>its lcore's mempool cache</em>, because that cache lives in the shared pool structure: mbufs parked there stay "available" to the counter but are usable only by whoever runs on that lcore id next. Line 207 above does that with <code>rte_mempool_cache_flush()</code>. Exercise 1 restarts the secondary three times, then once in "leak" mode where it walks away holding one burst:</p>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt (section 4, solutions/restart_check.sh)</span></div>
+<pre><span class="dim">=== 4. Exercise 1 solution: restart the secondary, check for leaks ===</span>
+<span class="dim">--- round: secondary restarts, mode=clean ---</span>
+<span class="prompt">$ </span><span class="cmd">./mp_pipeline -l 1 --no-pci --file-prefix=ch16-restart --proc-type=secondary -- 0.8    # run 1</span>
+[S] pid 4155 found pool=0x1041e9d80 ring=0x10389dc40 ctl=0x10389db80 (same addresses as the primary)
+[S] stopping: consumed=21261843 seq_gaps=0
+<span class="prompt">$ </span><span class="cmd">./mp_pipeline -l 1 --no-pci --file-prefix=ch16-restart --proc-type=secondary -- 0.8    # run 2</span>
+[S] pid 4163 found pool=0x1041e9d80 ring=0x10389dc40 ctl=0x10389db80 (same addresses as the primary)
+[S] stopping: consumed=16857693 seq_gaps=0
+<span class="prompt">$ </span><span class="cmd">./mp_pipeline -l 1 --no-pci --file-prefix=ch16-restart --proc-type=secondary -- 0.8    # run 3</span>
+[S] pid 4171 found pool=0x1041e9d80 ring=0x10389dc40 ctl=0x10389db80 (same addresses as the primary)
+[S] stopping: consumed=23567386 seq_gaps=0
+[P] done: produced=61687945 consumed=61686922 drained_from_ring=1023 ring_full_events=24983
+[P] pool &#x27;ch16_pool&#x27;: size=4095 avail=4095 in_use=0
+<span class="hl">[P] RESULT: no mbufs leaked</span>
+<span class="dim">--- round: secondary restarts, mode=leak ---</span>
+<span class="prompt">$ </span><span class="cmd">./mp_pipeline -l 1 --no-pci --file-prefix=ch16-restart --proc-type=secondary -- 0.8    # run 1</span>
+[S] pid 4194 found pool=0x1041e9d80 ring=0x10389ddc0 ctl=0x10389dd00 (same addresses as the primary)
+[S] stopping: consumed=24945715 seq_gaps=0
+<span class="prompt">$ </span><span class="cmd">./mp_pipeline -l 1 --no-pci --file-prefix=ch16-restart --proc-type=secondary -- 0.8    # run 2</span>
+[S] pid 4202 found pool=0x1041e9d80 ring=0x10389ddc0 ctl=0x10389dd00 (same addresses as the primary)
+[S] stopping: consumed=22360095 seq_gaps=0
+<span class="prompt">$ </span><span class="cmd">./mp_pipeline -l 1 --no-pci --file-prefix=ch16-restart --proc-type=secondary -- 0.8 leak   # run 3</span>
+[S] pid 4210 found pool=0x1041e9d80 ring=0x10389ddc0 ctl=0x10389dd00 (same addresses as the primary)
+[S] leak mode: exiting while holding 32 mbufs
+[S] stopping: consumed=1024 seq_gaps=0
+[P] done: produced=47307857 consumed=47306802 drained_from_ring=1023 ring_full_events=31261
+[P] pool &#x27;ch16_pool&#x27;: size=4095 avail=4063 in_use=32
+<span class="err">[P] RESULT: LEAK of 32 mbufs (someone exited holding them)</span></pre>
+    </div>
+    <p class="output-caption">Three clean restarts: <code>in_use=0</code>. One dirty exit: exactly the burst it held (32 mbufs in this run) is gone for good. In a long-running system, every crash of such a secondary leaks a little more of the pool, so size pools with margin and monitor <code>in_use</code> (with <code>dpdk-proc-info --show-mempool</code>, section 13).</p>
+
+    <!-- ============================================================ 6 -->
+    <h2 id="primary-death"><span class="sec-num">6</span>When the primary dies</h2>
+    <p>The primary owns the group: the configuration lock, the device state, the IPC server socket and the interrupt thread. What happens to a secondary when it disappears? We started a producer and a consumer, then sent <code>SIGKILL</code> to the producer:</p>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt (section 3)</span></div>
+<pre><span class="prompt">$ </span><span class="cmd">./mp_pipeline -l 0 -m 64 --no-pci --file-prefix=ch16-kill --proc-type=primary -- 10 &amp;</span>
+<span class="prompt">$ </span><span class="cmd">./mp_pipeline -l 1 --no-pci --file-prefix=ch16-kill --proc-type=secondary -- 10 &amp;</span>
+<span class="prompt">$ </span><span class="cmd">kill -9 &lt;primary pid&gt;</span>
+<span class="dim">--- primary output (killed):</span>
+<span class="dim">EAL: Multi-process socket /var/run/dpdk/ch16-kill/mp_socket</span>
+<span class="dim">EAL: Selected IOVA mode &#x27;PA&#x27;</span>
+[P] pid 25997 created pool=0x1041e9d80 ring=0x10389dd00 ctl=0x10389dc40, producing for 10 s
+[P] produced=1874972 ring_count=32 consumers=1
+[P] produced=19942379 ring_count=192 consumers=1
+[P] produced=35697447 ring_count=128 consumers=1
+<span class="dim">--- secondary output:</span>
+<span class="dim">EAL: Multi-process socket /var/run/dpdk/ch16-kill/mp_socket_26003_2b7db814864c</span>
+<span class="dim">EAL: Selected IOVA mode &#x27;PA&#x27;</span>
+[S] pid 26003 found pool=0x1041e9d80 ring=0x10389dd00 ctl=0x10389dc40 (same addresses as the primary)
+[S] consumed=18203500 seq_gaps=0
+[S] consumed=34028327 seq_gaps=0
+<span class="hl">[S] PRIMARY IS GONE (rte_eal_primary_proc_alive()=0): stopping. consumed=37037479, ring still holds 0 mbufs</span>
+[S] shared memory is still mapped here, but nobody can re-create the group: exit and restart everything
+<span class="prompt">$ </span><span class="cmd">ls /dev/hugepages | grep -c ch16-killmap_   # left behind by the killed primary</span>
+32</pre>
+    </div>
+    <p class="output-caption">The secondary keeps running: its mappings of the hugepage files are still valid, so the ring and pool are still readable. Within 100 ms its <code>rte_eal_primary_proc_alive()</code> check saw that nobody holds the config lock any more, and it stopped. The killed primary left its 32 hugepage files behind.</p>
+    <p>The rules that follow:</p>
+    <ul>
+      <li><strong>A secondary cannot re-attach to a new primary.</strong> A new primary would re-create the configuration and its own memory; the old secondary's mappings point at the old files. The only safe recovery is to stop all secondaries and restart the whole group, primary first.</li>
+      <li><strong>Detect death, do not wait for a crash.</strong> Poll <code>rte_eal_primary_proc_alive(NULL)</code> from a secondary every few hundred milliseconds (NULL means "the config file of my prefix"). <code>dpdk-dumpcap</code> does exactly this from an alarm (<code>monitor_primary()</code> in <span class="src-path">app/dumpcap/main.c</span>) and exits with <code>Primary process is no longer active, exiting...</code>.</li>
+      <li><strong>Anything needing the primary now fails or hangs:</strong> IPC requests time out, hotplug fails, and memory allocation that needs new pages fails because only the primary may grow the heap.</li>
+    </ul>
+
+    <!-- ============================================================ 7 -->
+    <h2 id="hotplug"><span class="sec-num">7</span>Multi-process hotplug</h2>
+    <p>ch12 attached and detached devices at run time with <code>rte_dev_probe()</code> and <code>rte_dev_remove()</code>. In a group, a device must appear in every process, or a secondary would hold a port id that means nothing. The EAL synchronises it with IPC (<span class="src-path">doc/guides/prog_guide/device_hotplug.rst</span>, "Multi-process Synchronization"):</p>
+    <ul>
+      <li><strong>Started in a secondary:</strong> the secondary sends the request to the primary; the primary attaches locally, broadcasts to all other secondaries, waits for their replies, and answers the requester with success, or rolls everything back if anyone failed.</li>
+      <li><strong>Started in the primary:</strong> attach locally, broadcast, wait, roll back on failure. For removal the order is reversed: secondaries detach first, and the primary detaches only if they all succeeded.</li>
+    </ul>
+    <p>The prebuilt <code>dpdk-hotplug_mp</code> sample has a small command line. The secondary attaches <code>net_null5</code>; the primary, which never typed <code>attach</code>, lists it too:</p>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt (section 6)</span></div>
+<pre><span class="prompt">$ </span><span class="cmd">(commands: list at t=2,5,7 s) | $E/dpdk-hotplug_mp -l 0 -m 32 --no-pci --file-prefix=ch16-hp &amp;</span>
+<span class="prompt">$ </span><span class="cmd">(attach net_null5; list; detach net_null5; list) | $E/dpdk-hotplug_mp -l 1 --no-pci --proc-type=secondary --file-prefix=ch16-hp</span>
+<span class="dim">EAL: Multi-process socket /var/run/dpdk/ch16-hp/mp_socket_4266_2885b8c2920</span>
+<span class="dim">EAL: Selected IOVA mode &#x27;PA&#x27;</span>
+example&gt; attach net_null5
+attached device net_null5
+example&gt; list
+list all etherdev
+0	net_null5
+example&gt; detach net_null5
+detached device net_null5
+example&gt; list
+list all etherdev
+example&gt; quit
+detaching...
+<span class="dim">--- primary output:</span>
+<span class="dim">EAL: Multi-process socket /var/run/dpdk/ch16-hp/mp_socket</span>
+<span class="dim">EAL: Selected IOVA mode &#x27;PA&#x27;</span>
+example&gt; list
+list all etherdev
+example&gt; list
+list all etherdev
+0	net_null5
+example&gt; list
+list all etherdev
+example&gt; quit</pre>
+    </div>
+    <p class="output-caption">The primary's three <code>list</code> commands ran at about 2, 5 and 7 seconds: empty, then <code>0 net_null5</code> (attached by the secondary at about 2 s), then empty again after the secondary's <code>detach</code>. A <code>--vdev</code> given on a secondary's command line, in contrast, stays local to that secondary.</p>
+
+    <!-- ============================================================ 8 -->
+    <h2 id="errors"><span class="sec-num">8</span>Multi-process start-up errors and hugepage hygiene</h2>
+    <p><code>mp_errors.sh</code> provokes the common mistakes and records the exact messages. These rows extend the start-up error table of <a href="../13-observability-debugging/index.html#errors">ch13</a> (which collects ch4 and ch8 too).</p>
+    <div class="table-wrap">
+      <table class="compact errtab">
+        <thead><tr><th>Exact message</th><th>Cause</th><th>Fix</th></tr></thead>
+        <tbody>
+          <tr><td>EAL: Cannot open '/var/run/dpdk/ch16-err-none/config' for rte_mem_config<br>EAL: Cannot init config<br>rte_eal_init failed: Success</td><td>A secondary with no primary for that prefix (or a typo in <code>--file-prefix</code>). The final "Success" is a known quirk: <code>rte_errno</code> is not set on this path.</td><td>Start the primary first; check the prefix; use <code>--proc-type=auto</code> if either role is fine.</td></tr>
+          <tr><td>EAL: Failed to open shared memory!<br>EAL: Cannot get hugepage information.<br>EAL init failed: is primary process running?</td><td><code>dpdk-dumpcap</code> against a <code>--no-huge</code> primary: there is no shared memory to open. <code>dpdk-proc-info</code> prints the same two EAL lines and then <code>EAL: PANIC in main(): Cannot init EAL</code> with a stack trace.</td><td>Run the primary with hugepages (<code>-m 64</code> or more).</td></tr>
+          <tr><td>action_register: Operation not supported<br>EAL: Cannot open '.../ch16-err-inmem/config'</td><td><code>--in-memory</code> primary: no runtime files and IPC disabled, so <code>rte_mp_action_register()</code> returns <code>ENOTSUP</code> and secondaries cannot find a config.</td><td>Do not use <code>--in-memory</code> (or <code>--no-shconf</code>) for a primary that secondaries or tools must join. Check for <code>ENOTSUP</code> in libraries that use IPC.</td></tr>
+          <tr><td>(no message at all)</td><td>Two processes on the same lcore id (<code>-l 0</code> twice). They share per-lcore mempool caches without locking, and the busy loops share one CPU.</td><td>Give every process of a group a distinct <code>-l</code> list.</td></tr>
+          <tr><td>EAL: Auto-detected process type: PRIMARY<br>EAL: Cannot allocate memzone list<br>EAL: Cannot init memzone</td><td>A second primary in a group: the real primary lost its config lock (here because it called <code>rte_eal_primary_proc_alive()</code>), or a new primary was started while processes of the old group (the primary that lost its lock, or secondaries of a dead primary) still hold the shared fbarray files locked.</td><td>Never close a descriptor of <code>config</code> in the primary; one primary per prefix.</td></tr>
+          <tr><td>EAL: Cannot create lock on '/var/run/dpdk/ch16-err-two/config'. Is another primary process running?<br>EAL: Cannot init config</td><td>An explicit second <code>--proc-type=primary</code> while the real primary still holds its lock (E6; the check is in <code>rte_eal_config_create()</code>, <span class="src-path">lib/eal/linux/eal.c</span>).</td><td>Use <code>--proc-type=secondary</code> or a different prefix.</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>The silent cases are the dangerous ones. Here is what E4 and E5 looked like:</p>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt (section 11, E4 to E6)</span></div>
+<pre><span class="dim">=== E4. Primary and secondary both on lcore 0 (overlapping -l) ===</span>
+No error is printed. The race on the shared per-lcore mempool cache is
+timing dependent, so we try 3 times and print what each attempt saw.
+[exit status 0]
+attempt 1: secondary: [S] stopping: consumed=14401827 seq_gaps=0
+attempt 1: primary:   [P] pool &#x27;ch16_pool&#x27;: size=4095 avail=4095 in_use=0
+[exit status 0]
+attempt 2: secondary: [S] stopping: consumed=14595877 seq_gaps=0
+attempt 2: primary:   [P] pool &#x27;ch16_pool&#x27;: size=4095 avail=4095 in_use=0
+[exit status 0]
+attempt 3: secondary: [S] stopping: consumed=14862176 seq_gaps=0
+attempt 3: primary:   [P] pool &#x27;ch16_pool&#x27;: size=4095 avail=4095 in_use=0
+(the same run with the secondary on -l 1 always reports seq_gaps=0)
+
+<span class="dim">=== E5. The primary loses its config lock, --proc-type=auto becomes a 2nd primary ===</span>
+<span class="prompt">$ </span><span class="cmd">./mp_ipc -l 1 --no-pci --file-prefix=ch16-err-lock --proc-type=auto</span>
+<span class="err">EAL: Auto-detected process type: PRIMARY</span>
+<span class="dim">EAL: Multi-process socket /var/run/dpdk/ch16-err-lock/mp_socket</span>
+<span class="dim">EAL: Selected IOVA mode &#x27;PA&#x27;</span>
+<span class="err">EAL: Cannot allocate memzone list</span>
+<span class="err">EAL: Cannot init memzone</span>
+<span class="err">rte_eal_init failed: No such device</span>
+<span class="err">[exit status 1]</span>
+a correct --proc-type=secondary now, against the damaged runtime files:
+<span class="prompt">$ </span><span class="cmd">./mp_ipc -l 2 --no-pci --file-prefix=ch16-err-lock --proc-type=secondary</span>
+<span class="err">[exit status 124]</span>
+<span class="err">(exit status 124 = killed by timeout: the secondary hung while attaching)</span>
+primary output:
+<span class="dim">EAL: Multi-process socket /var/run/dpdk/ch16-err-lock/mp_socket</span>
+<span class="dim">EAL: Selected IOVA mode &#x27;PA&#x27;</span>
+[P] pid 5626 memzone &#x27;ch16_shared&#x27; va=0x1041fdf00 iova=0x11dffdf00 len=128
+[P] dpdk_buf=0x1041fde40 heap_buf=0x55f8fee63380 &amp;on_ping=0x55f8cc425e20
+[P] lockbug: rte_eal_primary_proc_alive() in the primary returned 0 and released our config lock
+[P] action &#x27;ch16_ping&#x27; registered, waiting for a secondary...
+
+<span class="dim">=== E6. Two explicit primaries with one prefix ===</span>
+<span class="prompt">$ </span><span class="cmd">./mp_ipc -l 1 -m 64 --no-pci --file-prefix=ch16-err-two --proc-type=primary</span>
+<span class="err">EAL: Cannot create lock on &#x27;/var/run/dpdk/ch16-err-two/config&#x27;. Is another primary process running?</span>
+<span class="err">EAL: Cannot init config</span>
+<span class="err">rte_eal_init failed: Success</span>
+<span class="err">[exit status 1]</span>
+
+<span class="dim">=== Hugepage hygiene ===</span>
+hugepage files left by ch16-err-* runs before cleanup: 32
+</pre>
+    </div>
+    <p class="output-caption">E4: no error, but each secondary consumed only about 14.5 million mbufs in 1.8 s, about a third of the rate with separate lcores, because both busy loops share CPU 0. The cache race needs an unlucky preemption: in this run all three attempts finished with <code>seq_gaps=0</code>, but while writing the chapter we saw 19 865 and 6 713 sequence gaps in 2 of 14 attempts. A bug that shows up once in seven runs is the worst kind. E5: the auto process wrongly became a primary and failed; a correct secondary started after it hung until <code>timeout</code> killed it. E6: an explicit second primary is refused cleanly, because the first one still holds its lock.</p>
+
+    <h3 id="hygiene">Hugepage hygiene</h3>
+    <p>Look again at the counts in the outputs: 32 hugepage files after a <em>clean</em> exit of <code>mp_ipc</code>, 32 after the <code>SIGKILL</code>, 32 after testpmd stopped by <code>SIGINT</code>. By default (<code>--huge-unlink=existing</code>) DPDK removes stale files of its own prefix when a primary <em>starts</em>, not when it exits, because secondaries may still need to map them. On a dedicated server that is fine. On a shared machine (like this VM, where 1024 pages are shared by many processes) every forgotten prefix pins 64 MB until someone deletes the files. So:</p>
+    <ul>
+      <li>give every group a prefix you can recognise, and remove <code>/dev/hugepages/&lt;prefix&gt;map_*</code> and <code>/run/dpdk/&lt;prefix&gt;</code> when the group is finished (all our scripts do this in a <code>trap</code>);</li>
+      <li>never delete the files of a group that is still running: the processes keep their mappings, but a new secondary can no longer attach;</li>
+      <li><code>--huge-unlink=always</code> leaves no files at all, which also means <em>no multi-process support</em>.</li>
+    </ul>
+
+    <!-- ============================================================ 9 -->
+    <h2 id="capture"><span class="sec-num">9</span>Packet capture: how pdump works</h2>
+    <p>Now the most common reason you will meet a secondary process. To capture packets on a DPDK port, something must copy them <em>inside the process that receives them</em>, because nobody else ever sees them. The capture framework splits the job:</p>
+    <ul>
+      <li><strong>In the primary</strong> (your application): <code>rte_pdump_init()</code>, called once after <code>rte_eal_init()</code>. It registers the IPC action <code>"mp_pdump"</code> and reserves a statistics memzone. Nothing else happens until someone asks. testpmd calls it; your own application must too if you want to capture from it (<span class="src-path">lib/pdump/rte_pdump.h</span>).</li>
+      <li><strong>In the capture tool</strong> (a secondary, normally <code>dpdk-dumpcap</code>): it creates a ring and a mempool <em>in the shared memory</em>, compiles the filter, and sends an "enable" request through IPC. The request carries raw pointers to the ring, the pool and the BPF program, which is only possible because addresses are identical in every process.</li>
+      <li><strong>Back in the primary</strong>: the alarm thread installs Rx and Tx burst callbacks (ch12, <a href="../12-port-control-stats-events/index.html#burst-cb">burst callbacks</a>) on the requested ports and queues. From now on every <code>rte_eth_rx_burst()</code> and <code>rte_eth_tx_burst()</code> on those queues runs the filter on each packet, copies the matching ones with <code>rte_pcapng_copy()</code> into mbufs from the tool's pool, and enqueues them on the tool's ring.</li>
+      <li><strong>In the tool</strong>: a loop dequeues from the ring and writes pcapng blocks to a file with <code>rte_pcapng_write_packets()</code>. On exit it sends "disable", writes the statistics block and closes the file.</li>
+    </ul>
+
+    <figure class="diagram">
+      <div class="scroll-x ch16-wide">
+      <svg viewBox="0 0 760 270" role="img" aria-labelledby="f-pdump-t">
+        <title id="f-pdump-t">Control path of a capture: dumpcap creates ring and pool, sends an enable request with pointers, the primary installs burst callbacks</title>
+        <rect class="svg-box c7" x="10" y="10" width="340" height="250"/>
+        <text class="svg-title" x="24" y="32">primary: your app (or testpmd)</text>
+        <rect class="svg-box c7" x="410" y="10" width="340" height="250"/>
+        <text class="svg-title" x="424" y="32">secondary: dpdk-dumpcap</text>
+        <rect class="svg-box c2" x="430" y="48" width="300" height="46"/>
+        <text class="svg-label small" x="442" y="66">1. rte_ring_create("dumpcap-&lt;pid&gt;", 2048)</text>
+        <text class="svg-label small" x="442" y="84">    rte_pktmbuf_pool_create_by_ops("capture_&lt;pid&gt;")</text>
+        <rect class="svg-box c5" x="430" y="104" width="300" height="46"/>
+        <text class="svg-label small" x="442" y="122">2. pcap_compile() -&gt; rte_bpf_convert()</text>
+        <text class="svg-label small" x="442" y="140">    cBPF -&gt; eBPF prm (rte_zmalloc, shared)</text>
+        <rect class="svg-box c6" x="430" y="160" width="300" height="54"/>
+        <text class="svg-label small" x="442" y="176">3. rte_pdump_enable_bpf(port,</text>
+        <text class="svg-label small" x="442" y="191">    ALL_QUEUES, RXTX|PCAPNG, snaplen,</text>
+        <text class="svg-label small" x="442" y="206">    ring*, mp*, prm*)  -&gt; IPC "mp_pdump"</text>
+        <path class="svg-arrow c6" d="M428,184 L322,110"/>
+        <text class="svg-label small" x="380" y="100" text-anchor="middle">pointers,</text>
+        <text class="svg-label small" x="380" y="114" text-anchor="middle">not data</text>
+        <rect class="svg-box c6" x="30" y="48" width="290" height="46"/>
+        <text class="svg-label small" x="42" y="66">4. "mp_pdump" handler (IPC thread)</text>
+        <text class="svg-label small" x="42" y="84">    copies request, rte_eal_alarm_set(1 us)</text>
+        <rect class="svg-box c1" x="30" y="104" width="290" height="46"/>
+        <text class="svg-label small" x="42" y="122">5. alarm thread: rte_bpf_load(prm),</text>
+        <text class="svg-label small" x="42" y="140">    rte_eth_add_rx/tx_callback(pdump_rx/tx)</text>
+        <rect class="svg-box c3" x="30" y="160" width="290" height="46"/>
+        <text class="svg-label small" x="42" y="178">6. every burst: BPF filter, rte_pcapng_copy,</text>
+        <text class="svg-label small" x="42" y="196">    rte_ring_enqueue_burst(ring)</text>
+        <path class="svg-arrow c3" d="M322,196 L428,236"/>
+        <rect class="svg-box c3" x="430" y="222" width="300" height="30"/>
+        <text class="svg-label small" x="442" y="241">7. dequeue, rte_pcapng_write_packets(), free</text>
+        <path class="svg-arrow c6" d="M175,94 L175,102"/>
+        <path class="svg-arrow c1" d="M175,150 L175,158"/>
+        <text class="svg-label small muted" x="24" y="232">the primary also forwards the request to all</text>
+        <text class="svg-label small muted" x="24" y="248">other secondaries (they may be polling too)</text>
+      </svg>
+      </div>
+      <figcaption><span class="fig-num"></span>The control path. Step 3 only works because the ring, the pool and the filter program sit in shared memory at the same address in both processes. Step 4 hands the work to the alarm thread because an IPC callback must not send another request (the primary forwards the request to other secondaries).</figcaption>
+    </figure>
+
+    <p>The fast-path part lives in <code>pdump_copy_burst()</code> (<span class="src-path">lib/pdump/rte_pdump.c</span>). Shortened, it is:</p>
+    <pre><code class="language-c">/* runs inside rte_eth_rx_burst()/rte_eth_tx_burst() of the PRIMARY, per burst */
+if (cbs-&gt;filter)
+	rte_bpf_exec_burst(cbs-&gt;filter, (void **)pkts, rcs, nb_pkts);  /* interpreter */
+for (i = 0; i &lt; nb_pkts; i++) {
+	if (cbs-&gt;filter &amp;&amp; rcs[i] == 0) { stats-&gt;filtered++; continue; }
+	p = rte_pcapng_copy(port_id, queue_id, pkts[i], mp, cbs-&gt;snaplen, direction, NULL);
+	if (p == NULL) stats-&gt;nombuf++;          /* the tool's pool is empty   */
+	else dup_bufs[d_pkts++] = p;
+}
+stats-&gt;accepted += d_pkts;
+ring_enq = rte_ring_enqueue_burst(ring, (void *)dup_bufs, d_pkts, NULL);
+if (ring_enq &lt; d_pkts) {                  /* the tool is not keeping up */
+	stats-&gt;ringfull += d_pkts - ring_enq;
+	rte_pktmbuf_free_bulk(&amp;dup_bufs[ring_enq], d_pkts - ring_enq);
+}</code></pre>
+    <p>Five things to notice: the filter runs for <em>every</em> packet, matching or not; it runs in the BPF <em>interpreter</em> (<code>rte_bpf_exec_burst()</code>), not JIT-compiled code; every rejected packet costs an atomic increment of <code>stats-&gt;filtered</code> (the real code uses <code>rte_atomic_fetch_add_explicit()</code>); each matching packet costs an allocation and a copy of up to <code>snaplen</code> bytes; and when the ring is full the copy is thrown away and counted in <code>ringfull</code>. Remember also that <code>dpdk-dumpcap</code> always enables <code>RTE_PDUMP_FLAG_RXTX</code> (<span class="src-path">app/dumpcap/main.c</span>, <code>enable_pdump()</code>): there is one callback on the Rx queue (<code>pdump_rx()</code>, copies marked <code>dir=in</code>) and one on the Tx queue (<code>pdump_tx()</code>, <code>dir=out</code>). A packet that the application receives and forwards on a captured port therefore goes through this code <em>twice</em>: two filter runs and, if it matches, two copies. The original packets are never delayed or dropped by capture: the application just gets slower. Try it:</p>
+
+    <div class="widget" id="w-pdump">
+      <div class="widget-head"><span class="widget-title">pdump: callback, filter, copy, ring, pcapng</span><span class="badge">animation</span></div>
+      <div class="widget-body">
+        <div class="ctl-row">
+          <button class="btn small primary" id="pd-attach" type="button">Attach dpdk-dumpcap</button>
+          <label>filter <select id="pd-filter">
+            <option value="0">udp src port 9999 (matches 0%)</option>
+            <option value="12" selected>udp src port 1003 (12.5%)</option>
+            <option value="100">udp (100%)</option>
+          </select></label>
+          <label>writer speed <input type="range" id="pd-writer" min="0.5" max="6" step="0.5" value="3"> <output id="pd-writer-o"></output></label>
+        </div>
+        <div class="scroll-x ch16-wide"><svg viewBox="0 0 760 305" role="img" aria-label="Packets flow through the primary; matching packets are copied into a shared ring; dumpcap writes pcapng blocks"></svg></div>
+        <div class="stat-row">
+          <div class="stat"><div class="stat-label">forwarded packets</div><div class="stat-value" id="pd-rx">0</div></div>
+          <div class="stat"><div class="stat-label">accepted (copied)</div><div class="stat-value" id="pd-acc">0</div></div>
+          <div class="stat"><div class="stat-label">filtered</div><div class="stat-value" id="pd-filt">0</div></div>
+          <div class="stat"><div class="stat-label">ringfull (dropped)</div><div class="stat-value" id="pd-full">0</div></div>
+          <div class="stat"><div class="stat-label">EPB written</div><div class="stat-value" id="pd-epb">0</div></div>
+        </div>
+        <p class="w-note">Attach, then lower the writer speed and pick the 100% filter: the ring fills and copies are dropped (counted in <code>accepted</code> and <code>ringfull</code>, as in <code>lib/pdump</code>). Each forwarded packet passes two callbacks, <code>pdump_rx()</code> and <code>pdump_tx()</code>, so a matching packet makes two copies (<code>i</code> = <code>dir=in</code>, <code>o</code> = <code>dir=out</code>) and a non-matching one is counted in <code>filtered</code> twice. Detach to see the ISB written. Packets that fail the filter turn blue. The numbers on packets are the last digit of their UDP source port.</p>
+      </div>
+    </div>
+
+    <!-- ============================================================ 10 -->
+    <h2 id="pcapng"><span class="sec-num">10</span>The pcapng file format and lib/pcapng</h2>
+    <p>pcapng ("pcap next generation") is the capture format Wireshark uses by default. Unlike classic pcap, which is a 24-byte header followed by packet records, pcapng is a sequence of self-describing <span class="key-term">blocks</span>. Every block starts with a 32-bit type and a 32-bit total length, and ends with the same length again, so a reader can walk forward and backward and skip block types it does not know. Options (name, comment, flags, statistics) are type-length-value records inside blocks.</p>
+    <figure class="diagram">
+      <div class="scroll-x">
+      <svg viewBox="0 0 760 230" role="img" aria-labelledby="f-png-t">
+        <title id="f-png-t">pcapng file: SHB, IDB, EPBs, ISB, and the fields of an EPB</title>
+        <rect class="svg-box c6" x="10" y="20" width="90" height="40"/>
+        <text class="svg-label center small bold" x="55" y="34">SHB</text>
+        <text class="svg-label center small" x="55" y="50">section header</text>
+        <rect class="svg-box c6" x="105" y="20" width="90" height="40"/>
+        <text class="svg-label center small bold" x="150" y="34">IDB</text>
+        <text class="svg-label center small" x="150" y="50">interface 0</text>
+        <rect class="svg-box c3" x="200" y="20" width="80" height="40"/>
+        <text class="svg-label center small bold" x="240" y="40">EPB</text>
+        <rect class="svg-box c3" x="285" y="20" width="80" height="40"/>
+        <text class="svg-label center small bold" x="325" y="40">EPB</text>
+        <rect class="svg-box c3" x="370" y="20" width="80" height="40"/>
+        <text class="svg-label center small bold" x="410" y="40">EPB</text>
+        <text class="svg-label center" x="475" y="40">...</text>
+        <rect class="svg-box c4" x="500" y="20" width="110" height="40"/>
+        <text class="svg-label center small bold" x="555" y="34">ISB</text>
+        <text class="svg-label center small" x="555" y="50">recv / drop</text>
+        <text class="svg-label small" x="620" y="36">written by</text>
+        <text class="svg-label small" x="620" y="52">rte_pcapng_*</text>
+        <path class="svg-line" d="M200,62 L10,100"/>
+        <path class="svg-line" d="M280,62 L750,100"/>
+        <rect class="svg-box c3" x="10" y="100" width="70" height="40"/>
+        <text class="svg-label center small" x="45" y="114">type</text>
+        <text class="svg-label center small mono" x="45" y="130">6</text>
+        <rect class="svg-box c3" x="82" y="100" width="70" height="40"/>
+        <text class="svg-label center small" x="117" y="114">total len</text>
+        <text class="svg-label center small mono" x="117" y="130">108</text>
+        <rect class="svg-box c3" x="154" y="100" width="70" height="40"/>
+        <text class="svg-label center small" x="189" y="114">if id</text>
+        <text class="svg-label center small mono" x="189" y="130">0</text>
+        <rect class="svg-box c3" x="226" y="100" width="90" height="40"/>
+        <text class="svg-label center small" x="271" y="114">timestamp</text>
+        <text class="svg-label center small mono" x="271" y="130">hi | lo (ns)</text>
+        <rect class="svg-box c3" x="318" y="100" width="70" height="40"/>
+        <text class="svg-label center small" x="353" y="114">caplen</text>
+        <text class="svg-label center small mono" x="353" y="130">60</text>
+        <rect class="svg-box c3" x="390" y="100" width="70" height="40"/>
+        <text class="svg-label center small" x="425" y="114">origlen</text>
+        <text class="svg-label center small mono" x="425" y="130">60</text>
+        <rect class="svg-box c4" x="462" y="100" width="110" height="40"/>
+        <text class="svg-label center small" x="517" y="114">packet bytes</text>
+        <text class="svg-label center small" x="517" y="130">padded to 4</text>
+        <rect class="svg-box c5" x="574" y="100" width="104" height="40"/>
+        <text class="svg-label center small" x="626" y="114">options: flags,</text>
+        <text class="svg-label center small" x="626" y="130">queue, comment</text>
+        <rect class="svg-box c3" x="680" y="100" width="70" height="40"/>
+        <text class="svg-label center small" x="715" y="114">total len</text>
+        <text class="svg-label center small mono" x="715" y="130">108</text>
+        <text class="svg-label small" x="10" y="170">rte_pcapng_copy() builds all of this INSIDE the copy mbuf: it copies up to snaplen bytes, appends the options</text>
+        <text class="svg-label small" x="10" y="188">and prepends the EPB header. The timestamp is stored in TSC cycles and converted to ns at write time, so the</text>
+        <text class="svg-label small" x="10" y="206">fast path never calls clock_gettime(). The writer just writev()s the mbuf data. caplen &lt; origlen = truncated by snaplen.</text>
+      </svg>
+      </div>
+      <figcaption><span class="fig-num"></span>A pcapng file and one Enhanced Packet Block (EPB). The numbers are from the dumpcap capture in section 11 (<code>-c 20</code>, 32 packets written) (a 60-byte frame gives a 108-byte block).</figcaption>
+    </figure>
+    <p>You can use <code>lib/pcapng</code> on its own, without pdump, for example to record packets your application itself decides are interesting. <code>pcapng_write.c</code> does that in one process, and also times <code>rte_pcapng_copy()</code>:</p>
+    <div class="code-block">
+      <div class="code-head"><span class="file">code/pcapng_write.c (part 1)</span><span class="lang">C</span></div>
+<pre data-lines data-start="102" data-hl="107-108,116,120,128-131,139"><code class="language-c">					  RTE_MBUF_DEFAULT_BUF_SIZE, rte_socket_id());
+	/* Copies carry the EPB header and options too: size the data room with
+	 * rte_pcapng_mbuf_size() for the largest snaplen we will use. */
+	printf(&quot;rte_pcapng_mbuf_size(64)=%u  rte_pcapng_mbuf_size(1514)=%u\n&quot;,
+	       rte_pcapng_mbuf_size(64), rte_pcapng_mbuf_size(1514));
+	copy_mp = rte_pktmbuf_pool_create(&quot;copies&quot;, 1023, 0, 0,
+					  rte_pcapng_mbuf_size(1514), rte_socket_id());
+	if (orig_mp == NULL || copy_mp == NULL)
+		rte_exit(EXIT_FAILURE, &quot;pool: %s\n&quot;, rte_strerror(rte_errno));
+
+	/* ---- Part 1: write a small pcapng file ---- */
+	fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	if (fd &lt; 0)
+		rte_exit(EXIT_FAILURE, &quot;open %s failed\n&quot;, path);
+	png = rte_pcapng_fdopen(fd, &quot;Linux&quot;, &quot;x86 VM&quot;, &quot;ch16 pcapng_write&quot;,
+				&quot;written by chapter 16&quot;);              /* -&gt; SHB */
+	if (png == NULL)
+		rte_exit(EXIT_FAILURE, &quot;fdopen: %s\n&quot;, rte_strerror(rte_errno));
+	ret = rte_pcapng_add_interface(png, 0, DLT_EN10MB, &quot;ch16-port0&quot;,
+				       &quot;net_null0 demo port&quot;, &quot;udp&quot;);  /* -&gt; IDB */
+	if (ret &lt; 0)
+		rte_exit(EXIT_FAILURE, &quot;add_interface failed (returns -1)\n&quot;);
+	printf(&quot;add_interface wrote %d bytes\n&quot;, ret);
+
+	for (i = 0; i &lt; NB_PKTS; i++) {
+		m = make_frame(orig_mp, 60 + 8 * i, 1000 + i);
+		copies[i] = rte_pcapng_copy(0, i % 2, m, copy_mp,
+				i &lt; 4 ? UINT32_MAX : 42,                  /* snaplen */
+				i % 2 ? RTE_PCAPNG_DIRECTION_OUT : RTE_PCAPNG_DIRECTION_IN,
+				i == 0 ? &quot;first packet&quot; : NULL);
+		if (copies[i] == NULL)
+			rte_exit(EXIT_FAILURE, &quot;pcapng_copy failed\n&quot;);
+		printf(&quot;pkt %d: original pkt_len=%u -&gt; copy pkt_len=%u segs=%u\n&quot;,
+		       i, rte_pktmbuf_pkt_len(m), rte_pktmbuf_pkt_len(copies[i]),
+		       copies[i]-&gt;nb_segs);
+		rte_pktmbuf_free(m);  /* the original can go: the copy is independent */
+	}
+	n = rte_pcapng_write_packets(png, copies, NB_PKTS);     /* -&gt; 8 x EPB */
+	if (n &lt; 0)
+		rte_exit(EXIT_FAILURE, &quot;write_packets: %s\n&quot;, rte_strerror(rte_errno));
+	printf(&quot;write_packets wrote %zd bytes\n&quot;, n);
+	/* 26.11: write_packets does NOT free the mbufs (the header comment says
+	 * it does; the code and dpdk-dumpcap say otherwise). Free them here. */
+	rte_pktmbuf_free_bulk(copies, NB_PKTS);
+	n = rte_pcapng_write_stats(png, 0, NB_PKTS, 0, &quot;end of demo&quot;); /* -&gt; ISB */
+	if (n &lt; 0)
+		rte_exit(EXIT_FAILURE, &quot;write_stats: %s\n&quot;, rte_strerror(rte_errno));
+	printf(&quot;write_stats wrote %zd bytes\n&quot;, n);
+	rte_pcapng_close(png);                                  /* closes fd too */
+	printf(&quot;wrote %s\n&quot;, path);
+
+	/* ---- Part 2: what does one rte_pcapng_copy() cost? ---- */
+	{
+		static const uint32_t snaps[] = { 64, 128, UINT32_MAX };
+		struct rte_mbuf *big = make_frame(orig_mp, 1514, 1003);
+		unsigned int s;</code></pre>
+    </div>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt (section 7)</span></div>
+<pre><span class="prompt">$ </span><span class="cmd">./pcapng_write -l 0 --no-pci --no-huge -m 128 --file-prefix=ch16-png --vdev=net_null0 -- /tmp/tmp.XOyJuVpTmc/demo.pcapng</span>
+<span class="dim">EAL: Multi-process socket /var/run/dpdk/ch16-png/mp_socket</span>
+<span class="dim">EAL: Selected IOVA mode &#x27;VA&#x27;</span>
+rte_pcapng_mbuf_size(64)=212  rte_pcapng_mbuf_size(1514)=1664
+add_interface wrote 112 bytes
+pkt 0: original pkt_len=60 -&gt; copy pkt_len=124 segs=1
+pkt 1: original pkt_len=68 -&gt; copy pkt_len=116 segs=1
+pkt 2: original pkt_len=76 -&gt; copy pkt_len=124 segs=1
+pkt 3: original pkt_len=84 -&gt; copy pkt_len=132 segs=1
+pkt 4: original pkt_len=92 -&gt; copy pkt_len=92 segs=1
+pkt 5: original pkt_len=100 -&gt; copy pkt_len=92 segs=1
+pkt 6: original pkt_len=108 -&gt; copy pkt_len=92 segs=1
+pkt 7: original pkt_len=116 -&gt; copy pkt_len=92 segs=1
+write_packets wrote 864 bytes
+write_stats wrote 80 bytes
+wrote /tmp/tmp.XOyJuVpTmc/demo.pcapng
+
+rte_pcapng_copy()+free of a 1514-byte frame, 5 runs x 200000 pkts (TSC 2700000000 Hz)
+<span class="hl">  snaplen=64  : median 51 ns/pkt (min 50, max 54)</span>
+<span class="hl">  snaplen=128 : median 51 ns/pkt (min 49, max 52)</span>
+<span class="hl">  snaplen=all : median 66 ns/pkt (min 66, max 86)</span>
+<span class="prompt">$ </span><span class="cmd">python3 -I pcapng_dump.py demo.pcapng 8</span>
+SHB len=108 magic=0x1a2b3c4d v1.0 comment=&#x27;written by chapter 16&#x27; shb_hardware=&#x27;x86 VM&#x27; shb_os=&#x27;Linux&#x27; shb_userappl=&#x27;ch16 pcapng_write&#x27;
+<span class="hl">IDB len=112 id=0 linktype=1 snaplen=0 if_tsresol=9 if_name=&#x27;ch16-port0&#x27; if_description=&#x27;net_null0 demo port&#x27; if_MACaddr=8a:15:a9:c8:36:cc if_hardware=&#x27;vdev-net_null0&#x27; if_filter=&#x27;udp&#x27;</span>
+EPB len=124 if=0 ts=1796322600561293092 caplen=60 origlen=60 udp 1000-&gt;53 epb_flags=dir=in epb_queue=0 comment=&#x27;first packet&#x27;
+EPB len=116 if=0 ts=1796322600561294659 caplen=68 origlen=68 udp 1001-&gt;53 epb_flags=dir=out epb_queue=1
+EPB len=124 if=0 ts=1796322600561295218 caplen=76 origlen=76 udp 1002-&gt;53 epb_flags=dir=in epb_queue=0
+EPB len=132 if=0 ts=1796322600561295763 caplen=84 origlen=84 udp 1003-&gt;53 epb_flags=dir=out epb_queue=1
+EPB len=92 if=0 ts=1796322600561296188 caplen=42 origlen=92 udp 1004-&gt;53 epb_flags=dir=in epb_queue=0
+EPB len=92 if=0 ts=1796322600561296754 caplen=42 origlen=100 udp 1005-&gt;53 epb_flags=dir=out epb_queue=1
+EPB len=92 if=0 ts=1796322600561297159 caplen=42 origlen=108 udp 1006-&gt;53 epb_flags=dir=in epb_queue=0
+EPB len=92 if=0 ts=1796322600561297528 caplen=42 origlen=116 udp 1007-&gt;53 epb_flags=dir=out epb_queue=1
+ISB len=80 if=0 comment=&#x27;end of demo&#x27; isb_starttime=1796322600561230474 isb_ifrecv=8 isb_ifdrop=0
+blocks: SHB=1, IDB=1, EPB=8, ISB=1 | file bytes=1164, captured packet bytes=456</pre>
+    </div>
+    <p class="output-caption">A 60-byte frame becomes a 124-byte copy: 28 bytes of EPB header, the frame, 4 bytes of trailing length and the options (flags, queue and the comment on packet 0). Packets 4 to 7 were cut to <code>caplen=42</code> by the snaplen while <code>origlen</code> keeps the real size. Copying 1514 bytes costs about 15 ns more than copying 64 (66 vs 51 ns per packet, median of 5 runs). <code>rte_pcapng_mbuf_size()</code> tells you how big the copy pool's data room must be.</p>
+    <div class="callout warning"><div class="callout-title">Header comment vs code</div><p>The 26.11 header says of <code>rte_pcapng_write_packets()</code> that "the mbufs in pkts are always freed". The implementation does not free them, and <code>dpdk-dumpcap</code> calls <code>rte_pktmbuf_free_bulk()</code> itself right after writing. Follow the code: free the copies after writing, or your copy pool empties after one pool's worth of packets. Also: never pass original packets to <code>rte_pcapng_write_packets()</code>, only copies made by <code>rte_pcapng_copy()</code>; it checks for the EPB header and fails with <code>EINVAL</code> otherwise.</p></div>
+
+    <!-- ============================================================ 11 -->
+    <h2 id="dumpcap"><span class="sec-num">11</span>dpdk-dumpcap in practice</h2>
+    <p><code>dpdk-dumpcap</code> takes Wireshark-style options rather than EAL options. It always starts as a secondary and builds its own small EAL command line from <code>--file-prefix</code> and <code>--lcore</code>. The full two-process line, with testpmd replaying a pcap file forever as the primary:</p>
+    <pre><code class="language-bash"># terminal 1: the primary (hugepages, so that secondaries can join)
+dpdk-testpmd -l 0-1 --no-pci -m 64 --file-prefix=ch16-dc \
+    --vdev=net_pcap0,rx_pcap=in.pcap,infinite_rx=1 -- \
+    --total-num-mbufs=8192 --stats-period 1 --forward-mode=macswap
+# terminal 2: list ports, show the compiled filter, capture 20 packets
+dpdk-dumpcap --file-prefix=ch16-dc -D
+dpdk-dumpcap --file-prefix=ch16-dc -i 0 -f 'udp src port 1003' -d
+dpdk-dumpcap --file-prefix=ch16-dc --lcore=2 -i 0 -c 20 -f 'udp src port 1003' -w cap.pcapng</code></pre>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt (section 8)</span></div>
+<pre><span class="prompt">$ </span><span class="cmd">dpdk-dumpcap --file-prefix=ch16-dc -D</span>
+<span class="dim">ETHDEV: Device 0000:00:08.0 is not driven by the primary process</span>
+<span class="err">EAL: Failed to probe device 0000:00:08.0</span>
+0. net_pcap0
+<span class="prompt">$ </span><span class="cmd">dpdk-dumpcap --file-prefix=ch16-dc -i 0 -f &#x27;udp src port 1003&#x27; -d</span>
+<span class="dim">ETHDEV: Device 0000:00:08.0 is not driven by the primary process</span>
+<span class="err">EAL: Failed to probe device 0000:00:08.0</span>
+cBPF program (16 insns)
+(000) ldh      [12]
+(001) jeq      #0x86dd          jt 2	jf 6
+(002) ldb      [20]
+(003) jeq      #0x11            jt 4	jf 15
+(004) ldh      [54]
+(005) jeq      #0x3eb           jt 14	jf 15
+(006) jeq      #0x800           jt 7	jf 15
+(007) ldb      [23]
+(008) jeq      #0x11            jt 9	jf 15
+(009) ldh      [20]
+(010) jset     #0x1fff          jt 15	jf 11
+(011) ldxb     4*([14]&amp;0xf)
+(012) ldh      [x + 14]
+(013) jeq      #0x3eb           jt 14	jf 15
+(014) ret      #2176
+(015) ret      #0
+
+eBPF program (27 insns)
+ L0:	xor r0, r0
+ L1:	xor r7, r7
+ L2:	mov r6, r1
+ L3:	ldh r0, [12]
+ L4:	jne r0, #0x86dd, L10
+ L5:	ldb r0, [20]
+ L6:	jne r0, #0x11, L25
+ L7:	ldh r0, [54]
+ L8:	jeq r0, #0x3eb, L23
+ L9:	ja L25
+ L10:	jne r0, #0x800, L25
+ L11:	ldb r0, [23]
+ L12:	jne r0, #0x11, L25
+ L13:	ldh r0, [20]
+ L14:	jset r0, #0x1fff, L25
+ L15:	mov r8, r0
+ L16:	ldb r0, [14]
+ L17:	and32 r0, #0xf
+ L18:	lsh32 r0, #0x2
+ L19:	mov r7, r0
+ L20:	mov r0, r8
+ L21:	ldh r0, [r7 + 14]
+ L22:	jne r0, #0x3eb, L25
+ L23:	mov32 r0, #0x880
+ L24:	exit
+ L25:	mov32 r0, #0x0
+ L26:	exit
+<span class="prompt">$ </span><span class="cmd">dpdk-dumpcap --file-prefix=ch16-dc --lcore=2 -i 0 -c 20 -f &#x27;udp src port 1003&#x27; -w /tmp/tmp.XOyJuVpTmc/cap.pcapng</span>
+<span class="dim">ETHDEV: Device 0000:00:08.0 is not driven by the primary process</span>
+<span class="err">EAL: Failed to probe device 0000:00:08.0</span>
+File: /tmp/tmp.XOyJuVpTmc/cap.pcapng
+Capturing on &#x27;net_pcap0&#x27;
+Packets captured: 0 32 
+<span class="hl">Packets received/dropped on interface &#x27;net_pcap0&#x27;: 2272/0 (100.0)</span>
+<span class="prompt">$ </span><span class="cmd">python3 -I pcapng_dump.py cap.pcapng 3</span>
+SHB len=96 magic=0x1a2b3c4d v1.0 shb_os=&#x27;Linux 6.18.44-fc-v1157&#x27; shb_userappl=&#x27;dpdk-dumpcap 1.0 (DPDK 26.11.0)&#x27;
+<span class="hl">IDB len=112 id=0 linktype=1 snaplen=0 if_tsresol=9 if_name=&#x27;dpdk:0&#x27; if_MACaddr=02:70:63:61:70:00 if_speed=10000000000 if_hardware=&#x27;vdev-net_pcap0&#x27; if_filter=&#x27;udp src port 1003&#x27;</span>
+EPB len=108 if=0 ts=1796322603818521920 caplen=60 origlen=60 udp 1003-&gt;53 epb_flags=dir=in epb_queue=0
+EPB len=108 if=0 ts=1796322603818522012 caplen=60 origlen=60 udp 1003-&gt;53 epb_flags=dir=in epb_queue=0
+EPB len=108 if=0 ts=1796322603818522286 caplen=60 origlen=60 udp 1003-&gt;53 epb_flags=dir=in epb_queue=0
+EPB ...
+ISB len=64 if=0 isb_starttime=1796322603818341435 isb_ifrecv=2272 isb_ifdrop=0
+blocks: SHB=1, IDB=1, EPB=32, ISB=1 | file bytes=3728, captured packet bytes=1920
+<span class="prompt">$ </span><span class="cmd">ls /run/dpdk/ch16-dc   # a secondary&#x27;s mp_socket_&lt;pid&gt;_&lt;tsc&gt; appears while it runs, and goes away</span>
+config dpdk_telemetry.v2 fbarray_memseg-2048k-0-0 fbarray_memzone hugepage_info mp_socket 
+<span class="dim">--- testpmd (primary), last statistics block:</span>
+  ######################## NIC statistics for port 0  ########################
+  RX-packets: 187641824  RX-missed: 0          RX-bytes:  11258509440
+  RX-errors: 0
+  RX-nombuf:  0         
+  TX-packets: 187171904  TX-errors: 0          TX-bytes:  11230314240
+
+  Throughput (since last show)
+  Rx-pps:     94456928          Rx-bps:  45339325632
+  Tx-pps:     94456896          Tx-bps:  45339310272
+<span class="prompt">$ </span><span class="cmd">ls /dev/hugepages | grep -c ch16-dcmap_   # testpmd stopped by SIGINT</span>
+32</pre>
+    </div>
+    <p class="output-caption">Read it from the top. <code>-D</code> lists the primary's ports by index and name. The two <code>ETHDEV: Device 0000:00:08.0 is not driven by the primary process</code> lines are harmless: dumpcap does not pass <code>--no-pci</code>, so its EAL scans the PCI bus, finds this VM's virtio NIC (owned by the kernel, not by the primary) and declines it. <code>-d</code> shows the libpcap filter (classic BPF, 16 instructions) and the eBPF program DPDK converted it to (27 instructions); this is what runs in the primary for every packet; <code>ret #2176</code> / <code>mov32 r0, #0x880</code> is the default snap length. We asked for 20 packets and got 32: dumpcap checks the count after each <em>burst</em> it dequeues, and bursts are 32. The file has the block structure of figure 5: SHB, IDB (with the filter string and the port's MAC and speed), 32 EPBs, and an ISB with <code>ifrecv=2272</code> and <code>ifdrop=0</code>. Read <code>ifrecv</code> (and the "received" in dumpcap's last line) with care: dumpcap fills it with pdump's <code>accepted + filtered</code> counters, summed over the Rx and the Tx callback. It is the number of packets the primary's callbacks <em>examined</em>, about twice the packets forwarded, not the number dumpcap received (that was 32). The primary kept forwarding at about 94 Mpps (<code>net_pcap</code> replay into a discarding Tx: a software number).</p>
+    <div class="table-wrap">
+      <table class="compact">
+        <thead><tr><th>Option</th><th>Meaning</th></tr></thead>
+        <tbody>
+          <tr><td><code>-i &lt;name|index&gt;</code></td><td>Port to capture; repeat for several. Default: the first port.</td></tr>
+          <tr><td><code>-f '&lt;filter&gt;'</code></td><td>libpcap filter syntax, converted to eBPF and run in the primary.</td></tr>
+          <tr><td><code>-s &lt;snaplen&gt;</code></td><td>Bytes to copy per packet (default 2176). Smaller = cheaper copy and smaller file.</td></tr>
+          <tr><td><code>-c N</code>, <code>-a duration:S</code>, <code>-a filesize:KB</code></td><td>Stop conditions. Always set one in production.</td></tr>
+          <tr><td><code>-w file</code>, <code>-P</code>, <code>-g</code></td><td>Output file (default a temp file), classic pcap instead of pcapng, group-readable file.</td></tr>
+          <tr><td><code>-S</code>, <code>-q</code></td><td>Print statistics every second / be quiet.</td></tr>
+          <tr><td><code>--lcore=N</code></td><td>Pin dumpcap to a CPU. Without it dumpcap runs as an ordinary unpinned process.</td></tr>
+          <tr><td><code>-p</code></td><td>Do not put the port into promiscuous mode (dumpcap enables it by default).</td></tr>
+          <tr><td><code>-N &lt;n&gt;</code></td><td>Capture ring size (default 2048, rounded to a power of 2). Accepted by <span class="src-path">app/dumpcap/main.c</span> but missing from <code>--help</code>.</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>To capture only one direction, filter in the reader for now: dumpcap always enables <code>RTE_PDUMP_FLAG_RXTX</code>. Each EPB carries its direction in <code>epb_flags</code> (<code>dir=in</code> / <code>dir=out</code> in our dump) and its queue in <code>epb_queue</code>. The older <code>dpdk-pdump</code> tool can pick <code>rx-dev</code> or <code>tx-dev</code> separately and writes classic pcap through <code>net_pcap</code>.</p>
+
+    <!-- ============================================================ 12 -->
+    <h2 id="cost"><span class="sec-num">12</span>What capture costs</h2>
+    <p>Everything in section 9 happens on the <em>forwarding lcore of the primary</em>, inside the burst calls. So capture is not free, even with a filter that matches nothing. <code>capture_cost.sh</code> measures it: testpmd forwards in <code>io</code> mode on one lcore from an endless pcap replay, and dumpcap attaches with different filters for 7 seconds each, writing to <code>/dev/null</code>. (A full-rate capture to a real file wrote 2.4 GB in 3 seconds while we prepared this; do not try that on a shared disk.) For each phase we take 5 one-second rate samples from testpmd while dumpcap is attached. Because dumpcap captures both directions and testpmd forwards every packet it receives back out of the same port, each forwarded packet passes <em>two</em> pdump callbacks (Rx and Tx): the per-packet costs below include two filter runs and, for matching packets, two copies.</p>
+    <div class="table-wrap">
+      <table class="compact">
+        <thead><tr><th class="num">frame bytes</th><th>phase (dumpcap filter, snaplen)</th><th class="num">median Mpps</th><th class="num">min .. max</th><th class="num">ns / packet</th><th class="num">seen by pdump callbacks (Rx + Tx)</th><th class="num">dropped by pdump (% of seen)</th></tr></thead>
+        <tbody>
+<tr><td class="num">60</td><td>no capture (baseline)</td><td class="num">104.23</td><td class="num">98.03 .. 104.41</td><td class="num">9.6</td><td class="num">-</td><td class="num">-</td></tr>
+<tr><td class="num">60</td><td>filter matches 0%, -s 64</td><td class="num">13.29</td><td class="num">12.28 .. 13.32</td><td class="num">75.2</td><td class="num">208,194,080</td><td class="num">0.00 %</td></tr>
+<tr><td class="num">60</td><td>filter matches 12.5%, -s 64</td><td class="num">8.70</td><td class="num">8.63 .. 8.91</td><td class="num">114.9</td><td class="num">139,928,952</td><td class="num">0.00 %</td></tr>
+<tr><td class="num">60</td><td>filter matches 100%, -s 64</td><td class="num">4.47</td><td class="num">4.24 .. 5.23</td><td class="num">223.7</td><td class="num">74,208,032</td><td class="num">0.12 %</td></tr>
+<tr><td class="num">60</td><td>no filter (all), -s 64</td><td class="num">5.51</td><td class="num">5.49 .. 5.53</td><td class="num">181.5</td><td class="num">87,429,824</td><td class="num">0.09 %</td></tr>
+<tr><td class="num">60</td><td>no capture again (detached)</td><td class="num">102.98</td><td class="num">91.38 .. 104.42</td><td class="num">9.7</td><td class="num">-</td><td class="num">-</td></tr>
+<tr><td class="num">1514</td><td>no capture (baseline)</td><td class="num">27.62</td><td class="num">27.17 .. 27.87</td><td class="num">36.2</td><td class="num">-</td><td class="num">-</td></tr>
+<tr><td class="num">1514</td><td>filter matches 12.5%, -s 64</td><td class="num">5.98</td><td class="num">5.80 .. 6.35</td><td class="num">167.2</td><td class="num">96,379,872</td><td class="num">0.01 %</td></tr>
+<tr><td class="num">1514</td><td>filter matches 100%, -s 64</td><td class="num">4.33</td><td class="num">4.31 .. 4.39</td><td class="num">230.9</td><td class="num">63,177,600</td><td class="num">0.06 %</td></tr>
+<tr><td class="num">1514</td><td>filter matches 100%, -s 1514</td><td class="num">2.66</td><td class="num">2.28 .. 2.86</td><td class="num">375.9</td><td class="num">38,156,256</td><td class="num">0.46 %</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="output-caption">Measured on a shared 4-vCPU VM with software PMDs (net_pcap replay, no NIC). Compare the rows with each other, not with hardware. "ns / packet" is 1000 / Mpps: the time the forwarding lcore spends per <em>forwarded</em> packet (Rx callback + Tx callback). "Seen by pdump callbacks" is what dumpcap prints as "received": <code>accepted + filtered</code> over Rx and Tx, so roughly twice the packets forwarded while it was attached; with the 0% filter dumpcap received nothing at all. Full output: section 10 of <code>code/expected_output.txt</code>; data: <code>code/capture_cost.csv</code>, the snapshot this page was built from. <code>run.sh</code> writes fresh numbers to <code>code/capture_cost.latest.csv</code> instead, and they vary from run to run on this shared VM (a later review run measured 12.90 instead of 13.29 Mpps for the 0 % filter, and 1.67 instead of 2.66 Mpps for 100 % with <code>-s 1514</code>), so compare the shape, not the digits.</p>
+
+    <div class="widget" id="w-cost">
+      <div class="widget-head"><span class="widget-title">Capture cost explorer</span><span class="badge">interactive</span></div>
+      <div class="widget-body">
+        <div class="ctl-row">
+          <label>frames <select id="cc-frame"><option value="60">60 bytes</option><option value="1514">1514 bytes</option></select></label>
+          <label>phase <select id="cc-phase"></select></label>
+        </div>
+        <div class="ctl-row">
+          <label>your guess <input type="range" id="cc-guess" min="1" max="110" step="1" value="50"> <output id="cc-guess-o"></output></label>
+          <button class="btn small primary" id="cc-reveal" type="button">Reveal</button>
+        </div>
+        <svg viewBox="0 0 700 220" role="img" aria-label="Measured forwarding rate for each capture phase"></svg>
+        <div class="w-out" id="cc-out" aria-live="polite"></div>
+      </div>
+    </div>
+
+    <p>What the numbers say (60-byte frames, where per-packet overhead dominates):</p>
+    <ul>
+      <li><strong>Attaching at all costs most.</strong> With a filter that matches nothing, the forwarding lcore went from about 9.6 to about 75 ns per forwarded packet. That is <em>two</em> callbacks (Rx and Tx), each running the BPF <em>interpreter</em> on a 27-instruction program and doing an atomic increment of <code>filtered</code>: roughly 33 ns per direction. The callbacks saw 208 million packets in this phase, about twice the number forwarded. On a real NIC with, say, a 30 Mpps budget per core, an "idle" capture alone could halve your headroom.</li>
+      <li><strong>Each captured packet adds copies.</strong> 12.5 % matching: about 115 ns per forwarded packet; 100 %: about 224 ns. With Rx and Tx both captured, a matching packet is copied twice, so at 100 % the extra ~150 ns over the 0 % phase buys two copies. <code>pcapng_write</code> measured about 51 ns for one <code>rte_pcapng_copy()</code> plus <code>rte_pktmbuf_free()</code> in a single thread, and that already includes the mbuf allocation from the pool and the free. The rest is the ring enqueue and cache lines bouncing to the dumpcap core, which frees the copies back into the pool the primary allocates from. Without a filter (no BPF at all) the 100 % case is cheaper: about 182 ns.</li>
+      <li><strong>Snaplen matters for big packets.</strong> With 1514-byte frames and everything matching, <code>-s 64</code> ran at 4.3 Mpps and full snaplen at 2.7 Mpps.</li>
+      <li><strong>Drops are silent for the application.</strong> When dumpcap cannot keep up, pdump frees the copies and counts <code>ringfull</code>; forwarding is unaffected by that. You only learn about it from dumpcap's final line (<code>Packets received/dropped</code>), from <code>rte_pdump_stats()</code>, or from the <code>isb_ifdrop</code> option in the file.</li>
+      <li><strong>Detaching restores everything:</strong> the "no capture again" row is back at the baseline, because <code>rte_pdump_disable()</code> removes the callbacks.</li>
+    </ul>
+
+    <div class="box">
+      <div class="box-title">Safe capture in production: a checklist</div>
+      <ul class="checklist">
+        <li>Capture on the <strong>narrowest set</strong> of ports (<code>-i</code>) and use a <strong>tight filter</strong> (<code>-f</code>), but remember the filter itself runs on every packet of those ports.</li>
+        <li>Use a <strong>small snaplen</strong> (<code>-s 64</code> to <code>128</code>) unless you need payloads.</li>
+        <li>Always set a <strong>stop condition</strong>: <code>-c</code>, <code>-a duration:</code> or <code>-a filesize:</code>. A forgotten capture taxes every packet forever.</li>
+        <li><strong>Pin dumpcap</strong> to a housekeeping CPU with <code>--lcore</code>, never to a forwarding core of the primary.</li>
+        <li><strong>Watch the cost</strong>: compare forwarding rate or per-lcore busy time (ch13 telemetry) before and during capture.</li>
+        <li><strong>Watch drops</strong>: dumpcap's <code>received/dropped</code> line, <code>-S</code>, or the ISB. A capture with drops is not a faithful record.</li>
+        <li>Write to fast local storage with room to spare, and make the file readable only by those who may see the traffic (<code>-g</code> widens it).</li>
+        <li>The application must call <code>rte_pdump_init()</code> at start-up and run with hugepages and without <code>--in-memory</code>, or capture is impossible when you need it most.</li>
+      </ul>
+    </div>
+
+    <!-- ============================================================ 13 -->
+    <h2 id="proc-info"><span class="sec-num">13</span>dpdk-proc-info: statistics from a secondary</h2>
+    <p><code>dpdk-proc-info</code> is the other standard secondary. It takes normal EAL options, then application options after <code>--</code>. Because it reads shared structures directly, it can show port statistics, xstats, mempools, rings and memory of a running primary without any IPC or telemetry code in the primary. The primary here is testpmd forwarding between two <code>net_null</code> ports:</p>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt (section 9)</span></div>
+<pre><span class="prompt">$ </span><span class="cmd">dpdk-testpmd -l 0-1 --no-pci -m 64 --file-prefix=ch16-pi --vdev=net_null0 --vdev=net_null1 -- --total-num-mbufs=8192 --stats-period 1 &amp;</span>
+<span class="prompt">$ </span><span class="cmd">dpdk-proc-info --file-prefix=ch16-pi --no-pci -- --stats</span>
+
+  ######################## NIC statistics for port 0  ########################
+  RX-packets: 322194080   RX-errors:  0           RX-bytes:  20620421120
+  RX-nombuf:  0         
+  TX-packets: 321332352   TX-errors:  0           TX-bytes:  20565270528
+  ############################################################################
+
+  ######################## NIC statistics for port 1  ########################
+  RX-packets: 322200480   RX-errors:  0           RX-bytes:  20620830720
+  RX-nombuf:  0         
+  TX-packets: 321334176   TX-errors:  0           TX-bytes:  20565387264
+  ############################################################################
+<span class="prompt">$ </span><span class="cmd">dpdk-proc-info --file-prefix=ch16-pi --no-pci -- -p 1 --xstats=hide_zero</span>
+###### NIC extended statistics for port 0  #########
+####################################################
+rx_good_packets: 323655168
+tx_good_packets: 322793440
+rx_good_bytes: 20713930752
+tx_good_bytes: 20658780160
+rx_q0_packets: 323655168
+rx_q0_bytes: 20713930752
+tx_q0_packets: 322793440
+tx_q0_bytes: 20658780160
+####################################################
+# --stats and --xstats together: proc-info prints only --stats (if/else in app/proc-info/main.c)
+<span class="prompt">$ </span><span class="cmd">dpdk-proc-info --file-prefix=ch16-pi --no-pci -- -p 1 --stats --xstats</span>
+
+  ######################## NIC statistics for port 0  ########################
+  RX-packets: 325079008   RX-errors:  0           RX-bytes:  20805056512
+  RX-nombuf:  0         
+  TX-packets: 324217280   TX-errors:  0           TX-bytes:  20749905920
+  ############################################################################
+<span class="prompt">$ </span><span class="cmd">dpdk-proc-info --file-prefix=ch16-pi --no-pci -- --show-mempool=mb_pool_0</span>
+<span class="dim">========== show - MEMPOOL ==========</span>
+  - Name: mb_pool_0 on socket 0
+  - flags:
+	  -- No spread (n)
+	  -- No cache align (n)
+	  -- SP put (n), SC get (n)
+	  -- Pool created (y)
+	  -- No IOVA config (n)
+	  -- Not used for IO (n)
+  - Size 8192 Cache 250 element 2304
+  - header 64 trailer 0
+  - private data size 128
+  - memezone - socket 0
+  - Count: avail (8160), in use (32)
+  - ops_index 1 ops_name ring_mp_mc
+<span class="prompt">$ </span><span class="cmd">dpdk-proc-info --file-prefix=ch16-pi --no-pci -- --show-ring</span>
+<span class="dim">========== show - RING ==========</span>
+ring &lt;MP_mb_pool_0&gt;@0x1037225c0
+  flags=0
+  size=16384
+  capacity=16383
+  used=7930
+  avail=8453
+  cons.sync_type=MT
+  cons.head=1265887
+  cons.tail=1265887
+  prod.sync_type=MT
+  prod.head=1273817
+  prod.tail=1273817</pre>
+    </div>
+    <p class="output-caption"><code>-p 1</code> is a port <em>mask</em> (bit 0 = port 0). The xstats are read live: the counters grow between calls because testpmd keeps forwarding. When <code>--stats</code> and <code>--xstats</code> are both given, only <code>--stats</code> is printed (an <code>if / else if</code> in <span class="src-path">app/proc-info/main.c</span>); run them separately. <code>--show-mempool=mb_pool_0</code> shows 32 mbufs in use; <code>--show-ring</code> lists every ring in the group, including the ring <em>inside</em> testpmd's mempool (<code>MP_mb_pool_0</code>, the <code>ring_mp_mc</code> handler from ch6).</p>
+    <p>Useful options (all after <code>--</code>): <code>--stats</code>, <code>--xstats[=hide_zero]</code>, <code>--xstats-name NAME</code>, <code>--stats-reset</code>, <code>--show-port</code>, <code>--show-mempool[=name]</code>, <code>--show-ring[=name]</code>, <code>-m</code> (memzones, segments and tail queues), <code>--show-rss-reta</code>, <code>--collectd-format</code> for monitoring scripts, and <code>--show-edev-*</code> for eventdevs. For continuous monitoring, telemetry (ch13) is usually the better tool: it needs no extra EAL process and works with <code>--in-memory</code> primaries.</p>
+
+    <!-- ===================================================== PITFALLS -->
+    <h2 id="pitfalls">Common pitfalls</h2>
+    <ul>
+      <li><strong>"is primary process running?" while it clearly is</strong>: the primary runs with <code>--no-huge</code> or <code>--in-memory</code>, or with a different <code>--file-prefix</code> than the tool. Check <code>ls /run/dpdk/</code>.</li>
+      <li><strong>Calling <code>rte_eal_primary_proc_alive()</code> in the primary</strong>: drops the primary's lock; a later <code>auto</code> process becomes a second primary and corrupts the group.</li>
+      <li><strong>Overlapping <code>-l</code> lists</strong>: no error, shared mempool caches and shared CPUs. Rare corruption plus a large slowdown.</li>
+      <li><strong>Sharing function pointers or <code>malloc</code> pointers</strong> through shared memory, including through <code>rte_hash_lookup()</code> in a secondary. Use <code>*_with_hash</code> and keep callbacks process-local.</li>
+      <li><strong>Configuring ports from a secondary</strong>: only the primary may configure, start and stop ports; secondaries use queues the primary set up.</li>
+      <li><strong>IPC callback that does not reply</strong>, allocates, or sends a sync request: the requester times out or the process deadlocks.</li>
+      <li><strong>Forgetting <code>free(reply.msgs)</code></strong> after <code>rte_mp_request_sync()</code> (a leak per call), or freeing them in an async callback (a double free).</li>
+      <li><strong>A primary broadcast that one secondary does not handle</strong> fails as a whole with <code>ETIMEDOUT</code>.</li>
+      <li><strong>Restarting only the primary</strong>: old secondaries cannot follow; restart the whole group.</li>
+      <li><strong>Leaving hugepage files behind</strong> on a shared machine: delete <code>/dev/hugepages/&lt;prefix&gt;map_*</code> when a group is gone.</li>
+      <li><strong>An open-ended capture</strong> on a busy port: it slows forwarding on every packet and can fill a disk at hundreds of MB/s.</li>
+      <li><strong>Expecting <code>-c 20</code> to write exactly 20 packets</strong>: dumpcap stops at burst granularity (we got 32).</li>
+    </ul>
+
+    <!-- ===================================================== CHECK -->
+    <h2 id="check">Check your understanding</h2>
+    <div class="quiz" data-quiz>
+      <div class="quiz-head">Five questions</div>
+      <div class="q" data-answer="1" data-explain="--proc-type=auto opens the config file and tries an fcntl write lock. The primary holds it, so the attempt fails and the process becomes a secondary.">
+        <div class="q-text">How does a process started with <code>--proc-type=auto</code> decide it is a secondary?</div>
+        <div class="q-opts">
+          <button class="q-opt">It sends an IPC ping to mp_socket and waits for an answer</button>
+          <button class="q-opt">It cannot take the write lock on /run/dpdk/&lt;prefix&gt;/config</button>
+          <button class="q-opt">It finds hugepage files with its prefix in /dev/hugepages</button>
+        </div>
+      </div>
+      <div class="q" data-answer="2" data-explain="Only objects in DPDK memory (memzone, ring, mempool, rte_malloc) are visible in all processes at the same address. Function pointers depend on where each process loaded its code.">
+        <div class="q-text">Which value, stored in a memzone by the primary, is safe for a secondary to use?</div>
+        <div class="q-opts">
+          <button class="q-opt">A pointer returned by malloc()</button>
+          <button class="q-opt">A pointer to a callback function</button>
+          <button class="q-opt">A pointer returned by rte_ring_create()</button>
+        </div>
+      </div>
+      <div class="q" data-answer="0" data-explain="The primary has no action for that name, logs 'Cannot find action' and drops the request. The requester waits until its timeout and gets -1 with ETIMEDOUT.">
+        <div class="q-text">A secondary sends <code>rte_mp_request_sync()</code> with a name no process registered and a 1 s timeout. What happens?</div>
+        <div class="q-opts">
+          <button class="q-opt">It returns -1 after about 1 s with rte_errno = ETIMEDOUT</button>
+          <button class="q-opt">It returns -1 at once with ENOENT</button>
+          <button class="q-opt">It returns 0 with nb_received = 0</button>
+        </div>
+      </div>
+      <div class="q" data-answer="1" data-explain="pdump runs the BPF interpreter on every packet in the primary's burst callbacks, even when nothing matches. In our run that alone took the lcore from about 9.6 to about 75 ns per forwarded packet (dumpcap captures RX and TX, so that is two filter runs per packet).">
+        <div class="q-text">dumpcap is attached with a filter that matches no packet at all. What happens to the primary's forwarding rate?</div>
+        <div class="q-opts">
+          <button class="q-opt">Nothing: no packet is copied</button>
+          <button class="q-opt">It drops a lot, because the filter runs on every packet in the forwarding lcore</button>
+          <button class="q-opt">Packets are dropped by the NIC</button>
+        </div>
+      </div>
+      <div class="q" data-answer="2" data-explain="The secondary's mappings stay valid, but the group cannot be rebuilt around it. It should detect the death (rte_eal_primary_proc_alive) and exit; then restart the group primary first.">
+        <div class="q-text">The primary is killed. What should a running secondary do?</div>
+        <div class="q-opts">
+          <button class="q-opt">Wait for the new primary and re-attach</button>
+          <button class="q-opt">Promote itself to primary</button>
+          <button class="q-opt">Notice it (rte_eal_primary_proc_alive() = 0), clean up and exit</button>
+        </div>
+      </div>
+      <div class="controls"><button class="btn small quiz-reset" type="button">Reset</button></div>
+    </div>
+
+    <!-- ===================================================== EXERCISES -->
+    <h2 id="exercises">Exercises</h2>
+    <div class="exercise">
+      <div class="box-title">Exercise 1 <span class="tag easy">easy</span></div>
+      <p>Restart <code>mp_pipeline</code>'s secondary three times while the primary keeps producing, and prove that no mbuf leaks. Then make one run exit while holding a burst and show that the leak is visible.</p>
+      <details><summary>Hint</summary><p>The secondary must free what it dequeued and flush its lcore's mempool cache before it exits. Have the primary drain the ring at the end and print <code>rte_mempool_in_use_count()</code>.</p></details>
+      <details><summary>Solution</summary><p><code>code/solutions/restart_check.sh</code> (uses the <code>leak</code> option of <code>mp_pipeline</code>); output in section 4 of <code>expected_output.txt</code>.</p></details>
+    </div>
+    <div class="exercise">
+      <div class="box-title">Exercise 2 <span class="tag medium">medium</span></div>
+      <p>Write a secondary that sends two <em>asynchronous</em> requests to <code>mp_ipc</code>'s primary: one to <code>"ch16_ping"</code> with a 1 s timeout and one to a name nobody handles with a 300 ms timeout. Keep the main loop busy while waiting, and print what each callback receives.</p>
+      <details><summary>Hint</summary><p><code>rte_mp_request_async(&amp;req, &amp;ts, clb)</code>; the callback gets the original request, so one callback can tell the two apart by <code>request-&gt;name</code>. Do not free <code>reply-&gt;msgs</code>.</p></details>
+      <details><summary>Solution</summary><p><code>code/solutions/mp_ipc_async.c</code>; output in section 5. Note the side effect it reveals: the primary's later broadcast fails because this secondary never registered <code>"ch16_bye"</code>.</p></details>
+    </div>
+    <div class="exercise">
+      <div class="box-title">Exercise 3 <span class="tag medium">medium</span></div>
+      <p>Capture only the Tx side of port 0 of the testpmd primary from section 11 and count the packets with <code>pcapng_dump.py</code>.</p>
+      <details><summary>Hint</summary><p>dumpcap always captures both directions, so either post-filter on <code>epb_flags</code> (<code>dir=out</code>) in <code>pcapng_dump.py</code>, or use <code>dpdk-pdump</code> with <code>tx-dev=</code>. In <code>macswap</code> mode every received packet is also transmitted, so expect the two directions to be equal.</p></details>
+    </div>
+    <div class="exercise">
+      <div class="box-title">Exercise 4 <span class="tag stretch">stretch</span></div>
+      <p>Find the filter and snaplen at which capture starts to drop on this VM, and explain why. Then change dumpcap's ring size with <code>-N</code> and its CPU with <code>--lcore</code> and see whether the point moves.</p>
+      <details><summary>Hint</summary><p>Edit the phases in <code>capture_cost.sh</code>. The writer's speed (one dumpcap thread doing <code>writev()</code> and <code>rte_pktmbuf_free_bulk()</code>) is the limit; a bigger ring only absorbs bursts.</p></details>
+    </div>
+
+    <!-- ===================================================== CODE -->
+    <h2 id="code"><span class="sec-num">14</span>All the code</h2>
+    <p>Build and run everything with <code>cd code &amp;&amp; ./run.sh</code> (about 2.5 minutes; the capture-cost measurement takes most of it). Every program compiles with <code>-Wall</code> and no warnings.</p>
+    <div class="tabs">
+      <div class="tab-list">
+        <button class="tab-btn" data-tab="ipc">mp_ipc.c</button>
+        <button class="tab-btn" data-tab="pipe">mp_pipeline.c</button>
+        <button class="tab-btn" data-tab="png">pcapng_write.c</button>
+        <button class="tab-btn" data-tab="async">solutions/mp_ipc_async.c</button>
+        <button class="tab-btn" data-tab="mk">Makefile</button>
+        <button class="tab-btn" data-tab="run">run.sh</button>
+        <button class="tab-btn" data-tab="cc">capture_cost.sh</button>
+        <button class="tab-btn" data-tab="err">mp_errors.sh</button>
+        <button class="tab-btn" data-tab="dump">pcapng_dump.py</button>
+      </div>
+      <div class="tab-panel" data-tab="ipc"><pre data-lines><code class="language-c">/* SPDX-License-Identifier: BSD-3-Clause */
+/*
+ * mp_ipc.c - Chapter 16: one binary, two roles.
+ *
+ * PRIMARY  (--proc-type=primary):
+ *   - reserves memzone &quot;ch16_shared&quot; in hugepage memory and fills it in,
+ *     including three pointers: one into DPDK memory (shareable), one to a
+ *     malloc()ed buffer and one to a function (both NOT shareable);
+ *   - registers the IPC action &quot;ch16_ping&quot; and answers each request;
+ *   - waits until a secondary sets shared-&gt;done, then BROADCASTS the
+ *     request &quot;ch16_bye&quot; to every secondary and prints how many answered.
+ *
+ * SECONDARY (--proc-type=secondary or auto):
+ *   - finds the memzone by name, checks that the address is identical,
+ *     and compares the three pointers with its own view;
+ *   - writes into the memzone (the primary sees it, it is the same memory);
+ *   - sends a synchronous request &quot;ch16_ping&quot; and prints the reply;
+ *   - sends a request nobody handles, to show the timeout path;
+ *   - registers &quot;ch16_bye&quot;, sets shared-&gt;done and waits for the broadcast.
+ *
+ * Run (hugepages needed: a --no-huge primary cannot have secondaries):
+ *   ./mp_ipc -l 0 -m 64 --no-pci --file-prefix=ch16-ipc --proc-type=primary &amp;
+ *   ./mp_ipc -l 1 --no-pci --file-prefix=ch16-ipc --proc-type=secondary
+ *
+ * &quot;./mp_ipc &lt;eal args&gt; -- lockbug&quot; makes the primary call
+ * rte_eal_primary_proc_alive() on itself, which silently drops its config
+ * lock (see mp_errors.sh for what happens next).
+ */
+#include &lt;stdio.h&gt;
+#include &lt;stdlib.h&gt;
+#include &lt;string.h&gt;
+#include &lt;stdint.h&gt;
+#include &lt;inttypes.h&gt;
+#include &lt;unistd.h&gt;
+#include &lt;time.h&gt;
+
+#include &lt;rte_eal.h&gt;
+#include &lt;rte_errno.h&gt;
+#include &lt;rte_lcore.h&gt;
+#include &lt;rte_memzone.h&gt;
+#include &lt;rte_malloc.h&gt;
+#include &lt;rte_pause.h&gt;
+#include &lt;rte_stdatomic.h&gt;
+
+#define MZ_NAME    &quot;ch16_shared&quot;
+#define ACT_PING   &quot;ch16_ping&quot;
+#define ACT_BYE    &quot;ch16_bye&quot;
+#define ACT_NOBODY &quot;ch16_nobody&quot;   /* no process registers this one */
+
+/* Everything here lives in hugepage memory, mapped at the same virtual
+ * address in every process of the group. */
+struct shared {
+	char   text[64];
+	void  *self;                 /* address of this struct, as the primary saw it */
+	void  *dpdk_buf;             /* rte_malloc() memory: shareable */
+	void  *heap_buf;             /* malloc() memory: private to the primary */
+	void  *func;                 /* &amp;on_ping in the primary: not portable */
+	RTE_ATOMIC(uint32_t) pings;  /* requests served by the primary */
+	RTE_ATOMIC(uint32_t) done;   /* set by the secondary when it is finished */
+};
+
+static struct shared *sh;
+static volatile int bye_seen;
+static int lock_bug;   /* app option &quot;lockbug&quot;: demonstrate a real pitfall */
+
+/* ---- IPC callbacks run in the &quot;dpdk-mp-msg&quot; control thread, not on an
+ * lcore. Keep them short, do not malloc, and always reply to a request. */
+static int on_ping(const struct rte_mp_msg *msg, const void *peer)
+{
+	struct rte_mp_msg reply;
+	uint32_t n = rte_atomic_fetch_add_explicit(&amp;sh-&gt;pings, 1,
+			rte_memory_order_relaxed) + 1;
+
+	memset(&amp;reply, 0, sizeof(reply));
+	snprintf(reply.name, sizeof(reply.name), &quot;%s&quot;, ACT_PING);
+	reply.len_param = snprintf((char *)reply.param, sizeof(reply.param),
+			&quot;pong #%u to &#x27;%.*s&#x27; from primary pid %d&quot;, n,
+			msg-&gt;len_param, (const char *)msg-&gt;param, getpid()) + 1;
+	return rte_mp_reply(&amp;reply, peer);   /* peer = requester&#x27;s socket path */
+}
+
+static int on_bye(const struct rte_mp_msg *msg, const void *peer)
+{
+	struct rte_mp_msg reply;
+
+	printf(&quot;[S] got broadcast &#x27;%s&#x27;: %s\n&quot;, msg-&gt;name, (const char *)msg-&gt;param);
+	memset(&amp;reply, 0, sizeof(reply));
+	snprintf(reply.name, sizeof(reply.name), &quot;%s&quot;, ACT_BYE);
+	reply.len_param = snprintf((char *)reply.param, sizeof(reply.param),
+			&quot;bye from secondary pid %d&quot;, getpid()) + 1;
+	bye_seen = 1;
+	return rte_mp_reply(&amp;reply, peer);
+}
+
+static void run_primary(void)
+{
+	const struct rte_memzone *mz;
+	struct rte_mp_msg req;
+	struct rte_mp_reply rep;
+	struct timespec ts = { .tv_sec = 2 };
+	int i;
+
+	mz = rte_memzone_reserve(MZ_NAME, sizeof(*sh), SOCKET_ID_ANY, 0);
+	if (mz == NULL)
+		rte_exit(EXIT_FAILURE, &quot;memzone_reserve: %s\n&quot;, rte_strerror(rte_errno));
+	sh = mz-&gt;addr;
+	memset(sh, 0, sizeof(*sh));
+	snprintf(sh-&gt;text, sizeof(sh-&gt;text), &quot;written by primary pid %d&quot;, getpid());
+	sh-&gt;self = sh;
+	sh-&gt;dpdk_buf = rte_malloc(&quot;ch16_buf&quot;, 64, 0);
+	if (sh-&gt;dpdk_buf == NULL)
+		rte_exit(EXIT_FAILURE, &quot;rte_malloc failed\n&quot;);
+	snprintf(sh-&gt;dpdk_buf, 64, &quot;rte_malloc buffer of the primary&quot;);
+	sh-&gt;heap_buf = malloc(64);
+	if (sh-&gt;heap_buf == NULL)
+		rte_exit(EXIT_FAILURE, &quot;malloc failed\n&quot;);
+	snprintf(sh-&gt;heap_buf, 64, &quot;malloc buffer of the primary&quot;);
+	sh-&gt;func = (void *)on_ping;
+
+	printf(&quot;[P] pid %d memzone &#x27;%s&#x27; va=%p iova=0x%&quot; PRIx64 &quot; len=%zu\n&quot;,
+	       getpid(), mz-&gt;name, mz-&gt;addr, mz-&gt;iova, mz-&gt;len);
+	printf(&quot;[P] dpdk_buf=%p heap_buf=%p &amp;on_ping=%p\n&quot;,
+	       sh-&gt;dpdk_buf, sh-&gt;heap_buf, sh-&gt;func);
+	if (lock_bug) {
+		/* DON&#x27;T DO THIS: rte_eal_primary_proc_alive() opens and closes the
+		 * config file. Closing ANY descriptor of a file drops ALL of this
+		 * process&#x27;s fcntl() locks on it, including the primary&#x27;s own lock.
+		 * A later --proc-type=auto process then becomes a second primary. */
+		printf(&quot;[P] lockbug: rte_eal_primary_proc_alive() in the primary &quot;
+		       &quot;returned %d and released our config lock\n&quot;,
+		       rte_eal_primary_proc_alive(NULL));
+	}
+
+	if (rte_mp_action_register(ACT_PING, on_ping) &lt; 0)
+		rte_exit(EXIT_FAILURE, &quot;action_register: %s\n&quot;, rte_strerror(rte_errno));
+	printf(&quot;[P] action &#x27;%s&#x27; registered, waiting for a secondary...\n&quot;, ACT_PING);
+	fflush(stdout);
+
+	/* wait (max 15 s) until the secondary says it is done */
+	for (i = 0; i &lt; 1500 &amp;&amp; !rte_atomic_load_explicit(&amp;sh-&gt;done,
+			rte_memory_order_acquire); i++)
+		usleep(10 * 1000);
+
+	printf(&quot;[P] memzone text now: &#x27;%s&#x27;\n&quot;, sh-&gt;text);
+
+	/* A request sent by the PRIMARY goes to ALL secondaries. */
+	memset(&amp;req, 0, sizeof(req));
+	snprintf(req.name, sizeof(req.name), &quot;%s&quot;, ACT_BYE);
+	req.len_param = snprintf((char *)req.param, sizeof(req.param),
+			&quot;primary is shutting down&quot;) + 1;
+	if (rte_mp_request_sync(&amp;req, &amp;rep, &amp;ts) == 0) {
+		printf(&quot;[P] broadcast &#x27;%s&#x27;: nb_sent=%d nb_received=%d\n&quot;,
+		       ACT_BYE, rep.nb_sent, rep.nb_received);
+		for (i = 0; i &lt; rep.nb_received; i++)
+			printf(&quot;[P]   reply %d: %s\n&quot;, i, (char *)rep.msgs[i].param);
+		free(rep.msgs);              /* the caller frees the reply array */
+	} else {
+		printf(&quot;[P] broadcast failed: %s\n&quot;, rte_strerror(rte_errno));
+	}
+	usleep(300 * 1000);  /* let the secondary leave first */
+	printf(&quot;[P] served %u ping(s), exiting\n&quot;,
+	       rte_atomic_load_explicit(&amp;sh-&gt;pings, rte_memory_order_relaxed));
+	rte_mp_action_unregister(ACT_PING);
+	free(sh-&gt;heap_buf);
+	rte_free(sh-&gt;dpdk_buf);
+}
+
+static void run_secondary(void)
+{
+	const struct rte_memzone *mz;
+	struct rte_mp_msg req;
+	struct rte_mp_reply rep;
+	struct timespec ts = { .tv_sec = 1 };
+	struct timespec short_ts = { .tv_nsec = 300 * 1000 * 1000 };
+	int i, ret;
+
+	mz = rte_memzone_lookup(MZ_NAME);
+	if (mz == NULL)
+		rte_exit(EXIT_FAILURE, &quot;memzone &#x27;%s&#x27; not found\n&quot;, MZ_NAME);
+	sh = mz-&gt;addr;
+
+	printf(&quot;[S] pid %d memzone &#x27;%s&#x27; va=%p (primary stored %p) -&gt; %s\n&quot;,
+	       getpid(), mz-&gt;name, mz-&gt;addr, sh-&gt;self,
+	       mz-&gt;addr == sh-&gt;self ? &quot;SAME address&quot; : &quot;DIFFERENT address&quot;);
+	printf(&quot;[S] text: &#x27;%s&#x27;\n&quot;, sh-&gt;text);
+	/* A pointer into DPDK memory works as-is in the secondary: */
+	printf(&quot;[S] dpdk_buf %p -&gt; &#x27;%s&#x27;\n&quot;, sh-&gt;dpdk_buf, (char *)sh-&gt;dpdk_buf);
+	/* A malloc() pointer is only meaningful in the primary: do not touch it. */
+	printf(&quot;[S] heap_buf %p is primary-private heap memory (not dereferenced)\n&quot;,
+	       sh-&gt;heap_buf);
+	printf(&quot;[S] &amp;on_ping here=%p, primary stored %p -&gt; %s\n&quot;,
+	       (void *)on_ping, sh-&gt;func,
+	       (void *)on_ping == sh-&gt;func ? &quot;same (no ASLR?)&quot; :
+	       &quot;DIFFERENT: function pointers are not shareable&quot;);
+	printf(&quot;[S] primary alive: %d\n&quot;, rte_eal_primary_proc_alive(NULL));
+
+	snprintf(sh-&gt;text, sizeof(sh-&gt;text), &quot;overwritten by secondary pid %d&quot;,
+		 getpid());
+
+	/* 1) synchronous request to the primary (unicast) */
+	for (i = 0; i &lt; 2; i++) {
+		memset(&amp;req, 0, sizeof(req));
+		snprintf(req.name, sizeof(req.name), &quot;%s&quot;, ACT_PING);
+		req.len_param = snprintf((char *)req.param, sizeof(req.param),
+				&quot;ping %d&quot;, i) + 1;
+		ret = rte_mp_request_sync(&amp;req, &amp;rep, &amp;ts);
+		if (ret &lt; 0) {
+			/* rte_errno is only meaningful when the call failed */
+			printf(&quot;[S] request failed: %s\n&quot;, rte_strerror(rte_errno));
+		} else if (rep.nb_received != 1) {
+			/* call succeeded but the reply is missing */
+			printf(&quot;[S] request &#x27;%s&#x27;: nb_sent=%d nb_received=%d (no reply)\n&quot;,
+			       ACT_PING, rep.nb_sent, rep.nb_received);
+		} else {
+			printf(&quot;[S] request &#x27;%s&#x27;: nb_sent=%d nb_received=%d reply=&#x27;%s&#x27;\n&quot;,
+			       ACT_PING, rep.nb_sent, rep.nb_received,
+			       (char *)rep.msgs[0].param);
+		}
+		free(rep.msgs);   /* the caller always owns reply.msgs (may be NULL) */
+	}
+
+	/* 2) a request nobody answers: the primary logs &quot;Cannot find action&quot;
+	 * and never replies, so we wait the full timeout. */
+	memset(&amp;req, 0, sizeof(req));
+	snprintf(req.name, sizeof(req.name), &quot;%s&quot;, ACT_NOBODY);
+	if (rte_mp_request_sync(&amp;req, &amp;rep, &amp;short_ts) &lt; 0)
+		printf(&quot;[S] request &#x27;%s&#x27;: rte_errno=%d (%s), nb_sent=%d nb_received=%d\n&quot;,
+		       ACT_NOBODY, rte_errno, rte_strerror(rte_errno),
+		       rep.nb_sent, rep.nb_received);
+	free(rep.msgs);   /* NULL here, free(NULL) is fine */
+
+	/* 3) get ready for the primary&#x27;s broadcast, then signal &quot;done&quot; */
+	if (rte_mp_action_register(ACT_BYE, on_bye) &lt; 0)
+		rte_exit(EXIT_FAILURE, &quot;register %s: %s\n&quot;, ACT_BYE,
+			 rte_strerror(rte_errno));
+	rte_atomic_store_explicit(&amp;sh-&gt;done, 1, rte_memory_order_release);
+	for (i = 0; i &lt; 500 &amp;&amp; !bye_seen; i++)
+		usleep(10 * 1000);
+	rte_mp_action_unregister(ACT_BYE);
+	printf(&quot;[S] done\n&quot;);
+}
+
+int main(int argc, char **argv)
+{
+	int ret = rte_eal_init(argc, argv);
+
+	if (ret &lt; 0) {
+		fprintf(stderr, &quot;rte_eal_init failed: %s\n&quot;, rte_strerror(rte_errno));
+		return 1;
+	}
+	argc -= ret;
+	argv += ret;
+	if (argc &gt; 1 &amp;&amp; strcmp(argv[1], &quot;lockbug&quot;) == 0)
+		lock_bug = 1;
+	if (rte_eal_process_type() == RTE_PROC_PRIMARY)
+		run_primary();
+	else
+		run_secondary();
+	fflush(stdout);
+	rte_eal_cleanup();
+	return 0;
+}</code></pre></div>
+      <div class="tab-panel" data-tab="pipe"><pre data-lines><code class="language-c">/* SPDX-License-Identifier: BSD-3-Clause */
+/*
+ * mp_pipeline.c - Chapter 16: a two-process pipeline over shared objects.
+ *
+ *   PRIMARY  (producer, lcore 0): creates the pktmbuf pool &quot;ch16_pool&quot;, the
+ *            ring &quot;ch16_ring&quot; and the memzone &quot;ch16_ctl&quot;; allocates mbufs,
+ *            stamps a sequence number into each and enqueues them.
+ *   SECONDARY (consumer, lcore 1): finds all three BY NAME, dequeues the
+ *            mbufs, checks the sequence numbers and frees the mbufs back into
+ *            the SAME pool (the free goes into the shared pool&#x27;s ring).
+ *
+ * Usage:  mp_pipeline &lt;EAL args&gt; -- &lt;seconds&gt; [leak]
+ *   seconds  how long to run (primary: produce; secondary: consume)
+ *   leak     (secondary only) exit while still holding one burst of mbufs,
+ *            to show what a leak looks like from the primary&#x27;s side
+ *
+ * Primary death: the secondary checks rte_eal_primary_proc_alive() every
+ * 100 ms. When the primary is gone (run.sh kills it with SIGKILL) it reports
+ * it, stops and exits cleanly. It can never attach to a new primary.
+ *
+ * At the end the primary drains the ring and prints how many mbufs are still
+ * &quot;in use&quot;: 0 means nothing leaked.
+ */
+#include &lt;stdio.h&gt;
+#include &lt;stdlib.h&gt;
+#include &lt;string.h&gt;
+#include &lt;stdint.h&gt;
+#include &lt;inttypes.h&gt;
+#include &lt;unistd.h&gt;
+
+#include &lt;rte_eal.h&gt;
+#include &lt;rte_errno.h&gt;
+#include &lt;rte_lcore.h&gt;
+#include &lt;rte_memzone.h&gt;
+#include &lt;rte_ring.h&gt;
+#include &lt;rte_mempool.h&gt;
+#include &lt;rte_mbuf.h&gt;
+#include &lt;rte_cycles.h&gt;
+#include &lt;rte_stdatomic.h&gt;
+
+#define POOL_NAME &quot;ch16_pool&quot;
+#define RING_NAME &quot;ch16_ring&quot;
+#define CTL_NAME  &quot;ch16_ctl&quot;
+#define NB_MBUF   4095            /* 2^n - 1 is the most efficient size */
+#define CACHE     64
+#define RING_SZ   1024
+#define BURST     32
+
+/* Control block shared through a memzone. */
+struct ctl {
+	RTE_ATOMIC(uint32_t) stop;         /* primary asks the consumer to stop */
+	RTE_ATOMIC(uint32_t) consumers;    /* number of running secondaries */
+	RTE_ATOMIC(uint64_t) produced;
+	RTE_ATOMIC(uint64_t) consumed;
+};
+
+static void pool_report(const char *who, struct rte_mempool *mp)
+{
+	printf(&quot;%s pool &#x27;%s&#x27;: size=%u avail=%u in_use=%u\n&quot;, who, mp-&gt;name,
+	       mp-&gt;size, rte_mempool_avail_count(mp), rte_mempool_in_use_count(mp));
+}
+
+static void run_primary(double secs)
+{
+	struct rte_mempool *mp;
+	struct rte_ring *r;
+	const struct rte_memzone *mz;
+	struct ctl *c;
+	struct rte_mbuf *m[BURST];
+	uint64_t seq = 0, hz = rte_get_tsc_hz();
+	uint64_t start = rte_get_tsc_cycles(), next = start + hz;
+	uint64_t end = start + (uint64_t)(secs * hz), full = 0;
+	unsigned int i, n, left;
+
+	mp = rte_pktmbuf_pool_create(POOL_NAME, NB_MBUF, CACHE, 0,
+				     RTE_MBUF_DEFAULT_BUF_SIZE, rte_socket_id());
+	r = rte_ring_create(RING_NAME, RING_SZ, rte_socket_id(),
+			    RING_F_SP_ENQ | RING_F_SC_DEQ);
+	mz = rte_memzone_reserve(CTL_NAME, sizeof(*c), rte_socket_id(), 0);
+	if (mp == NULL || r == NULL || mz == NULL)
+		rte_exit(EXIT_FAILURE, &quot;create: %s\n&quot;, rte_strerror(rte_errno));
+	c = mz-&gt;addr;
+	memset(c, 0, sizeof(*c));
+	printf(&quot;[P] pid %d created pool=%p ring=%p ctl=%p, producing for %.0f s\n&quot;,
+	       getpid(), (void *)mp, (void *)r, (void *)c, secs);
+	fflush(stdout);
+
+	while (rte_get_tsc_cycles() &lt; end) {
+		if (rte_pktmbuf_alloc_bulk(mp, m, BURST) != 0) {
+			rte_pause();          /* pool empty: consumer is behind */
+			continue;
+		}
+		for (i = 0; i &lt; BURST; i++) {
+			uint64_t *p = (uint64_t *)rte_pktmbuf_append(m[i], 64);
+			*p = seq++;            /* payload = sequence number */
+		}
+		n = rte_ring_enqueue_burst(r, (void **)m, BURST, NULL);
+		if (n &lt; BURST) {               /* ring full: give back the rest */
+			rte_pktmbuf_free_bulk(&amp;m[n], BURST - n);
+			seq -= BURST - n;
+			full++;
+		}
+		rte_atomic_fetch_add_explicit(&amp;c-&gt;produced, n, rte_memory_order_relaxed);
+		if (rte_get_tsc_cycles() &gt;= next) {
+			next += hz;
+			printf(&quot;[P] produced=%&quot; PRIu64 &quot; ring_count=%u consumers=%u\n&quot;,
+			       rte_atomic_load_explicit(&amp;c-&gt;produced, rte_memory_order_relaxed),
+			       rte_ring_count(r),
+			       rte_atomic_load_explicit(&amp;c-&gt;consumers, rte_memory_order_relaxed));
+			fflush(stdout);
+		}
+		if (n &lt; BURST)
+			rte_delay_us_sleep(50);    /* do not spin at 100% on a full ring */
+	}
+
+	/* Stop the consumer, wait up to 1 s for it to leave, then drain. */
+	rte_atomic_store_explicit(&amp;c-&gt;stop, 1, rte_memory_order_release);
+	for (i = 0; i &lt; 100 &amp;&amp; rte_atomic_load_explicit(&amp;c-&gt;consumers,
+			rte_memory_order_acquire) &gt; 0; i++)
+		rte_delay_us_sleep(10000);
+	left = 0;
+	while ((n = rte_ring_dequeue_burst(r, (void **)m, BURST, NULL)) &gt; 0) {
+		rte_pktmbuf_free_bulk(m, n);
+		left += n;
+	}
+	/* our own per-lcore cache counts as &quot;avail&quot;, flush it to be exact */
+	rte_mempool_cache_flush(rte_mempool_default_cache(mp, rte_lcore_id()), mp);
+	printf(&quot;[P] done: produced=%&quot; PRIu64 &quot; consumed=%&quot; PRIu64
+	       &quot; drained_from_ring=%u ring_full_events=%&quot; PRIu64 &quot;\n&quot;,
+	       rte_atomic_load_explicit(&amp;c-&gt;produced, rte_memory_order_relaxed),
+	       rte_atomic_load_explicit(&amp;c-&gt;consumed, rte_memory_order_relaxed),
+	       left, full);
+	pool_report(&quot;[P]&quot;, mp);
+	if (rte_mempool_in_use_count(mp) == 0)
+		printf(&quot;[P] RESULT: no mbufs leaked\n&quot;);
+	else
+		printf(&quot;[P] RESULT: LEAK of %u mbufs (someone exited holding them)\n&quot;,
+		       rte_mempool_in_use_count(mp));
+}
+
+static void run_secondary(double secs, int leak)
+{
+	struct rte_mempool *mp = rte_mempool_lookup(POOL_NAME);
+	struct rte_ring *r = rte_ring_lookup(RING_NAME);
+	const struct rte_memzone *mz = rte_memzone_lookup(CTL_NAME);
+	struct ctl *c;
+	struct rte_mbuf *m[BURST];
+	uint64_t hz = rte_get_tsc_hz(), now;
+	uint64_t start = rte_get_tsc_cycles(), next = start + hz;
+	uint64_t check = start + hz / 10, end = start + (uint64_t)(secs * hz);
+	uint64_t got = 0, expect = UINT64_MAX, gaps = 0;
+	unsigned int i, n;
+	int primary_gone = 0;
+
+	if (mp == NULL || r == NULL || mz == NULL)
+		rte_exit(EXIT_FAILURE, &quot;lookup failed (is the primary running?)\n&quot;);
+	c = mz-&gt;addr;
+	printf(&quot;[S] pid %d found pool=%p ring=%p ctl=%p (same addresses as the primary)\n&quot;,
+	       getpid(), (void *)mp, (void *)r, (void *)c);
+	fflush(stdout);
+	rte_atomic_fetch_add_explicit(&amp;c-&gt;consumers, 1, rte_memory_order_acq_rel);
+
+	while ((now = rte_get_tsc_cycles()) &lt; end &amp;&amp;
+	       !rte_atomic_load_explicit(&amp;c-&gt;stop, rte_memory_order_acquire)) {
+		n = rte_ring_dequeue_burst(r, (void **)m, BURST, NULL);
+		for (i = 0; i &lt; n; i++) {
+			uint64_t s = *rte_pktmbuf_mtod(m[i], uint64_t *);
+			if (expect != UINT64_MAX &amp;&amp; s != expect)
+				gaps++;
+			expect = s + 1;
+		}
+		if (n &gt; 0) {
+			got += n;
+			if (leak &amp;&amp; got &gt; 1000) {   /* keep this burst and walk away */
+				printf(&quot;[S] leak mode: exiting while holding %u mbufs\n&quot;, n);
+				break;
+			}
+			rte_pktmbuf_free_bulk(m, n);   /* back into the shared pool */
+			rte_atomic_fetch_add_explicit(&amp;c-&gt;consumed, n,
+						      rte_memory_order_relaxed);
+		}
+		if (now &gt;= check) {                /* is the primary still there? */
+			check = now + hz / 10;
+			if (!rte_eal_primary_proc_alive(NULL)) {
+				primary_gone = 1;
+				break;
+			}
+		}
+		if (now &gt;= next) {
+			next += hz;
+			printf(&quot;[S] consumed=%&quot; PRIu64 &quot; seq_gaps=%&quot; PRIu64 &quot;\n&quot;, got, gaps);
+			fflush(stdout);
+		}
+	}
+	if (primary_gone) {
+		printf(&quot;[S] PRIMARY IS GONE (rte_eal_primary_proc_alive()=0): stopping.&quot;
+		       &quot; consumed=%&quot; PRIu64 &quot;, ring still holds %u mbufs\n&quot;,
+		       got, rte_ring_count(r));
+		printf(&quot;[S] shared memory is still mapped here, but nobody can &quot;
+		       &quot;re-create the group: exit and restart everything\n&quot;);
+	} else {
+		printf(&quot;[S] stopping: consumed=%&quot; PRIu64 &quot; seq_gaps=%&quot; PRIu64 &quot;\n&quot;,
+		       got, gaps);
+	}
+	/* Our lcore&#x27;s mempool cache lives in the SHARED pool: flush it so the
+	 * next process does not find mbufs parked in a cache slot nobody uses. */
+	rte_mempool_cache_flush(rte_mempool_default_cache(mp, rte_lcore_id()), mp);
+	rte_atomic_fetch_sub_explicit(&amp;c-&gt;consumers, 1, rte_memory_order_acq_rel);
+	fflush(stdout);
+}
+
+int main(int argc, char **argv)
+{
+	double secs = 3;
+	int leak = 0, ret = rte_eal_init(argc, argv);
+
+	if (ret &lt; 0) {
+		fprintf(stderr, &quot;rte_eal_init failed: %s\n&quot;, rte_strerror(rte_errno));
+		return 1;
+	}
+	argc -= ret;
+	argv += ret;
+	if (argc &gt; 1)
+		secs = atof(argv[1]);
+	if (argc &gt; 2 &amp;&amp; strcmp(argv[2], &quot;leak&quot;) == 0)
+		leak = 1;
+
+	if (rte_eal_process_type() == RTE_PROC_PRIMARY)
+		run_primary(secs);
+	else
+		run_secondary(secs, leak);
+	rte_eal_cleanup();
+	return 0;
+}</code></pre></div>
+      <div class="tab-panel" data-tab="png"><pre data-lines><code class="language-c">/* SPDX-License-Identifier: BSD-3-Clause */
+/*
+ * pcapng_write.c - Chapter 16: the pcapng library on its own, in ONE process.
+ *
+ * This is the work that pdump and dpdk-dumpcap split between two processes:
+ *   fast path (primary):  rte_pcapng_copy()          mbuf -&gt; EPB-formatted copy
+ *   writer (secondary):   rte_pcapng_write_packets() copies -&gt; file (writev)
+ * Here we do both, so you can see the blocks in the file and measure what one
+ * rte_pcapng_copy() costs at different snap lengths.
+ *
+ * Part 1 writes demo.pcapng: SHB, one IDB for port 0 (net_null0), 8 EPBs
+ *        (RX and TX, one with a per-packet comment) and an ISB.
+ * Part 2 times rte_pcapng_copy() + free for a 1514-byte frame at snaplen
+ *        64, 128 and &quot;everything&quot;, 5 runs x 200000 packets each.
+ *
+ * Run: ./pcapng_write -l 0 --no-pci --no-huge -m 128 --file-prefix=ch16-png \
+ *          --vdev=net_null0 -- demo.pcapng
+ */
+#include &lt;stdio.h&gt;
+#include &lt;stdlib.h&gt;
+#include &lt;string.h&gt;
+#include &lt;stdint.h&gt;
+#include &lt;inttypes.h&gt;
+#include &lt;fcntl.h&gt;
+#include &lt;unistd.h&gt;
+
+#include &lt;rte_eal.h&gt;
+#include &lt;rte_errno.h&gt;
+#include &lt;rte_lcore.h&gt;
+#include &lt;rte_ethdev.h&gt;
+#include &lt;rte_mbuf.h&gt;
+#include &lt;rte_cycles.h&gt;
+#include &lt;rte_ether.h&gt;
+#include &lt;rte_ip.h&gt;
+#include &lt;rte_udp.h&gt;
+#include &lt;rte_pcapng.h&gt;
+
+#define NB_PKTS  8
+#define BENCH_N  200000
+#define RUNS     5
+
+/* Build a UDP/IPv4 frame of &#x27;len&#x27; bytes with the given source port. */
+static struct rte_mbuf *make_frame(struct rte_mempool *mp, uint16_t len,
+				   uint16_t sport)
+{
+	struct rte_mbuf *m = rte_pktmbuf_alloc(mp);
+	struct rte_ether_hdr *eth;
+	struct rte_ipv4_hdr *ip;
+	struct rte_udp_hdr *udp;
+
+	if (m == NULL || rte_pktmbuf_append(m, len) == NULL)
+		rte_exit(EXIT_FAILURE, &quot;cannot build frame\n&quot;);
+	memset(rte_pktmbuf_mtod(m, void *), 0, len);
+	eth = rte_pktmbuf_mtod(m, struct rte_ether_hdr *);
+	ip  = (struct rte_ipv4_hdr *)(eth + 1);
+	udp = (struct rte_udp_hdr *)(ip + 1);
+	eth-&gt;ether_type = rte_cpu_to_be_16(RTE_ETHER_TYPE_IPV4);
+	eth-&gt;src_addr.addr_bytes[0] = 0x02;
+	eth-&gt;src_addr.addr_bytes[5] = 0x01;
+	eth-&gt;dst_addr.addr_bytes[0] = 0x02;
+	eth-&gt;dst_addr.addr_bytes[5] = 0x02;
+	ip-&gt;version_ihl = RTE_IPV4_VHL_DEF;
+	ip-&gt;total_length = rte_cpu_to_be_16(len - sizeof(*eth));
+	ip-&gt;time_to_live = 64;
+	ip-&gt;next_proto_id = IPPROTO_UDP;
+	ip-&gt;src_addr = rte_cpu_to_be_32(RTE_IPV4(10, 16, 0, 1));
+	ip-&gt;dst_addr = rte_cpu_to_be_32(RTE_IPV4(10, 16, 1, 1));
+	ip-&gt;hdr_checksum = rte_ipv4_cksum(ip);
+	udp-&gt;src_port = rte_cpu_to_be_16(sport);
+	udp-&gt;dst_port = rte_cpu_to_be_16(53);
+	udp-&gt;dgram_len = rte_cpu_to_be_16(len - sizeof(*eth) - sizeof(*ip));
+	m-&gt;port = 0;
+	return m;
+}
+
+static int cmp_u64(const void *a, const void *b)
+{
+	uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+	return x &lt; y ? -1 : x &gt; y;
+}
+
+int main(int argc, char **argv)
+{
+	const char *path = &quot;demo.pcapng&quot;;
+	struct rte_mempool *orig_mp, *copy_mp;
+	struct rte_mbuf *copies[NB_PKTS], *m;
+	rte_pcapng_t *png;
+	ssize_t n;
+	int fd, i, ret;
+
+	ret = rte_eal_init(argc, argv);
+	if (ret &lt; 0)
+		rte_exit(EXIT_FAILURE, &quot;EAL init failed\n&quot;);
+	argc -= ret;
+	argv += ret;
+	if (argc &gt; 1)
+		path = argv[1];
+	if (rte_eth_dev_count_avail() == 0)
+		rte_exit(EXIT_FAILURE, &quot;need a port: pass --vdev=net_null0\n&quot;);
+
+	orig_mp = rte_pktmbuf_pool_create(&quot;orig&quot;, 1023, 0, 0,
+					  RTE_MBUF_DEFAULT_BUF_SIZE, rte_socket_id());
+	/* Copies carry the EPB header and options too: size the data room with
+	 * rte_pcapng_mbuf_size() for the largest snaplen we will use. */
+	printf(&quot;rte_pcapng_mbuf_size(64)=%u  rte_pcapng_mbuf_size(1514)=%u\n&quot;,
+	       rte_pcapng_mbuf_size(64), rte_pcapng_mbuf_size(1514));
+	copy_mp = rte_pktmbuf_pool_create(&quot;copies&quot;, 1023, 0, 0,
+					  rte_pcapng_mbuf_size(1514), rte_socket_id());
+	if (orig_mp == NULL || copy_mp == NULL)
+		rte_exit(EXIT_FAILURE, &quot;pool: %s\n&quot;, rte_strerror(rte_errno));
+
+	/* ---- Part 1: write a small pcapng file ---- */
+	fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	if (fd &lt; 0)
+		rte_exit(EXIT_FAILURE, &quot;open %s failed\n&quot;, path);
+	png = rte_pcapng_fdopen(fd, &quot;Linux&quot;, &quot;x86 VM&quot;, &quot;ch16 pcapng_write&quot;,
+				&quot;written by chapter 16&quot;);              /* -&gt; SHB */
+	if (png == NULL)
+		rte_exit(EXIT_FAILURE, &quot;fdopen: %s\n&quot;, rte_strerror(rte_errno));
+	ret = rte_pcapng_add_interface(png, 0, DLT_EN10MB, &quot;ch16-port0&quot;,
+				       &quot;net_null0 demo port&quot;, &quot;udp&quot;);  /* -&gt; IDB */
+	if (ret &lt; 0)
+		rte_exit(EXIT_FAILURE, &quot;add_interface failed (returns -1)\n&quot;);
+	printf(&quot;add_interface wrote %d bytes\n&quot;, ret);
+
+	for (i = 0; i &lt; NB_PKTS; i++) {
+		m = make_frame(orig_mp, 60 + 8 * i, 1000 + i);
+		copies[i] = rte_pcapng_copy(0, i % 2, m, copy_mp,
+				i &lt; 4 ? UINT32_MAX : 42,                  /* snaplen */
+				i % 2 ? RTE_PCAPNG_DIRECTION_OUT : RTE_PCAPNG_DIRECTION_IN,
+				i == 0 ? &quot;first packet&quot; : NULL);
+		if (copies[i] == NULL)
+			rte_exit(EXIT_FAILURE, &quot;pcapng_copy failed\n&quot;);
+		printf(&quot;pkt %d: original pkt_len=%u -&gt; copy pkt_len=%u segs=%u\n&quot;,
+		       i, rte_pktmbuf_pkt_len(m), rte_pktmbuf_pkt_len(copies[i]),
+		       copies[i]-&gt;nb_segs);
+		rte_pktmbuf_free(m);  /* the original can go: the copy is independent */
+	}
+	n = rte_pcapng_write_packets(png, copies, NB_PKTS);     /* -&gt; 8 x EPB */
+	if (n &lt; 0)
+		rte_exit(EXIT_FAILURE, &quot;write_packets: %s\n&quot;, rte_strerror(rte_errno));
+	printf(&quot;write_packets wrote %zd bytes\n&quot;, n);
+	/* 26.11: write_packets does NOT free the mbufs (the header comment says
+	 * it does; the code and dpdk-dumpcap say otherwise). Free them here. */
+	rte_pktmbuf_free_bulk(copies, NB_PKTS);
+	n = rte_pcapng_write_stats(png, 0, NB_PKTS, 0, &quot;end of demo&quot;); /* -&gt; ISB */
+	if (n &lt; 0)
+		rte_exit(EXIT_FAILURE, &quot;write_stats: %s\n&quot;, rte_strerror(rte_errno));
+	printf(&quot;write_stats wrote %zd bytes\n&quot;, n);
+	rte_pcapng_close(png);                                  /* closes fd too */
+	printf(&quot;wrote %s\n&quot;, path);
+
+	/* ---- Part 2: what does one rte_pcapng_copy() cost? ---- */
+	{
+		static const uint32_t snaps[] = { 64, 128, UINT32_MAX };
+		struct rte_mbuf *big = make_frame(orig_mp, 1514, 1003);
+		unsigned int s;
+		int r, k;
+
+		printf(&quot;\nrte_pcapng_copy()+free of a 1514-byte frame, %d runs x %d pkts &quot;
+		       &quot;(TSC %&quot; PRIu64 &quot; Hz)\n&quot;, RUNS, BENCH_N, rte_get_tsc_hz());
+		for (s = 0; s &lt; RTE_DIM(snaps); s++) {
+			uint64_t ns[RUNS];
+
+			for (r = 0; r &lt; RUNS; r++) {
+				uint64_t t0 = rte_rdtsc_precise();
+
+				for (k = 0; k &lt; BENCH_N; k++) {
+					struct rte_mbuf *c = rte_pcapng_copy(0, 0, big, copy_mp,
+						snaps[s], RTE_PCAPNG_DIRECTION_IN, NULL);
+					rte_pktmbuf_free(c);
+				}
+				ns[r] = (rte_rdtsc_precise() - t0) * 1000000000ULL /
+					rte_get_tsc_hz() / BENCH_N;
+			}
+			qsort(ns, RUNS, sizeof(ns[0]), cmp_u64);
+			if (snaps[s] == UINT32_MAX)
+				printf(&quot;  snaplen=all : median %&quot; PRIu64 &quot; ns/pkt (min %&quot; PRIu64
+				       &quot;, max %&quot; PRIu64 &quot;)\n&quot;, ns[RUNS / 2], ns[0], ns[RUNS - 1]);
+			else
+				printf(&quot;  snaplen=%-4u: median %&quot; PRIu64 &quot; ns/pkt (min %&quot; PRIu64
+				       &quot;, max %&quot; PRIu64 &quot;)\n&quot;, snaps[s], ns[RUNS / 2], ns[0],
+				       ns[RUNS - 1]);
+		}
+		rte_pktmbuf_free(big);
+	}
+	rte_eal_cleanup();
+	return 0;
+}</code></pre></div>
+      <div class="tab-panel" data-tab="async"><pre data-lines><code class="language-c">/* SPDX-License-Identifier: BSD-3-Clause */
+/*
+ * solutions/mp_ipc_async.c - Chapter 16, exercise 2 (medium).
+ *
+ * An ASYNCHRONOUS IPC client. It is a secondary only: start ../mp_ipc as the
+ * primary (it answers &quot;ch16_ping&quot;), then run this program. It sends:
+ *   1. rte_mp_request_async(&quot;ch16_ping&quot;, 1 s)    -&gt; callback with 1 reply
+ *   2. rte_mp_request_async(&quot;ch16_nobody&quot;, 0.3 s) -&gt; callback on TIMEOUT,
+ *      nb_sent=1 nb_received=0, called from the interrupt thread
+ * and keeps doing &quot;useful work&quot; (counting loop iterations) while it waits.
+ * Finally it sets the primary&#x27;s &quot;done&quot; flag so ../mp_ipc can finish.
+ *
+ * Rules shown here:
+ *   - the callback gets the original request, so one callback can serve
+ *     several requests (we switch on request-&gt;name);
+ *   - the EAL frees reply-&gt;msgs after the callback: do NOT free them;
+ *   - no malloc, no alarms, no new sync requests inside the callback.
+ *
+ * Run:
+ *   ../mp_ipc -l 0 -m 64 --no-pci --file-prefix=ch16-async --proc-type=primary &amp;
+ *   ./mp_ipc_async -l 1 --no-pci --file-prefix=ch16-async --proc-type=secondary
+ */
+#include &lt;stdio.h&gt;
+#include &lt;stdlib.h&gt;
+#include &lt;string.h&gt;
+#include &lt;stdint.h&gt;
+#include &lt;unistd.h&gt;
+#include &lt;time.h&gt;
+
+#include &lt;rte_eal.h&gt;
+#include &lt;rte_errno.h&gt;
+#include &lt;rte_lcore.h&gt;
+#include &lt;rte_memzone.h&gt;
+#include &lt;rte_cycles.h&gt;
+#include &lt;rte_stdatomic.h&gt;
+
+/* must match struct shared in ../mp_ipc.c (same layout, same memzone) */
+struct shared {
+	char   text[64];
+	void  *self, *dpdk_buf, *heap_buf, *func;
+	RTE_ATOMIC(uint32_t) pings;
+	RTE_ATOMIC(uint32_t) done;
+};
+
+static RTE_ATOMIC(uint32_t) completed;   /* callbacks that have run */
+
+static int on_reply(const struct rte_mp_msg *request,
+		    const struct rte_mp_reply *reply)
+{
+	/* Runs in the IPC thread (reply arrived) or in the interrupt thread
+	 * (timeout). Only print and count: no allocation, no blocking. */
+	if (reply-&gt;nb_received &gt; 0)
+		printf(&quot;[A] callback for &#x27;%s&#x27;: nb_sent=%d nb_received=%d reply=&#x27;%s&#x27;\n&quot;,
+		       request-&gt;name, reply-&gt;nb_sent, reply-&gt;nb_received,
+		       (const char *)reply-&gt;msgs[0].param);
+	else
+		printf(&quot;[A] callback for &#x27;%s&#x27;: nb_sent=%d nb_received=%d -&gt; TIMED OUT\n&quot;,
+		       request-&gt;name, reply-&gt;nb_sent, reply-&gt;nb_received);
+	fflush(stdout);
+	rte_atomic_fetch_add_explicit(&amp;completed, 1, rte_memory_order_release);
+	return 0;   /* the EAL frees reply-&gt;msgs after we return */
+}
+
+static int send_async(const char *name, const char *text, long ns)
+{
+	struct rte_mp_msg req;
+	struct timespec ts = { .tv_sec = ns / 1000000000L, .tv_nsec = ns % 1000000000L };
+
+	memset(&amp;req, 0, sizeof(req));
+	snprintf(req.name, sizeof(req.name), &quot;%s&quot;, name);
+	req.len_param = snprintf((char *)req.param, sizeof(req.param), &quot;%s&quot;, text) + 1;
+	if (rte_mp_request_async(&amp;req, &amp;ts, on_reply) &lt; 0) {
+		printf(&quot;[A] request_async(&#x27;%s&#x27;) failed: %s\n&quot;, name, rte_strerror(rte_errno));
+		return -1;
+	}
+	printf(&quot;[A] request_async(&#x27;%s&#x27;, timeout %ld ms) returned at once\n&quot;,
+	       name, ns / 1000000);
+	return 0;
+}
+
+int main(int argc, char **argv)
+{
+	const struct rte_memzone *mz;
+	uint64_t spins = 0, t0;
+	int expected = 0;
+
+	if (rte_eal_init(argc, argv) &lt; 0) {
+		fprintf(stderr, &quot;rte_eal_init failed (is ../mp_ipc running as primary?)\n&quot;);
+		return 1;
+	}
+	if (rte_eal_process_type() != RTE_PROC_SECONDARY)
+		rte_exit(EXIT_FAILURE, &quot;run me as --proc-type=secondary\n&quot;);
+
+	t0 = rte_get_timer_cycles();
+	expected += send_async(&quot;ch16_ping&quot;, &quot;async ping&quot;, 1000000000L) == 0;
+	expected += send_async(&quot;ch16_nobody&quot;, &quot;anyone?&quot;, 300000000L) == 0;
+
+	/* The caller is free to work while the replies are in flight. */
+	while ((int)rte_atomic_load_explicit(&amp;completed, rte_memory_order_acquire) &lt; expected &amp;&amp;
+	       rte_get_timer_cycles() - t0 &lt; 3 * rte_get_timer_hz())
+		spins++;
+	printf(&quot;[A] both callbacks done after %.0f ms; the main loop ran %s &quot;
+	       &quot;iterations meanwhile\n&quot;,
+	       (double)(rte_get_timer_cycles() - t0) * 1000 / rte_get_timer_hz(),
+	       spins &gt; 1000000 ? &quot;millions of&quot; : &quot;some&quot;);
+
+	mz = rte_memzone_lookup(&quot;ch16_shared&quot;);
+	if (mz != NULL) {
+		struct shared *sh = mz-&gt;addr;
+		rte_atomic_store_explicit(&amp;sh-&gt;done, 1, rte_memory_order_release);
+	}
+	sleep(1);          /* the primary broadcasts &quot;ch16_bye&quot;; nobody handles it here */
+	rte_eal_cleanup();
+	return 0;
+}</code></pre></div>
+      <div class="tab-panel" data-tab="mk"><pre><code class="language-make"># Chapter 16 - Multi-process DPDK and packet capture
+# Build: source the DPDK env script (PKG_CONFIG_PATH), then `make`.
+APPS = mp_ipc mp_pipeline pcapng_write solutions/mp_ipc_async
+EXPERIMENTAL = 1
+include ../../../common/Makefile.inc</code></pre></div>
+      <div class="tab-panel" data-tab="run"><pre data-lines><code class="language-bash">#!/usr/bin/env bash
+# SPDX-License-Identifier: BSD-3-Clause
+# Chapter 16: build and run every example. To refresh the captured output:
+#     ./run.sh 2&gt;&amp;1 | tee expected_output.txt
+#
+# Multi-process needs hugepages: a secondary cannot attach to a --no-huge or
+# --in-memory primary. So the primaries here use -m 64 (32 x 2 MB pages) and a
+# unique --file-prefix=ch16-*. The hugepage pool on this machine is shared with
+# other users: the trap removes /run/dpdk/ch16-* and /dev/hugepages/ch16-*map_*
+# because a primary stopped by a signal (or killed) leaves its 32 files behind.
+# Every process runs under timeout. No veth, tap or real NIC is used.
+set -u
+cd &quot;$(dirname &quot;$0&quot;)&quot;
+
+ENV_SH=${ENV_SH:-/tmp/claude-0/-home-user-ai-lab/fae9d2b5-bcbe-5be9-a4f0-08ae6c821ee6/scratchpad/dpdk-env.sh}
+# shellcheck disable=SC1090
+[ -f &quot;$ENV_SH&quot; ] &amp;&amp; source &quot;$ENV_SH&quot;
+E=$DPDK_SRC/build/examples          # prebuilt samples are not on PATH
+TMP=$(mktemp -d)
+
+cleanup() {
+	pkill -INT -f &#x27;^[^ ]*(timeout|mp_ipc|mp_pipeline|mp_ipc_async|dpdk-[a-z_]+) .*file-prefix=ch16-&#x27; 2&gt;/dev/null
+	sleep 0.5
+	pkill -KILL -f &#x27;^[^ ]*(timeout|mp_ipc|mp_pipeline|mp_ipc_async|dpdk-[a-z_]+) .*file-prefix=ch16-&#x27; 2&gt;/dev/null
+	wait 2&gt;/dev/null
+	rm -rf /run/dpdk/ch16-* /var/run/dpdk/ch16-* /dev/hugepages/ch16-*map_* &quot;$TMP&quot;
+}
+trap cleanup EXIT INT TERM
+
+make -s all || { echo &quot;build failed&quot;; exit 1; }
+
+# filter: strip ANSI codes and the EAL lines that are the same in every run
+filt() {
+	sed &#x27;s/\x1b\[[0-9;]*m//g&#x27; |
+		grep -v &#x27;^EAL: \(Detected CPU\|Detected NUMA\|Detected static\)&#x27;
+}
+# bg &lt;log&gt; &lt;cmd...&gt;: start a primary in the background (line-buffered)
+bg() {
+	local log=$1; shift
+	timeout -s INT -k 5 &quot;${T:-20}&quot; stdbuf -oL &quot;$@&quot; &gt; &quot;$log&quot; 2&gt;&amp;1 &amp;
+	BG=$!
+}
+# fg &lt;cmd...&gt;: echo and run a bounded foreground command
+fg() {
+	local a line=&quot;\$&quot;
+	for a in &quot;$@&quot;; do case $a in *&quot; &quot;*) line+=&quot; &#x27;$a&#x27;&quot;;; *) line+=&quot; $a&quot;;; esac; done
+	echo &quot;$line&quot;
+	timeout -s INT -k 5 &quot;${T:-15}&quot; stdbuf -oL &quot;$@&quot; 2&gt;&amp;1 | filt
+	local rc=${PIPESTATUS[0]}
+	[ &quot;$rc&quot; -ne 0 ] &amp;&amp; echo &quot;[exit status $rc]&quot;
+	return 0
+}
+hugefiles() { ls /dev/hugepages 2&gt;/dev/null | grep -c &quot;^$1map_&quot;; }
+
+echo &quot;=== 1. mp_ipc: one memzone, identical addresses, rte_mp IPC ===&quot;
+echo &quot;\$ ./mp_ipc -l 0 -m 64 --no-pci --file-prefix=ch16-ipc --proc-type=primary &amp;&quot;
+bg &quot;$TMP/ipc_p.txt&quot; ./mp_ipc -l 0 -m 64 --no-pci --file-prefix=ch16-ipc --proc-type=primary
+sleep 1.5
+echo &quot;\$ ls /run/dpdk/ch16-ipc   # the runtime directory the primary created&quot;
+ls /run/dpdk/ch16-ipc | tr &#x27;\n&#x27; &#x27; &#x27;; echo
+echo &quot;\$ ls /dev/hugepages | grep -c ch16-ipcmap_   # its hugepage files&quot;
+hugefiles ch16-ipc
+fg ./mp_ipc -l 1 --no-pci --file-prefix=ch16-ipc --proc-type=auto
+wait &quot;$BG&quot;
+echo &quot;--- primary output:&quot;
+filt &lt; &quot;$TMP/ipc_p.txt&quot;
+echo &quot;\$ ls /dev/hugepages | grep -c ch16-ipcmap_   # after a CLEAN exit&quot;
+hugefiles ch16-ipc
+rm -rf /run/dpdk/ch16-ipc /dev/hugepages/ch16-ipcmap_*
+
+echo
+echo &quot;=== 2. mp_pipeline: shared ring + mempool, producer and consumer processes ===&quot;
+echo &quot;\$ ./mp_pipeline -l 0 -m 64 --no-pci --file-prefix=ch16-pipe --proc-type=primary -- 4 &amp;&quot;
+bg &quot;$TMP/pipe_p.txt&quot; ./mp_pipeline -l 0 -m 64 --no-pci --file-prefix=ch16-pipe --proc-type=primary -- 4
+sleep 1
+fg ./mp_pipeline -l 1 --no-pci --file-prefix=ch16-pipe --proc-type=secondary -- 2.5
+wait &quot;$BG&quot;
+echo &quot;--- primary output:&quot;
+filt &lt; &quot;$TMP/pipe_p.txt&quot;
+rm -rf /run/dpdk/ch16-pipe /dev/hugepages/ch16-pipemap_*
+
+echo
+echo &quot;=== 3. mp_pipeline: SIGKILL the primary while the secondary runs ===&quot;
+echo &quot;\$ ./mp_pipeline -l 0 -m 64 --no-pci --file-prefix=ch16-kill --proc-type=primary -- 10 &amp;&quot;
+bg &quot;$TMP/kill_p.txt&quot; ./mp_pipeline -l 0 -m 64 --no-pci --file-prefix=ch16-kill --proc-type=primary -- 10
+# We are about to SIGKILL this job on purpose. disown it so bash does not
+# print its job-control &quot;Killed&quot; notice (which appears only on some runs).
+disown &quot;$BG&quot;
+sleep 1
+echo &quot;\$ ./mp_pipeline -l 1 --no-pci --file-prefix=ch16-kill --proc-type=secondary -- 10 &amp;&quot;
+T=20 bg &quot;$TMP/kill_s.txt&quot; ./mp_pipeline -l 1 --no-pci --file-prefix=ch16-kill --proc-type=secondary -- 10
+SBG=$BG
+sleep 2.2
+echo &quot;\$ kill -9 &lt;primary pid&gt;&quot;
+pkill -KILL -f &#x27;^[^ ]*mp_pipeline -l 0 -m 64 --no-pci --file-prefix=ch16-kill&#x27;
+wait &quot;$SBG&quot; 2&gt;/dev/null
+sleep 0.3   # let timeout notice its child died (the primary log is complete)
+echo &quot;--- primary output (killed):&quot;
+filt &lt; &quot;$TMP/kill_p.txt&quot;
+echo &quot;--- secondary output:&quot;
+filt &lt; &quot;$TMP/kill_s.txt&quot;
+echo &quot;\$ ls /dev/hugepages | grep -c ch16-killmap_   # left behind by the killed primary&quot;
+hugefiles ch16-kill
+rm -rf /run/dpdk/ch16-kill /dev/hugepages/ch16-killmap_*
+
+echo
+echo &quot;=== 4. Exercise 1 solution: restart the secondary, check for leaks ===&quot;
+./solutions/restart_check.sh 2&gt;&amp;1 | filt
+
+echo
+echo &quot;=== 5. Exercise 2 solution: asynchronous IPC with a timeout ===&quot;
+echo &quot;\$ ./mp_ipc -l 0 -m 64 --no-pci --file-prefix=ch16-async --proc-type=primary &amp;&quot;
+bg &quot;$TMP/async_p.txt&quot; ./mp_ipc -l 0 -m 64 --no-pci --file-prefix=ch16-async --proc-type=primary
+sleep 1.5
+fg ./solutions/mp_ipc_async -l 1 --no-pci --file-prefix=ch16-async --proc-type=secondary
+wait &quot;$BG&quot;
+echo &quot;--- primary output:&quot;
+filt &lt; &quot;$TMP/async_p.txt&quot;
+rm -rf /run/dpdk/ch16-async /dev/hugepages/ch16-asyncmap_*
+
+echo
+echo &quot;=== 6. dpdk-hotplug_mp: a secondary attaches a vdev, the primary sees it ===&quot;
+echo &quot;\$ (commands: list at t=2,5,7 s) | \$E/dpdk-hotplug_mp -l 0 -m 32 --no-pci --file-prefix=ch16-hp &amp;&quot;
+( sleep 2; echo list; sleep 3; echo list; sleep 2; echo list; echo quit ) |
+	timeout -s INT -k 5 20 &quot;$E/dpdk-hotplug_mp&quot; -l 0 -m 32 --no-pci --file-prefix=ch16-hp \
+	&gt; &quot;$TMP/hp_p.txt&quot; 2&gt;&amp;1 &amp;
+HP=$!
+sleep 1
+echo &quot;\$ (attach net_null5; list; detach net_null5; list) | \$E/dpdk-hotplug_mp -l 1 --no-pci --proc-type=secondary --file-prefix=ch16-hp&quot;
+( sleep 1; echo &quot;attach net_null5&quot;; sleep 1; echo list; sleep 2.5; echo &quot;detach net_null5&quot;; sleep 1; echo list; echo quit ) |
+	timeout -s INT -k 5 20 &quot;$E/dpdk-hotplug_mp&quot; -l 1 --no-pci --proc-type=secondary --file-prefix=ch16-hp 2&gt;&amp;1 | filt
+wait &quot;$HP&quot;
+echo &quot;--- primary output:&quot;
+filt &lt; &quot;$TMP/hp_p.txt&quot;
+rm -rf /run/dpdk/ch16-hp /dev/hugepages/ch16-hpmap_*
+
+echo
+echo &quot;=== 7. pcapng_write: the pcapng library in one process ===&quot;
+fg ./pcapng_write -l 0 --no-pci --no-huge -m 128 --file-prefix=ch16-png --vdev=net_null0 -- &quot;$TMP/demo.pcapng&quot;
+echo &quot;\$ python3 -I pcapng_dump.py demo.pcapng 8&quot;
+python3 -I pcapng_dump.py &quot;$TMP/demo.pcapng&quot; 8
+
+echo
+echo &quot;=== 8. dpdk-dumpcap: capture from a running testpmd primary ===&quot;
+python3 -I mkpcap.py &quot;$TMP/in.pcap&quot; 64
+echo &quot;\$ dpdk-testpmd -l 0-1 --no-pci -m 64 --file-prefix=ch16-dc --vdev=net_pcap0,rx_pcap=in.pcap,infinite_rx=1 -- --total-num-mbufs=8192 --stats-period 1 --forward-mode=macswap &amp;&quot;
+T=25 bg &quot;$TMP/dc_p.txt&quot; dpdk-testpmd -l 0-1 --no-pci -m 64 --file-prefix=ch16-dc \
+	--vdev=&quot;net_pcap0,rx_pcap=$TMP/in.pcap,infinite_rx=1&quot; -- \
+	--total-num-mbufs=8192 --stats-period 1 --forward-mode=macswap
+TP=$BG
+sleep 3
+fg dpdk-dumpcap --file-prefix=ch16-dc -D
+fg dpdk-dumpcap --file-prefix=ch16-dc -i 0 -f &#x27;udp src port 1003&#x27; -d
+fg dpdk-dumpcap --file-prefix=ch16-dc --lcore=2 -i 0 -c 20 -f &#x27;udp src port 1003&#x27; -w &quot;$TMP/cap.pcapng&quot;
+echo &quot;\$ python3 -I pcapng_dump.py cap.pcapng 3&quot;
+python3 -I pcapng_dump.py &quot;$TMP/cap.pcapng&quot; 3
+echo &quot;\$ ls /run/dpdk/ch16-dc   # a secondary&#x27;s mp_socket_&lt;pid&gt;_&lt;tsc&gt; appears while it runs, and goes away&quot;
+ls /run/dpdk/ch16-dc | tr &#x27;\n&#x27; &#x27; &#x27;; echo
+kill -INT &quot;$TP&quot;; wait &quot;$TP&quot; 2&gt;/dev/null
+echo &quot;--- testpmd (primary), last statistics block:&quot;
+sed &#x27;s/\x1b\[[0-9;]*[A-Za-z]//g&#x27; &quot;$TMP/dc_p.txt&quot; | grep -B8 &#x27;Tx-bps&#x27; | tail -9
+echo &quot;\$ ls /dev/hugepages | grep -c ch16-dcmap_   # testpmd stopped by SIGINT&quot;
+hugefiles ch16-dc
+rm -rf /run/dpdk/ch16-dc /dev/hugepages/ch16-dcmap_*
+
+echo
+echo &quot;=== 9. dpdk-proc-info: statistics from a secondary ===&quot;
+echo &quot;\$ dpdk-testpmd -l 0-1 --no-pci -m 64 --file-prefix=ch16-pi --vdev=net_null0 --vdev=net_null1 -- --total-num-mbufs=8192 --stats-period 1 &amp;&quot;
+T=25 bg &quot;$TMP/pi_p.txt&quot; dpdk-testpmd -l 0-1 --no-pci -m 64 --file-prefix=ch16-pi \
+	--vdev=net_null0 --vdev=net_null1 -- --total-num-mbufs=8192 --stats-period 1
+TP=$BG
+sleep 3
+fg dpdk-proc-info --file-prefix=ch16-pi --no-pci -- --stats
+fg dpdk-proc-info --file-prefix=ch16-pi --no-pci -- -p 1 --xstats=hide_zero
+echo &quot;# --stats and --xstats together: proc-info prints only --stats (if/else in app/proc-info/main.c)&quot;
+fg dpdk-proc-info --file-prefix=ch16-pi --no-pci -- -p 1 --stats --xstats
+fg dpdk-proc-info --file-prefix=ch16-pi --no-pci -- --show-mempool=mb_pool_0
+fg dpdk-proc-info --file-prefix=ch16-pi --no-pci -- --show-ring
+kill -INT &quot;$TP&quot;; wait &quot;$TP&quot; 2&gt;/dev/null
+rm -rf /run/dpdk/ch16-pi /dev/hugepages/ch16-pimap_*
+
+echo
+echo &quot;=== 10. capture_cost.sh: forwarding rate while dumpcap is attached ===&quot;
+# capture_cost.csv is the snapshot the HTML page was built from. Fresh
+# numbers go to capture_cost.latest.csv so a re-run never overwrites it;
+# rates vary from run to run on a shared VM.
+./capture_cost.sh capture_cost.latest.csv
+
+echo
+echo &quot;=== 11. mp_errors.sh: multi-process start-up errors ===&quot;
+./mp_errors.sh
+
+echo
+echo &quot;=== done; hugepage files left by ch16 runs: $(ls /dev/hugepages | grep -c &#x27;^ch16-&#x27;) (trap cleans up) ===&quot;</code></pre></div>
+      <div class="tab-panel" data-tab="cc"><pre data-lines><code class="language-bash">#!/usr/bin/env bash
+# SPDX-License-Identifier: BSD-3-Clause
+# capture_cost.sh - Chapter 16: what does packet capture cost the primary?
+#
+# One testpmd primary forwards (io mode, 1 forwarding lcore) packets replayed
+# from a pcap file with infinite_rx. While it runs, dpdk-dumpcap attaches as a
+# secondary several times with different filters and snap lengths. For each
+# phase we take the primary&#x27;s per-second Rx-pps samples while dumpcap is
+# attached (5 samples, the ones at the edges of the phase are dropped) and
+# print the median, min and max, plus dumpcap&#x27;s final counters.
+#
+# Read the last two columns carefully. dumpcap always captures BOTH directions
+# (RTE_PDUMP_FLAG_RXTX, app/dumpcap/main.c), so with --forward-mode=io every
+# forwarded packet passes the pdump RX callback and the pdump TX callback.
+# &quot;seen&quot; is what dumpcap reports as &quot;received&quot;: pdump&#x27;s accepted + filtered
+# counters summed over RX and TX (app/dumpcap/main.c, report_packet_stats()).
+# It counts packets the primary&#x27;s callbacks examined (about 2x the packets
+# forwarded), NOT packets dumpcap received: with a filter that matches
+# nothing dumpcap receives zero. &quot;dropped&quot; is nombuf + ringfull: copies pdump
+# made (or tried to make) but could not hand over to dumpcap.
+#
+# dumpcap writes to /dev/null here: a full-rate capture to a real file writes
+# ~800 MB/s (we measured 2.4 GB in 3 s) and would fill the disk.
+# Numbers come from a shared 4-vCPU VM with a software PMD: compare them with
+# each other, not with a physical NIC.
+#
+# Usage: ./capture_cost.sh [csv_out]
+set -u
+cd &quot;$(dirname &quot;$0&quot;)&quot;
+ENV_SH=${ENV_SH:-/tmp/claude-0/-home-user-ai-lab/fae9d2b5-bcbe-5be9-a4f0-08ae6c821ee6/scratchpad/dpdk-env.sh}
+# shellcheck disable=SC1090
+[ -f &quot;$ENV_SH&quot; ] &amp;&amp; source &quot;$ENV_SH&quot;
+CSV=${1:-capture_cost.csv}
+TMP=$(mktemp -d)
+TP_PID=
+cleanup() {
+	[ -n &quot;$TP_PID&quot; ] &amp;&amp; kill -INT &quot;$TP_PID&quot; 2&gt;/dev/null
+	wait 2&gt;/dev/null
+	pkill -INT -f &#x27;^[^ ]*dpdk-dumpcap --file-prefix=ch16-cc&#x27; 2&gt;/dev/null
+	for p in ch16-cc-small ch16-cc-big; do
+		rm -rf &quot;/run/dpdk/$p&quot; /dev/hugepages/&quot;$p&quot;map_*
+	done
+	rm -rf &quot;$TMP&quot;
+}
+trap cleanup EXIT INT TERM
+
+python3 -I mkpcap.py &quot;$TMP/small.pcap&quot; 64 60   &gt;/dev/null
+python3 -I mkpcap.py &quot;$TMP/big.pcap&quot;   64 1514 &gt;/dev/null
+
+# stats &lt;first_sample&gt; &lt;last_sample&gt; &lt;file&gt;: median/min/max Mpps of the
+# Rx-pps samples [first, last] (1-based) printed by testpmd
+stats() {
+	sed &#x27;s/\x1b\[[0-9;]*m//g&#x27; &quot;$3&quot; | awk &#x27;/Rx-pps:/ {print $2}&#x27; |
+		sed -n &quot;$1,$2p&quot; | python3 -I -c &#x27;
+import sys, statistics as st
+v = [int(x) / 1e6 for x in sys.stdin.read().split()]
+v = v[:5] if len(v) &gt; 5 else v
+print(&quot;%.2f %.2f %.2f %d&quot; % (st.median(v), min(v), max(v), len(v)) if v else &quot;nan nan nan 0&quot;)&#x27;
+}
+
+nsamples() { sed &#x27;s/\x1b\[[0-9;]*m//g&#x27; &quot;$1&quot; | grep -c &#x27;Rx-pps:&#x27;; }
+
+# phase &lt;label&gt; &lt;out&gt; &lt;dumpcap args or &quot;-&quot;&gt;: run one measurement phase
+phase() {
+	local label=$1 out=$2; shift 2
+	local n0 n1 res drops=&quot;-&quot; recv=&quot;-&quot;
+	n0=$(nsamples &quot;$out&quot;)
+	if [ &quot;$1&quot; = &quot;-&quot; ]; then
+		sleep 8
+	else
+		timeout -k 3 15 dpdk-dumpcap --file-prefix=&quot;$PREFIX&quot; --lcore=2 -q -i 0 \
+			-w /dev/null -a duration:7 &quot;$@&quot; &gt; &quot;$TMP/dc.txt&quot; 2&gt;&amp;1
+		# &quot;Packets received/dropped on interface &#x27;net_pcap0&#x27;: R/D (pct)&quot;
+		recv=$(sed -n &quot;s|.*&#x27;: \([0-9]*\)/\([0-9]*\).*|\1|p&quot; &quot;$TMP/dc.txt&quot;)
+		drops=$(sed -n &quot;s|.*&#x27;: \([0-9]*\)/\([0-9]*\).*|\2|p&quot; &quot;$TMP/dc.txt&quot;)
+	fi
+	n1=$(nsamples &quot;$out&quot;)
+	# skip the first two samples (attach) and the last one (detach)
+	res=$(stats $((n0 + 3)) $((n1 - 1)) &quot;$out&quot;)
+	set -- $res
+	printf &#x27;%-34s %8s %8s %8s %3s %12s %10s\n&#x27; &quot;$label&quot; &quot;$1&quot; &quot;$2&quot; &quot;$3&quot; &quot;$4&quot; &quot;$recv&quot; &quot;$drops&quot;
+	echo &quot;$FRAME,\&quot;$label\&quot;,$1,$2,$3,$4,$recv,$drops&quot; &gt;&gt; &quot;$CSV&quot;
+}
+
+start_primary() {   # start_primary &lt;prefix&gt; &lt;pcap&gt;
+	PREFIX=$1
+	timeout -s INT -k 5 90 stdbuf -oL dpdk-testpmd -l 0-1 --no-pci -m 64 \
+		--file-prefix=&quot;$PREFIX&quot; --vdev=&quot;net_pcap0,rx_pcap=$2,infinite_rx=1&quot; -- \
+		--total-num-mbufs=8192 --stats-period 1 --forward-mode=io \
+		&gt; &quot;$TMP/$PREFIX.txt&quot; 2&gt;&amp;1 &amp;
+	TP_PID=$!
+	sleep 4
+}
+stop_primary() {
+	kill -INT &quot;$TP_PID&quot; 2&gt;/dev/null
+	wait &quot;$TP_PID&quot; 2&gt;/dev/null
+	TP_PID=
+	rm -rf &quot;/run/dpdk/$PREFIX&quot; /dev/hugepages/&quot;$PREFIX&quot;map_*
+}
+
+echo &quot;frame,phase,median_mpps,min_mpps,max_mpps,samples,pdump_seen_rx_tx,pdump_dropped&quot; &gt; &quot;$CSV&quot;
+hdr() {
+	printf &#x27;%-34s %8s %8s %8s %3s %12s %10s\n&#x27; &quot;phase (dumpcap filter/snaplen)&quot; \
+		&quot;median&quot; &quot;min&quot; &quot;max&quot; &quot;n&quot; &quot;seen by&quot; &quot;dropped&quot;
+	printf &#x27;%-34s %8s %8s %8s %3s %12s %10s\n&#x27; &quot;&quot; &quot;Mpps&quot; &quot;Mpps&quot; &quot;Mpps&quot; &quot;&quot; &quot;pdump cbs*&quot; &quot;by pdump&quot;
+}
+
+echo &quot;== A. 60-byte frames: testpmd io, 1 forwarding lcore, dumpcap on lcore 2 ==&quot;
+FRAME=60
+hdr
+start_primary ch16-cc-small &quot;$TMP/small.pcap&quot;
+O=&quot;$TMP/ch16-cc-small.txt&quot;
+phase &quot;no capture (baseline)&quot;            &quot;$O&quot; -
+phase &quot;filter matches 0%, -s 64&quot;         &quot;$O&quot; -f &#x27;udp src port 9999&#x27; -s 64
+phase &quot;filter matches 12.5%, -s 64&quot;      &quot;$O&quot; -f &#x27;udp src port 1003&#x27; -s 64
+phase &quot;filter matches 100%, -s 64&quot;       &quot;$O&quot; -f &#x27;udp&#x27; -s 64
+phase &quot;no filter (all), -s 64&quot;           &quot;$O&quot; -s 64
+phase &quot;no capture again (detached)&quot;      &quot;$O&quot; -
+stop_primary
+
+echo
+echo &quot;== B. 1514-byte frames: the snap length matters for big packets ==&quot;
+FRAME=1514
+hdr
+start_primary ch16-cc-big &quot;$TMP/big.pcap&quot;
+O=&quot;$TMP/ch16-cc-big.txt&quot;
+phase &quot;no capture (baseline)&quot;            &quot;$O&quot; -
+phase &quot;filter matches 12.5%, -s 64&quot;      &quot;$O&quot; -f &#x27;udp src port 1003&#x27; -s 64
+phase &quot;filter matches 100%, -s 64&quot;       &quot;$O&quot; -f &#x27;udp&#x27; -s 64
+phase &quot;filter matches 100%, -s 1514&quot;     &quot;$O&quot; -f &#x27;udp&#x27; -s 1514
+stop_primary
+echo
+echo &quot;* seen by pdump callbacks = accepted + filtered, RX + TX (dumpcap prints it&quot;
+echo &quot;  as \&quot;received\&quot;). Each forwarded packet is seen twice: once on RX, once on TX.&quot;
+echo &quot;(wrote $CSV)&quot;</code></pre></div>
+      <div class="tab-panel" data-tab="err"><pre data-lines><code class="language-bash">#!/usr/bin/env bash
+# SPDX-License-Identifier: BSD-3-Clause
+# mp_errors.sh - Chapter 16: multi-process start-up errors, captured for real.
+#
+#   E1  secondary, but no primary with that --file-prefix
+#   E2  dpdk-dumpcap / dpdk-proc-info against a --no-huge primary
+#   E3  --in-memory primary: no shared config, no IPC
+#   E4  secondary sharing an lcore with the primary (-l 0 twice): NO error,
+#       silent corruption of the mempool cache (sequence gaps)
+#   E5  primary drops its own config lock (rte_eal_primary_proc_alive()
+#       called in the primary); a --proc-type=auto process then becomes a
+#       SECOND primary
+#   E6  a second --proc-type=primary while the first one is alive
+#
+# Every run is bounded by timeout and uses a --file-prefix=ch16-err-*.
+set -u
+cd &quot;$(dirname &quot;$0&quot;)&quot;
+ENV_SH=${ENV_SH:-/tmp/claude-0/-home-user-ai-lab/fae9d2b5-bcbe-5be9-a4f0-08ae6c821ee6/scratchpad/dpdk-env.sh}
+# shellcheck disable=SC1090
+[ -f &quot;$ENV_SH&quot; ] &amp;&amp; source &quot;$ENV_SH&quot;
+TMP=$(mktemp -d)
+cleanup() {
+	pkill -INT -f &#x27;^[^ ]*(timeout|mp_ipc|mp_pipeline|mp_ipc_async|dpdk-[a-z_]+) .*file-prefix=ch16-err&#x27; 2&gt;/dev/null
+	wait 2&gt;/dev/null
+	rm -rf /run/dpdk/ch16-err-* /dev/hugepages/ch16-err-*map_* &quot;$TMP&quot;
+}
+trap cleanup EXIT INT TERM
+make -s mp_ipc mp_pipeline || exit 1
+
+# show &lt;cmd...&gt;: echo the command, run it bounded, print output and exit code
+show() {
+	local a line=&quot;\$&quot;
+	for a in &quot;$@&quot;; do case $a in *&quot; &quot;*) line+=&quot; &#x27;$a&#x27;&quot;;; *) line+=&quot; $a&quot;;; esac; done
+	echo &quot;$line&quot;
+	timeout -s INT -k 5 10 &quot;$@&quot; 2&gt;&amp;1 | sed &#x27;s/\x1b\[[0-9;]*m//g&#x27; |
+		grep -v &#x27;^EAL: \(Detected CPU\|Detected NUMA\|Detected static\)&#x27;
+	echo &quot;[exit status ${PIPESTATUS[0]}]&quot;
+}
+bg_primary() {   # bg_primary &lt;logfile&gt; &lt;cmd...&gt;
+	local log=$1; shift
+	timeout -s INT -k 5 15 stdbuf -oL &quot;$@&quot; &gt; &quot;$log&quot; 2&gt;&amp;1 &amp;
+	BG=$!
+	sleep &quot;${WAIT:-2}&quot;
+}
+stop_bg() { kill -INT &quot;$BG&quot; 2&gt;/dev/null; wait &quot;$BG&quot; 2&gt;/dev/null; }
+
+echo &quot;=== E1. A secondary with no primary ===&quot;
+show ./mp_ipc -l 1 --no-pci --file-prefix=ch16-err-none --proc-type=secondary
+
+echo
+echo &quot;=== E2. Tools against a --no-huge primary ===&quot;
+echo &quot;(primary: dpdk-testpmd -l 0-1 --no-pci --no-huge -m 256 --file-prefix=ch16-err-nohuge ...)&quot;
+bg_primary &quot;$TMP/e2.txt&quot; dpdk-testpmd -l 0-1 --no-pci --no-huge -m 256 \
+	--file-prefix=ch16-err-nohuge --vdev=net_null0 -- --total-num-mbufs=8192 --stats-period 1
+show dpdk-dumpcap --file-prefix=ch16-err-nohuge -D
+show dpdk-proc-info --file-prefix=ch16-err-nohuge --no-pci -- --stats
+stop_bg
+
+echo
+echo &quot;=== E3. An --in-memory primary (no shared files, IPC disabled) ===&quot;
+bg_primary &quot;$TMP/e3.txt&quot; ./mp_ipc -l 0 -m 64 --no-pci --in-memory --file-prefix=ch16-err-inmem
+echo &quot;primary output:&quot;
+grep -v &#x27;^EAL: \(Detected CPU\|Detected NUMA\|Detected static\)&#x27; &quot;$TMP/e3.txt&quot;
+show ./mp_ipc -l 1 --no-pci --file-prefix=ch16-err-inmem --proc-type=secondary
+stop_bg
+
+echo
+echo &quot;=== E4. Primary and secondary both on lcore 0 (overlapping -l) ===&quot;
+echo &quot;No error is printed. The race on the shared per-lcore mempool cache is&quot;
+echo &quot;timing dependent, so we try 3 times and print what each attempt saw.&quot;
+for i in 1 2 3; do
+	WAIT=1 bg_primary &quot;$TMP/e4.txt&quot; ./mp_pipeline -l 0 -m 64 --no-pci \
+		--file-prefix=ch16-err-ovl --proc-type=primary -- 3
+	timeout -s INT -k 5 10 ./mp_pipeline -l 0 --no-pci --file-prefix=ch16-err-ovl \
+		--proc-type=secondary -- 1.8 &gt; &quot;$TMP/e4s.txt&quot; 2&gt;&amp;1
+	echo &quot;[exit status $?]&quot;
+	wait &quot;$BG&quot;
+	echo &quot;attempt $i: secondary: $(grep &#x27;^\[S\] stopping&#x27; &quot;$TMP/e4s.txt&quot;)&quot;
+	echo &quot;attempt $i: primary:   $(grep &#x27;^\[P\] pool&#x27; &quot;$TMP/e4.txt&quot;)&quot;
+	rm -rf /run/dpdk/ch16-err-ovl /dev/hugepages/ch16-err-ovlmap_*
+done
+echo &quot;(the same run with the secondary on -l 1 always reports seq_gaps=0)&quot;
+
+echo
+echo &quot;=== E5. The primary loses its config lock, --proc-type=auto becomes a 2nd primary ===&quot;
+WAIT=1.5 bg_primary &quot;$TMP/e5.txt&quot; ./mp_ipc -l 0 -m 64 --no-pci \
+	--file-prefix=ch16-err-lock --proc-type=primary -- lockbug
+show ./mp_ipc -l 1 --no-pci --file-prefix=ch16-err-lock --proc-type=auto
+echo &quot;a correct --proc-type=secondary now, against the damaged runtime files:&quot;
+show ./mp_ipc -l 2 --no-pci --file-prefix=ch16-err-lock --proc-type=secondary
+echo &quot;(exit status 124 = killed by timeout: the secondary hung while attaching)&quot;
+stop_bg
+echo &quot;primary output:&quot;
+grep -v &#x27;^EAL: \(Detected CPU\|Detected NUMA\|Detected static\)&#x27; &quot;$TMP/e5.txt&quot;
+
+echo
+echo &quot;=== E6. Two explicit primaries with one prefix ===&quot;
+WAIT=1.5 bg_primary &quot;$TMP/e6.txt&quot; ./mp_ipc -l 0 -m 64 --no-pci \
+	--file-prefix=ch16-err-two --proc-type=primary
+show ./mp_ipc -l 1 -m 64 --no-pci --file-prefix=ch16-err-two --proc-type=primary
+stop_bg
+
+echo
+echo &quot;=== Hugepage hygiene ===&quot;
+echo &quot;hugepage files left by ch16-err-* runs before cleanup: $(ls /dev/hugepages | grep -c &#x27;^ch16-err&#x27;)&quot;</code></pre></div>
+      <div class="tab-panel" data-tab="dump"><pre data-lines><code class="language-bash">#!/usr/bin/env python3
+&quot;&quot;&quot;pcapng_dump.py FILE [MAX_EPB] - print the block structure of a pcapng file.
+
+pcapng (https://www.ietf.org/archive/id/draft-ietf-opsawg-pcapng) is a list of
+blocks, each: type(4) total_length(4) body... total_length(4).
+  SHB 0x0A0D0D0A section header (byte-order magic, version, options)
+  IDB 0x00000001 interface description (link type, snaplen, if_name ...)
+  EPB 0x00000006 enhanced packet (interface id, timestamp, caplen, origlen, data)
+  ISB 0x00000005 interface statistics (ifrecv / ifdrop written at the end)
+Only little-endian files are handled (that is what DPDK writes on x86).
+&quot;&quot;&quot;
+import struct
+import sys
+
+NAMES = {0x0A0D0D0A: &#x27;SHB&#x27;, 1: &#x27;IDB&#x27;, 6: &#x27;EPB&#x27;, 5: &#x27;ISB&#x27;, 3: &#x27;SPB&#x27;}
+OPT = {
+    &#x27;SHB&#x27;: {1: &#x27;comment&#x27;, 2: &#x27;shb_hardware&#x27;, 3: &#x27;shb_os&#x27;, 4: &#x27;shb_userappl&#x27;},
+    &#x27;IDB&#x27;: {1: &#x27;comment&#x27;, 2: &#x27;if_name&#x27;, 3: &#x27;if_description&#x27;, 9: &#x27;if_tsresol&#x27;,
+            11: &#x27;if_filter&#x27;, 12: &#x27;if_os&#x27;, 6: &#x27;if_MACaddr&#x27;, 8: &#x27;if_speed&#x27;,
+            15: &#x27;if_hardware&#x27;},
+    &#x27;EPB&#x27;: {1: &#x27;comment&#x27;, 2: &#x27;epb_flags&#x27;, 3: &#x27;epb_hash&#x27;, 6: &#x27;epb_queue&#x27;},
+    &#x27;ISB&#x27;: {1: &#x27;comment&#x27;, 2: &#x27;isb_starttime&#x27;, 3: &#x27;isb_endtime&#x27;,
+            4: &#x27;isb_ifrecv&#x27;, 5: &#x27;isb_ifdrop&#x27;},
+}
+
+
+def options(kind, buf):
+    out, off = [], 0
+    while off + 4 &lt;= len(buf):
+        code, ln = struct.unpack_from(&#x27;&lt;HH&#x27;, buf, off)
+        if code == 0:
+            break
+        val = buf[off + 4:off + 4 + ln]
+        name = OPT.get(kind, {}).get(code, &#x27;opt%d&#x27; % code)
+        if name in (&#x27;isb_ifrecv&#x27;, &#x27;isb_ifdrop&#x27;, &#x27;isb_starttime&#x27;, &#x27;isb_endtime&#x27;) and ln == 8:
+            v = str(struct.unpack(&#x27;&lt;Q&#x27;, val)[0])
+        elif name == &#x27;epb_flags&#x27; and ln == 4:
+            f = struct.unpack(&#x27;&lt;I&#x27;, val)[0]
+            v = {0: &#x27;dir=?&#x27;, 1: &#x27;dir=in&#x27;, 2: &#x27;dir=out&#x27;}[f &amp; 3]
+        elif name in (&#x27;if_tsresol&#x27;,):
+            v = str(val[0])
+        elif name == &#x27;if_filter&#x27;:
+            v = repr(val[1:].decode(errors=&#x27;replace&#x27;))
+        elif name == &#x27;if_MACaddr&#x27;:
+            v = val.hex(&#x27;:&#x27;)
+        elif name in (&#x27;if_speed&#x27;,) and ln == 8:
+            v = str(struct.unpack(&#x27;&lt;Q&#x27;, val)[0])
+        elif name == &#x27;epb_queue&#x27; and ln &gt;= 4:
+            v = str(struct.unpack_from(&#x27;&lt;I&#x27;, val, 0)[0])
+        else:
+            v = repr(val.decode(errors=&#x27;replace&#x27;).rstrip(&#x27;\x00\n&#x27;))
+        out.append(&#x27;%s=%s&#x27; % (name, v))
+        off += 4 + ((ln + 3) &amp; ~3)
+    return out
+
+
+def main():
+    data = open(sys.argv[1], &#x27;rb&#x27;).read()
+    max_epb = int(sys.argv[2]) if len(sys.argv) &gt; 2 else 3
+    off, counts, total_cap = 0, {}, 0
+    while off + 12 &lt;= len(data):
+        btype, blen = struct.unpack_from(&#x27;&lt;II&#x27;, data, off)
+        kind = NAMES.get(btype, hex(btype))
+        counts[kind] = counts.get(kind, 0) + 1
+        body = data[off + 8:off + blen - 4]
+        if kind == &#x27;SHB&#x27;:
+            magic, major, minor = struct.unpack_from(&#x27;&lt;IHH&#x27;, body, 0)
+            print(&#x27;SHB len=%d magic=0x%08x v%d.%d %s&#x27; % (
+                blen, magic, major, minor, &#x27; &#x27;.join(options(kind, body[16:]))))
+        elif kind == &#x27;IDB&#x27;:
+            link, _, snap = struct.unpack_from(&#x27;&lt;HHI&#x27;, body, 0)
+            print(&#x27;IDB len=%d id=%d linktype=%d snaplen=%d %s&#x27; % (
+                blen, counts[kind] - 1, link, snap, &#x27; &#x27;.join(options(kind, body[8:]))))
+        elif kind == &#x27;EPB&#x27;:
+            ifid, th, tl, cap, orig = struct.unpack_from(&#x27;&lt;IIIII&#x27;, body, 0)
+            total_cap += cap
+            if counts[kind] &lt;= max_epb:
+                pkt = body[20:20 + cap]
+                desc = &#x27;&#x27;
+                if cap &gt;= 38 and pkt[12:14] == b&#x27;\x08\x00&#x27; and pkt[23] == 17:
+                    desc = &#x27;udp %d-&gt;%d&#x27; % struct.unpack(&#x27;!HH&#x27;, pkt[34:38])
+                opts = options(kind, body[20 + ((cap + 3) &amp; ~3):])
+                print(&#x27;EPB len=%d if=%d ts=%d caplen=%d origlen=%d %s %s&#x27; % (
+                    blen, ifid, (th &lt;&lt; 32) | tl, cap, orig, desc, &#x27; &#x27;.join(opts)))
+            elif counts[kind] == max_epb + 1:
+                print(&#x27;EPB ...&#x27;)
+        elif kind == &#x27;ISB&#x27;:
+            ifid, = struct.unpack_from(&#x27;&lt;I&#x27;, body, 0)
+            print(&#x27;ISB len=%d if=%d %s&#x27; % (blen, ifid, &#x27; &#x27;.join(options(kind, body[12:]))))
+        else:
+            print(&#x27;%s len=%d&#x27; % (kind, blen))
+        off += blen
+    print(&#x27;blocks:&#x27;, &#x27;, &#x27;.join(&#x27;%s=%d&#x27; % kv for kv in counts.items()),
+          &#x27;| file bytes=%d, captured packet bytes=%d&#x27; % (len(data), total_cap))
+
+
+if __name__ == &#x27;__main__&#x27;:
+    main()</code></pre></div>
+    </div>
+    <div class="table-wrap">
+      <table class="compact">
+        <thead><tr><th>Example</th><th>What it shows</th><th>Ran here?</th></tr></thead>
+        <tbody>
+          <tr><td><code>mp_ipc.c</code></td><td>memzone at the same VA, shareable vs private pointers, sync requests, timeout, broadcast</td><td class="ok-cell">yes</td></tr>
+          <tr><td><code>mp_pipeline.c</code></td><td>shared ring and pool between processes, leak check, primary death</td><td class="ok-cell">yes</td></tr>
+          <tr><td><code>dpdk-hotplug_mp</code> (prebuilt)</td><td>attach/detach from a secondary, followed by the primary</td><td class="ok-cell">yes</td></tr>
+          <tr><td><code>pcapng_write.c</code></td><td>lib/pcapng alone, block layout, copy cost</td><td class="ok-cell">yes</td></tr>
+          <tr><td><code>dpdk-dumpcap</code> + <code>pcapng_dump.py</code></td><td>two-process capture with a BPF filter</td><td class="ok-cell">yes</td></tr>
+          <tr><td><code>dpdk-proc-info</code></td><td>stats, xstats, mempool and rings from a secondary</td><td class="ok-cell">yes</td></tr>
+          <tr><td><code>capture_cost.sh</code></td><td>forwarding rate vs filter and snaplen, pdump drops</td><td class="ok-cell">yes</td></tr>
+          <tr><td><code>mp_errors.sh</code></td><td>the start-up errors of section 8</td><td class="ok-cell">yes</td></tr>
+          <tr><td><code>solutions/</code></td><td>exercises 1 and 2</td><td class="ok-cell">yes</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- ===================================================== SUMMARY -->
+    <section class="summary-box">
+      <div class="box-title">Summary</div>
+      <ul>
+        <li>A DPDK group is the set of processes with one <code>--file-prefix</code>. The primary creates <code>/run/dpdk/&lt;prefix&gt;/</code> and holds an <code>fcntl</code> lock on <code>config</code>; secondaries map the same hugepage files at the same virtual addresses.</li>
+        <li>Objects in DPDK memory, found by name, are shared. Function pointers, <code>malloc</code> memory, lcore variables and per-process ethdev function tables are not. Each process needs its own lcore ids.</li>
+        <li><code>rte_mp</code> carries small control messages over unix sockets: secondary to primary, or primary to all secondaries. Callbacks run in the IPC thread, must always reply, and must not allocate or send requests. Sync replies are freed by the caller, async ones by the EAL.</li>
+        <li>Secondaries cannot outlive the primary usefully: detect its death with <code>rte_eal_primary_proc_alive()</code> (never in the primary itself) and restart the whole group. Clean up hugepage files of finished groups.</li>
+        <li>Capture works by Rx/Tx callbacks in the primary that filter (BPF interpreter), copy (<code>rte_pcapng_copy</code>) and enqueue into a ring owned by <code>dpdk-dumpcap</code>, which writes pcapng blocks (SHB, IDB, EPB, ISB).</li>
+        <li>Capture costs every packet on the captured queues, matching or not; here 9.6 ns became 75 ns per forwarded packet with a filter that matched nothing (two callbacks, Rx and Tx, each running the filter). Use narrow filters, small snaplen, stop conditions, and watch drops.</li>
+        <li><code>dpdk-proc-info</code> reads statistics, mempools and rings of a live primary as a secondary.</li>
+      </ul>
+    </section>
+
+    <section class="references">
+      <h2 id="references">References</h2>
+      <ol>
+        <li>Multi-process support <span class="src-path">doc/guides/prog_guide/multi_proc_support.rst</span></li>
+        <li>Multi-process sample applications <span class="src-path">doc/guides/sample_app_ug/multi_process.rst</span>, <span class="src-path">examples/multi_process/</span> (simple_mp, symmetric_mp, client_server_mp, hotplug_mp)</li>
+        <li>IPC API <span class="src-path">lib/eal/include/rte_eal.h</span> and implementation <span class="src-path">lib/eal/common/eal_common_proc.c</span></li>
+        <li>Process type detection and the config lock <span class="src-path">lib/eal/linux/eal.c</span> (<code>eal_proc_type_detect</code>, <code>rte_eal_config_create</code>)</li>
+        <li>Device hotplug, multi-process synchronisation <span class="src-path">doc/guides/prog_guide/device_hotplug.rst</span></li>
+        <li>EAL options (<code>--proc-type</code>, <code>--file-prefix</code>, <code>--huge-unlink</code>, <code>--base-virtaddr</code>) <span class="src-path">doc/guides/linux_gsg/linux_eal_parameters.rst</span></li>
+        <li>Packet capture library <span class="src-path">doc/guides/prog_guide/pdump_lib.rst</span>, <span class="src-path">lib/pdump/rte_pdump.h</span>, <span class="src-path">lib/pdump/rte_pdump.c</span></li>
+        <li>pcapng library <span class="src-path">doc/guides/prog_guide/pcapng_lib.rst</span>, <span class="src-path">lib/pcapng/rte_pcapng.h</span>, <span class="src-path">lib/pcapng/rte_pcapng.c</span></li>
+        <li>dumpcap <span class="src-path">doc/guides/tools/dumpcap.rst</span>, <span class="src-path">app/dumpcap/main.c</span>; capture how-to <span class="src-path">doc/guides/howto/packet_capture_framework.rst</span></li>
+        <li>proc-info <span class="src-path">doc/guides/tools/proc_info.rst</span>, <span class="src-path">app/proc-info/main.c</span></li>
+        <li>BPF in DPDK (the filter engine pdump uses) <span class="src-path">lib/bpf/bpf_exec.c</span>, <span class="src-path">lib/bpf/bpf_convert.c</span>; more in ch28</li>
+        <li>Course research notes: <span class="src-path">research/02-eal.md</span> (section 2.14), <span class="src-path">research/03-memory.md</span></li>
+      </ol>
+    </section>
+
+    <nav class="chapter-nav" aria-label="Chapter navigation">
+      <a class="prev" href="../15-scale-out-rss-pipelines/index.html"><span class="dir">&larr; Previous</span><span class="ttl">15 &middot; Scaling Out Across Cores</span></a>
+      <a class="index" href="../../index.html">Course index</a>
+      <a class="next" href="../17-hash-exact-match/index.html"><span class="dir">Next &rarr;</span><span class="ttl">17 &middot; Exact-Match Lookup</span></a>
+    </nav>
+  </main>
+</div>
+<footer class="site-footer">DPDK from Zero to Expert: Building Fast Packet Processing in User Space &middot; DPDK 26.11</footer>
+
+<script src="../../assets/course.js"></script>
+<script>window.CH16_COST = [{"frame": 60, "phase": "no capture (baseline)", "med": 104.23, "min": 98.03, "max": 104.41, "recv": "-", "drop": "-"}, {"frame": 60, "phase": "filter matches 0%, -s 64", "med": 13.29, "min": 12.28, "max": 13.32, "recv": "208194080", "drop": "0"}, {"frame": 60, "phase": "filter matches 12.5%, -s 64", "med": 8.7, "min": 8.63, "max": 8.91, "recv": "139928952", "drop": "361"}, {"frame": 60, "phase": "filter matches 100%, -s 64", "med": 4.47, "min": 4.24, "max": 5.23, "recv": "74208032", "drop": "85555"}, {"frame": 60, "phase": "no filter (all), -s 64", "med": 5.51, "min": 5.49, "max": 5.53, "recv": "87429824", "drop": "75311"}, {"frame": 60, "phase": "no capture again (detached)", "med": 102.98, "min": 91.38, "max": 104.42, "recv": "-", "drop": "-"}, {"frame": 1514, "phase": "no capture (baseline)", "med": 27.62, "min": 27.17, "max": 27.87, "recv": "-", "drop": "-"}, {"frame": 1514, "phase": "filter matches 12.5%, -s 64", "med": 5.98, "min": 5.8, "max": 6.35, "recv": "96379872", "drop": "8467"}, {"frame": 1514, "phase": "filter matches 100%, -s 64", "med": 4.33, "min": 4.31, "max": 4.39, "recv": "63177600", "drop": "35205"}, {"frame": 1514, "phase": "filter matches 100%, -s 1514", "med": 2.66, "min": 2.28, "max": 2.86, "recv": "38156256", "drop": "177334"}];</script>
+<script src="chapter16.js"></script>
+</body>
+</html>

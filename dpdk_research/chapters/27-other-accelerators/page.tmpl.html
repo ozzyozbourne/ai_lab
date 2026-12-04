@@ -1,0 +1,714 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>27 Other Lookaside Accelerators | DPDK from Zero to Expert</title>
+<meta name="description" content="The lookaside pattern from cryptodev applied to compressdev, dmadev and the eventdev DMA adapter, bbdev, the driverless gpudev/mldev/regexdev classes and rawdev, all run on software drivers.">
+<link rel="stylesheet" href="../../assets/course.css">
+<style>
+  .seg { display: inline-flex; flex-wrap: wrap; gap: .25rem; }
+  .seg .btn[aria-pressed="true"] { background: var(--accent); color: var(--bg); border-color: var(--accent); }
+  #f-pattern .svg-label.mono { font-size: 10.5px; }
+  .scroll-x.ch27-wide > svg { min-width: 600px; }
+  .w-note { font-size: .88rem; color: var(--text-muted); margin: .4rem 0 0; }
+  .dma-log { font-family: var(--font-mono); font-size: .8rem; background: var(--surface-2); border: 1px solid var(--border);
+             border-radius: 6px; padding: .4rem .6rem; height: 7.5rem; overflow: auto; white-space: pre-wrap; margin: .5rem 0 0; }
+  .dma-log .bad { color: var(--pitfall); font-weight: 600; }
+  .dma-log .good { color: var(--tip); font-weight: 600; }
+  .cls-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(7.5rem, 1fr)); gap: .4rem; margin-bottom: .6rem; }
+  .cls-grid .btn { width: 100%; text-align: left; }
+  .cls-grid .btn small { display: block; color: var(--text-muted); font-weight: 400; }
+  .cls-grid .btn[aria-pressed="true"] small { color: inherit; }
+  .cls-detail dl { display: grid; grid-template-columns: minmax(0, 11rem) minmax(0, 1fr); gap: .25rem .8rem; margin: 0; }
+  .cls-detail dt { color: var(--text-muted); font-size: .88rem; }
+  .cls-detail dd { margin: 0; overflow-wrap: anywhere; }
+  @media (max-width: 600px) { .cls-detail dl { grid-template-columns: minmax(0, 1fr); } .cls-detail dd { margin-bottom: .4rem; } }
+  .controls select { max-width: 100%; }
+  .chart-note { font-size: .85rem; color: var(--text-muted); }
+</style>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <button class="btn small toc-toggle" type="button" aria-label="Table of contents">&#9776;</button>
+  <a class="brand" href="../../index.html"><span>DPDK</span> Zero to Expert</a>
+  <span class="crumb">Chapter 27 &middot; Other Lookaside Accelerators</span>
+  <button class="btn small theme-toggle" type="button">Theme</button>
+  <div class="progress-bar"></div>
+</header>
+
+<div class="page">
+  <nav class="sidebar" data-auto-toc aria-label="On this page"></nav>
+
+  <main id="main" class="content">
+    <nav class="chapter-nav" aria-label="Chapter navigation">
+      <a class="prev" href="../26-cryptodev-ipsec/index.html"><span class="dir">&larr; Previous</span><span class="ttl">26 &middot; Lookaside Crypto: cryptodev, rte_security and IPsec</span></a>
+      <a class="index" href="../../index.html">Course index</a>
+      <a class="next" href="../28-graph-bpf-swx/index.html"><span class="dir">Next &rarr;</span><span class="ttl">28 &middot; Programmable Data Planes: graph/node, BPF and the SWX Pipeline</span></a>
+    </nav>
+
+    <header class="chapter-header">
+      <div class="chapter-kicker">Chapter 27 &middot; Expert</div>
+      <h1>Other Lookaside Accelerators: compressdev, dmadev and the DMA Adapter, bbdev, mldev/gpudev/regexdev and rawdev</h1>
+      <p class="chapter-subtitle">Chapter 26 taught one pattern with cryptodev: describe work in an operation object, enqueue it to a device queue, and collect it later. This chapter shows that the same pattern drives every other accelerator class in DPDK. You will compress with DEFLATE, move memory with a DMA engine (directly and through eventdev), push baseband operations through a loopback device, quantize ML tensors without any ML hardware, and learn what to do with the device classes that have no driver on this machine.</p>
+      <ul class="meta-row">
+        <li><span class="badge level-expert">Expert</span></li>
+        <li><span class="badge">~120 min</span></li>
+        <li><span class="badge">Prerequisites: ch7, ch11, ch25, ch26</span></li>
+        <li><span class="tag api">rte_compressdev_enqueue_burst</span></li>
+        <li><span class="tag api">rte_dma_copy</span></li>
+        <li><span class="tag api">rte_dma_enqueue_ops</span></li>
+        <li><span class="tag api">rte_dma_vchan_status</span></li>
+        <li><span class="tag api">rte_bbdev_queue_stats_get</span></li>
+      </ul>
+    </header>
+
+    <section class="objectives">
+      <div class="box-title">Learning objectives</div>
+      <ul>
+        <li>Map any DPDK accelerator class onto the five lookaside steps: discover, configure, set up queues, build an operation object, enqueue and dequeue.</li>
+        <li>Compress and decompress with compressdev using a <code>private_xform</code>, read <code>consumed</code>/<code>produced</code>/<code>status</code>, and explain stateless versus stateful operation and <code>OUT_OF_SPACE_TERMINATED</code>.</li>
+        <li>Drive a DMA engine with dmadev: tell enqueue from submit (the doorbell), track <code>ring_idx</code>, use fences, check <code>rte_dma_burst_capacity</code>, drain with <code>rte_dma_vchan_status</code> before <code>rte_dma_stop</code>, and know when the ops-based model, device directions and access pair groups apply.</li>
+        <li>Connect a DMA engine to eventdev with the DMA adapter so completions arrive as events.</li>
+        <li>Run a bbdev device, read device and per-queue statistics, and explain why each queue serves a single operation type.</li>
+        <li>Say what gpudev, mldev, regexdev and rawdev are for, recognise "0 devices" correctly, and use the mldev quantization helpers without a device.</li>
+        <li>Build <code>dpdk-test-dma-perf</code> and <code>dpdk-test-compress-perf</code> from source and read their results.</li>
+      </ul>
+    </section>
+
+    <section class="tools-box">
+      <div class="box-title">Tools for this chapter</div>
+      <ul>
+        <li><code>compress_zlib</code>: software compressdev driver (zlib inside), <code>--vdev=compress_zlib0</code></li>
+        <li><code>dma_skeleton</code>: software dmadev driver: one CPU thread plays the DMA engine, <code>--vdev=dma_skeleton0,lcore=N</code></li>
+        <li><code>event_sw</code>: the software event scheduler from ch25, used by the DMA adapter</li>
+        <li><code>baseband_null</code>: loopback bbdev driver; <code>rawdev_skeleton</code>: rawdev with a built-in self-test</li>
+        <li><code>dpdk-test-dma-perf</code>, <code>dpdk-test-compress-perf</code>: built here from <span class="src-path">app/</span> with one <code>gcc</code> call each (<code>make tools</code>)</li>
+        <li><code>python3</code> <code>zlib</code>: an independent DEFLATE decoder to check the device's output</li>
+      </ul>
+    </section>
+
+    <div class="callout note"><div class="callout-title">Where the code is</div>
+      <p>Everything in this chapter is in <code>code/</code>: <code>make</code> builds the programs, <code>./run.sh</code> builds and runs all of them (plus the exercise solutions and the two perf tools) and is the source of every terminal box below. All runs use <code>--no-pci --no-huge</code>, a unique <code>--file-prefix=ch27-*</code> and virtual devices only.</p>
+    </div>
+
+    <!-- ===================================================================== -->
+    <h2 id="pattern"><span class="sec-num">1</span>The lookaside pattern, revisited</h2>
+    <p>An <span class="key-term">accelerator</span> is a device that does one kind of work faster or cheaper than a CPU core: encrypt, compress, copy memory, run a neural network, decode a radio signal. DPDK talks to accelerators in <span class="key-term">lookaside</span> mode: the packet (or buffer) stays owned by your application; you "look aside" to the device, hand it a job, carry on with other work, and pick up the result later. (The opposite, <em>inline</em>, is a NIC that encrypts on the wire itself; ch26 covered that with <code>rte_security</code>.)</p>
+    <p>In ch26 you learned the pattern with cryptodev. Every class in this chapter follows the same five steps. Only the names change:</p>
+
+    <figure class="diagram">
+      <div class="scroll-x">
+      <svg viewBox="0 0 860 270" id="f-pattern" role="img" aria-labelledby="f-pattern-t">
+        <title id="f-pattern-t">The five lookaside steps and their names in cryptodev, compressdev, dmadev and bbdev</title>
+        <g>
+          <rect class="svg-box c1" x="10" y="12" width="160" height="48"/><text class="svg-label center bold" x="90" y="30">1 discover</text><text class="svg-label center small" x="90" y="48">count, info, caps</text>
+          <rect class="svg-box c7" x="180" y="12" width="160" height="48"/><text class="svg-label center bold" x="260" y="30">2 configure</text><text class="svg-label center small" x="260" y="48">nb queues, flags</text>
+          <rect class="svg-box c5" x="350" y="12" width="160" height="48"/><text class="svg-label center bold" x="430" y="30">3 queue setup</text><text class="svg-label center small" x="430" y="48">depth, socket</text>
+          <rect class="svg-box c2" x="520" y="12" width="160" height="48"/><text class="svg-label center bold" x="600" y="30">4 op object</text><text class="svg-label center small" x="600" y="48">+ session-like state</text>
+          <rect class="svg-box c3" x="690" y="12" width="160" height="48"/><text class="svg-label center bold" x="770" y="30">5 enqueue / dequeue</text><text class="svg-label center small" x="770" y="48">burst, poll</text>
+          <path class="svg-arrow" d="M170,36 L178,36"/><path class="svg-arrow" d="M340,36 L348,36"/><path class="svg-arrow" d="M510,36 L518,36"/><path class="svg-arrow" d="M680,36 L688,36"/>
+        </g>
+        <g font-size="11">
+          <text class="svg-label small bold" x="10" y="88">cryptodev (ch26)</text>
+          <text class="svg-label small mono" x="10" y="104">rte_cryptodev_count</text><text class="svg-label small mono" x="180" y="104">rte_cryptodev_configure</text><text class="svg-label small mono" x="350" y="104">queue_pair_setup</text><text class="svg-label small mono" x="520" y="104">crypto_op + session</text><text class="svg-label small mono" x="690" y="104">enqueue_burst</text>
+          <line class="svg-grid" x1="10" y1="114" x2="850" y2="114"/>
+          <text class="svg-label small bold" x="10" y="132">compressdev</text>
+          <text class="svg-label small mono" x="10" y="148">rte_compressdev_count</text><text class="svg-label small mono" x="180" y="148">rte_compressdev_configure</text><text class="svg-label small mono" x="350" y="148">queue_pair_setup</text><text class="svg-label small mono" x="520" y="148">comp_op + private_xform</text><text class="svg-label small mono" x="690" y="148">enqueue_burst</text>
+          <line class="svg-grid" x1="10" y1="158" x2="850" y2="158"/>
+          <text class="svg-label small bold" x="10" y="176">dmadev</text>
+          <text class="svg-label small mono" x="10" y="192">rte_dma_count_avail</text><text class="svg-label small mono" x="180" y="192">rte_dma_configure</text><text class="svg-label small mono" x="350" y="192">rte_dma_vchan_setup</text><text class="svg-label small mono" x="520" y="192">(none: args = op)</text><text class="svg-label small mono" x="690" y="192">copy + submit</text>
+          <line class="svg-grid" x1="10" y1="202" x2="850" y2="202"/>
+          <text class="svg-label small bold" x="10" y="220">bbdev</text>
+          <text class="svg-label small mono" x="10" y="236">rte_bbdev_count</text><text class="svg-label small mono" x="180" y="236">rte_bbdev_setup_queues</text><text class="svg-label small mono" x="350" y="236">queue_configure</text><text class="svg-label small mono" x="520" y="236">enc/dec_op</text><text class="svg-label small mono" x="690" y="236">enqueue_enc_ops</text>
+          <text class="svg-label small muted" x="10" y="262">Every class also has start/stop/close and stats; mldev, regexdev and gpudev follow the same outline.</text>
+        </g>
+      </svg>
+      </div>
+      <figcaption><span class="fig-num"></span>One pattern, four spellings. Step 4 is where classes differ most: cryptodev needs a session, compressdev a <code>private_xform</code> or <code>stream</code>, dmadev has no op object at all in its main model (the call arguments <em>are</em> the job).</figcaption>
+    </figure>
+
+    <p>The behaviour behind the names is also shared. A queue pair is two rings: requests go in one, finished jobs come back on the other. Enqueue can accept <em>fewer</em> jobs than you offered, because the request ring is full; you must keep the rest and retry. Dequeue returns whatever is finished, possibly nothing. A software driver usually does the work <em>inside</em> the enqueue call (your core pays for it), while hardware does it later on its own silicon. The animation below is the ch26 "order ticket" model; pick a device class to relabel it.</p>
+
+    <div class="widget" id="w-ticket">
+      <div class="widget-head"><span class="widget-title">Order-ticket async model, per device class</span><span class="badge">interactive</span></div>
+      <div class="widget-body">
+        <div class="scroll-x ch27-wide"><svg viewBox="0 0 720 270" role="img" aria-label="An application lcore enqueues operation tickets into a request ring, the device processes them, finished tickets wait in a completion ring until the application dequeues them"></svg></div>
+        <div class="stat-row">
+          <div class="stat"><div class="stat-label" id="tk-l-enq">enqueued</div><div class="stat-value" id="tk-enq">0</div></div>
+          <div class="stat"><div class="stat-label">refused (ring full)</div><div class="stat-value" id="tk-ref">0</div></div>
+          <div class="stat"><div class="stat-label">in flight (ring + engine)</div><div class="stat-value" id="tk-fly">0</div></div>
+          <div class="stat"><div class="stat-label">done, awaiting dequeue</div><div class="stat-value" id="tk-wait">0</div></div>
+          <div class="stat"><div class="stat-label" id="tk-l-deq">dequeued</div><div class="stat-value" id="tk-deq">0</div></div>
+          <div class="stat"><div class="stat-label">app core busy in enqueue</div><div class="stat-value" id="tk-busy">0<span class="stat-unit">%</span></div></div>
+        </div>
+      </div>
+      <div class="controls">
+        <label>class <select id="tk-class">
+          <option value="crypto">cryptodev</option><option value="comp" selected>compressdev</option><option value="dma">dmadev</option>
+          <option value="bb">bbdev</option><option value="ml">mldev</option><option value="regex">regexdev</option></select></label>
+        <label>driver <select id="tk-mode"><option value="hw">hardware engine (async)</option><option value="sw">software PMD (works inside enqueue)</option></select></label>
+        <label>offered jobs/s <input type="range" id="tk-rate" min="1" max="10" step="1" value="2"> <output id="tk-rate-o"></output></label>
+        <label>ring slots <input type="range" id="tk-ring" min="2" max="8" step="1" value="6"> <output id="tk-ring-o"></output></label>
+        <label>engine time/job <input type="range" id="tk-svc" min="0.1" max="1.5" step="0.1" value="0.4"> <output id="tk-svc-o"></output></label>
+      </div>
+      <p class="w-note">Things to try: raise the offered rate above 1/engine-time and watch <em>refused</em> grow; that is enqueue returning less than you asked for. Switch to "software PMD": <em>in flight</em> stays at 0 because the work is done inside the enqueue call, so finished jobs go straight to "awaiting dequeue", and the busy figure shows the work moved onto the application core.</p>
+    </div>
+
+    <h3 id="classes">The device classes side by side</h3>
+    <p>DPDK has ten device classes. Each one is a library under <span class="src-path">lib/</span> with a <code>*_count()</code> call, plus drivers under <span class="src-path">drivers/</span> that register devices when a bus probes them. A <code>--vdev=name</code> argument creates a software device on the vdev bus, and EAL accepts the name only if a driver with that name was linked in. <code>census.c</code> creates one software device of every class that has a software driver in this build and prints the counts. Click a class for the details.</p>
+
+    <div class="widget" id="w-classes">
+      <div class="widget-head"><span class="widget-title">Device class explorer (counts measured by census.c)</span><span class="badge">interactive</span></div>
+      <div class="widget-body">
+        <div class="cls-grid" id="cls-buttons"></div>
+        <div class="cls-detail" id="cls-detail" aria-live="polite"></div>
+      </div>
+    </div>
+
+    <div class="code-block">
+      <div class="code-head"><span class="file">code/census.c (excerpt)</span><span class="lang">C</span></div>
+<pre data-lines><code class="language-c">{{SNIP:census.c:struct \{ const char \*cls:^	\};$}}</code></pre>
+    </div>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt: census</span></div>
+<pre>{{OUTCUT:5:^\$ ./census:rte_rawdev_selftest ->}}</pre>
+    </div>
+    <p class="output-caption">Seven classes have a software driver here, so they count 1. <code>gpudev</code>, <code>mldev</code> and <code>regexdev</code> count 0: their only drivers in 26.11 are for real hardware (CUDA GPUs, Marvell cnxk ML engines, Mellanox/Marvell regex engines) and none is built. <a href="#driverless">Section 6</a> shows what you can still do with them. The rawdev self-test is in <a href="#rawdev">section 7</a>.</p>
+
+    <!-- ===================================================================== -->
+    <h2 id="compressdev"><span class="sec-num">2</span>compressdev: DEFLATE as a device</h2>
+    <p>compressdev offloads lossless compression. The one algorithm every driver supports is <span class="key-term">DEFLATE</span> (RFC 1951), the format inside gzip, zlib and PNG. Hardware engines (Intel QAT, Marvell, Nitrox) can compress tens of gigabits per second; on this machine the <code>compress_zlib</code> driver wraps the zlib library, so the "device" is your own CPU.</p>
+
+    <h3 id="deflate">How DEFLATE works, in one paragraph</h3>
+    <p>DEFLATE scans the input and, at each position, looks back into a <span class="key-term">window</span> of the most recent bytes (up to 2<sup>15</sup> = 32 KB) for the longest earlier copy of what comes next. A match is written as a short (length, distance) pair instead of the bytes themselves (this is LZ77). Literals and pairs are then coded with <span class="key-term">Huffman</span> codes: frequent symbols get short bit patterns. The codes can be the fixed table from the RFC (no header cost, worse fit) or a dynamic table built for each block and stored in its header (better fit). The <em>level</em> (1 to 9) controls how hard the encoder searches for long matches: higher levels are slower and usually smaller. Two consequences matter for an accelerator API:</p>
+    <ul>
+      <li><strong>History is state.</strong> To keep finding matches across buffers, the encoder must remember the last 32 KB. An API that forgets between operations (stateless) loses those matches at every boundary.</li>
+      <li><strong>Output size is unknown in advance.</strong> Incompressible data even grows slightly. So the destination buffer can be too small, and the API needs a way to say so.</li>
+    </ul>
+
+    <h3 id="comp-objects">The objects: xform, private_xform, stream, op</h3>
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>Object</th><th>What it holds</th><th>Created with</th></tr></thead>
+      <tbody>
+        <tr><td><code>struct rte_comp_xform</code></td><td>The parameters: compress or decompress, algorithm, level, window size, Huffman type, checksum type. A plain struct you fill.</td><td>you</td></tr>
+        <tr><td><code>private_xform</code> (opaque <code>void *</code>)</td><td>The driver's prepared form of an xform for <strong>stateless</strong> ops. Like a cryptodev session: create once, attach to many ops. Shareable between ops only if the driver says <code>RTE_COMP_FF_SHAREABLE_PRIV_XFORM</code>.</td><td><code>rte_compressdev_private_xform_create()</code></td></tr>
+        <tr><td><code>stream</code> (opaque <code>void *</code>)</td><td>For <strong>stateful</strong> ops: the xform plus the evolving history (window, partial Huffman block). One stream per data flow; its ops must be sent in order to one device.</td><td><code>rte_compressdev_stream_create()</code></td></tr>
+        <tr><td><code>struct rte_comp_op</code></td><td>One job: <code>op_type</code> (STATELESS/STATEFUL), the xform or stream, source and destination mbufs with offsets and length, <code>flush_flag</code>, and on return <code>status</code>, <code>consumed</code>, <code>produced</code>, checksums.</td><td><code>rte_comp_op_pool_create()</code> + <code>rte_comp_op_alloc()</code></td></tr>
+      </tbody>
+    </table></div>
+    <p>Data travels in <strong>mbufs</strong> (ch7), not raw pointers: the source is <code>m_src</code> from <code>src.offset</code> for <code>src.length</code> bytes, and the driver writes into <code>m_dst</code> from <code>dst.offset</code>. With zlib, the space it may use is <code>rte_pktmbuf_data_len(m_dst) - dst.offset</code>, so you must <code>rte_pktmbuf_append()</code> the destination to its full size <em>before</em> enqueueing. An empty destination mbuf has zero bytes of room.</p>
+
+    <h3 id="comp-code">Walkthrough: comp_roundtrip.c</h3>
+    <p>Device bring-up is the familiar three calls. <code>max_nb_priv_xforms</code> sizes the driver's internal pool (zlib makes one mempool of <code>max_nb_priv_xforms + max_nb_streams</code> objects), and <code>max_inflight_ops</code> is the queue depth.</p>
+    <div class="code-block">
+      <div class="code-head"><span class="file">code/comp_roundtrip.c: configure, queue pair, start</span><span class="lang">C</span></div>
+<pre data-lines><code class="language-c">{{SNIP:comp_roundtrip.c:---- 2. configure:rte_exit\(EXIT_FAILURE, "start}}</code></pre>
+    </div>
+    <p>The private_xform for one compression level. Window size is the log2 of the window: 15 means 32 KB.</p>
+    <div class="code-block">
+      <div class="code-head"><span class="file">code/comp_roundtrip.c: make_xform()</span><span class="lang">C</span></div>
+<pre data-lines data-hl="11-13,22"><code class="language-c">{{SNIP:comp_roundtrip.c:^static void \*make_xform:^\}$}}</code></pre>
+    </div>
+    <p>And the whole lookaside pattern for one job. Allocate an op, point it at the xform and the buffers, enqueue, then poll dequeue until it comes back. A real application would enqueue a burst and do other work between the two loops.</p>
+    <div class="code-block">
+      <div class="code-head"><span class="file">code/comp_roundtrip.c: do_op()</span><span class="lang">C</span></div>
+<pre data-lines data-hl="9,15,17,19"><code class="language-c">{{SNIP:comp_roundtrip.c:^static struct rte_comp_op \*do_op:^\}$}}</code></pre>
+    </div>
+
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt: comp_roundtrip</span></div>
+<pre>{{OUT:1}}</pre>
+    </div>
+    <p class="output-caption">Read it top to bottom. <strong>Capabilities</strong>: zlib has no stateful support, no CRC32/Adler-32 checksums and no scatter-gather (<code>max_nb_queue_pairs=0</code> means "no limit"). <strong>Stream create</strong> returns <code>-95</code> (<code>-ENOTSUP</code>): the API exists, this driver does not implement it. <strong>Levels</strong>: 16 KB of log text shrinks to 21.4% at level 1 and 17.2% at level 9, while time per op grows roughly fourfold; levels 8 and 9 give the same bytes here. <strong>Huffman</strong>: fixed codes cost 25% more output on this data. <strong>Too small</strong>: 256 bytes of room gives <code>OUT_OF_SPACE_TERMINATED</code> with <code>consumed=0</code>. <strong>Chunks</strong>: see below. Python's zlib decodes the device's output as raw DEFLATE (<code>wbits=-15</code>), so this is standard DEFLATE with no zlib or gzip header.</p>
+
+    <figure class="diagram" id="levels-fig">
+      <div class="scroll-x ch27-wide"><svg viewBox="0 0 720 230" role="img" aria-labelledby="f-levels-t" id="levels-svg"><title id="f-levels-t">Compressed size and median time per operation for DEFLATE levels 1 to 9, measured</title></svg></div>
+      <figcaption><span class="fig-num"></span>The level trade-off, drawn from the run above (bars: output size as % of 16384 B input; dots: median compress time in microseconds, 7 runs, whiskers min..max). Software zlib on a shared 4-core VM; hardware engines flatten the time curve.</figcaption>
+    </figure>
+
+    <h3 id="comp-state">Stateless, stateful, and what flush flags mean</h3>
+    <p>A <span class="key-term">stateless</span> op is a complete, independent piece of work: it starts with an empty history and (with <code>RTE_COMP_FLUSH_FINAL</code>) ends the DEFLATE stream. Ops can be processed in any order, on any queue, by any device. That is perfect for packets: compress each payload on its own. A <span class="key-term">stateful</span> op belongs to a <code>stream</code>: the device keeps history between ops, so a large file can be fed in pieces and still compress as if it were one buffer. The flush flag tells the device how to end each piece: <code>FLUSH_NONE</code> (more is coming, keep state, may hold back output), <code>FLUSH_SYNC</code> (emit everything so far on a byte boundary, keep history), <code>FLUSH_FULL</code> (emit everything and reset history), <code>FLUSH_FINAL</code> (end of stream).</p>
+    <p>Stateful ops also change the out-of-space rule. For stateless ops the only answer is <code>OUT_OF_SPACE_TERMINATED</code>: the output is garbage, resubmit everything with a bigger buffer. A stateful stream can instead report <code>OUT_OF_SPACE_RECOVERABLE</code>: <code>consumed</code> and <code>produced</code> say how far it got, the output so far is valid, and you continue with a fresh destination from where it stopped.</p>
+    <p><code>comp_roundtrip.c</code> measured what history is worth. Four 4 KB chunks compressed as four independent stateless ops produced the bytes in the first row below. The second row <strong>deliberately breaks the API contract</strong> in order to measure it. <span class="src-path">lib/compressdev/rte_comp.h</span> says of <code>RTE_COMP_OP_STATELESS</code>: "Flush flag must be set to either FLUSH_FULL or FLUSH_FINAL." Part 7(b) sends stateless ops with <code>FLUSH_SYNC</code> anyway. It only produces a valid stream because of a quirk in <span class="src-path">drivers/compress/zlib/zlib_pmd.c</span>: the PMD skips <code>deflateReset()</code> when the flush flag is SYNC, so ops sharing a private_xform keep their history. That is not an allowed use of the API, on this driver or any other; it is here purely as a measurement. The correct way to carry history across ops is a stateful stream (<code>RTE_COMP_OP_STATEFUL</code> with <code>rte_compressdev_stream_create()</code>), on a device that advertises <code>RTE_COMP_FF_STATEFUL_COMPRESSION</code>. compress_zlib does not, as part 3 showed.</p>
+
+    <div class="widget" id="w-deflate">
+      <div class="widget-head"><span class="widget-title">DEFLATE stream: independent chunks vs carried history (sizes measured)</span><span class="badge">interactive</span></div>
+      <div class="widget-body">
+        <div class="scroll-x ch27-wide"><svg viewBox="0 0 720 252" role="img" aria-label="Input of four 4 KB chunks being compressed; the history window either restarts at each chunk or covers all earlier chunks; back-reference arcs and output bars grow"></svg></div>
+        <div class="stat-row">
+          <div class="stat"><div class="stat-label">consumed</div><div class="stat-value" id="df-cons">0</div></div>
+          <div class="stat"><div class="stat-label">produced</div><div class="stat-value" id="df-prod">0</div></div>
+          <div class="stat"><div class="stat-label">history available</div><div class="stat-value" id="df-hist">0<span class="stat-unit">B</span></div></div>
+          <div class="stat"><div class="stat-label">ratio so far</div><div class="stat-value" id="df-ratio">-</div></div>
+        </div>
+      </div>
+      <div class="controls">
+        <span class="seg" id="df-mode"><button class="btn small" data-m="indep" aria-pressed="true" type="button">4 stateless ops (FLUSH_FINAL each)</button><button class="btn small" data-m="cont" aria-pressed="false" type="button">history carried (zlib quirk; real API = stateful stream)</button></span>
+      </div>
+      <p class="w-note">The arcs are back-references the encoder could use: from the cursor back into history. In stateless mode, no arc may cross a chunk boundary, so the first bytes of every chunk must be coded as literals again. The arcs are drawn under the input bar. The marks in the output bar are DEFLATE block boundaries: a stateless op ends with a block whose BFINAL bit is 1; a SYNC flush ends with an empty stored block (bytes <code>00 00 FF FF</code>) so the output stops on a byte boundary without ending the stream. Chunk 0 costs the same in both modes (857 vs 853 bytes: that empty block is the 4-byte difference); chunks 1 to 3 shrink by about 18% once history is kept. Remember that the second mode relies on a zlib PMD quirk; the API's way to get it is a stateful stream.</p>
+    </div>
+
+    <div class="callout tip"><div class="callout-title">Tip: compressdev in a packet path</div>
+      <p>For per-packet compression (IPComp, compressed tunnels), use stateless ops with one shared private_xform per direction and level, a destination of about <code>len + len/1000 + 64</code> bytes for the worst case, and treat <code>OUT_OF_SPACE_TERMINATED</code> as "send uncompressed". For streams (logs, storage) check the stateful feature flags first; many engines support stateless only.</p>
+    </div>
+
+    <!-- ===================================================================== -->
+    <h2 id="dmadev"><span class="sec-num">3</span>dmadev: a DMA engine behind a ring</h2>
+    <p>A <span class="key-term">DMA engine</span> copies memory without a CPU core doing the loads and stores. Server chips have them (Intel DSA and IOAT, the HiSilicon, Marvell and NXP engines); so do many SmartNICs. Why bother, when <code>memcpy</code> is so fast? Because a big copy burns cycles and evicts your cache, while a DMA engine runs in parallel. Until DPDK 25.11 the vhost library had an experimental async data path that offloaded large guest-packet copies to dmadev; 26.11 removed it (see <a href="../24-virtio-vhost-memif/index.html#librte-vhost">ch24</a> and <code>doc/guides/rel_notes/release_26_11.rst</code>). Today the main users are the eventdev DMA adapter (<a href="#dma-adapter">section 4</a>) and applications that drive dmadev directly.</p>
+    <p>dmadev's unit is the <span class="key-term">virtual channel</span> (vchan): one hardware queue, or a software slice of one. Each vchan has a descriptor ring. You do not build op objects in the main model; the call arguments are the job:</p>
+    <ul>
+      <li><code>rte_dma_copy(dev, vchan, src_iova, dst_iova, len, flags)</code>, <code>rte_dma_fill(dev, vchan, pattern, dst_iova, len, flags)</code> and <code>rte_dma_copy_sg()</code> (scatter-gather) write one descriptor and return its <span class="key-term">ring_idx</span>, a 16-bit job number that grows by one per job and wraps at 65535. They return a negative errno, such as <code>-ENOSPC</code>, when the ring is full.</li>
+      <li>Writing a descriptor does <strong>not</strong> start it. <code>rte_dma_submit()</code>, or the flag <code>RTE_DMA_OP_FLAG_SUBMIT</code> on the last job, rings the <span class="key-term">doorbell</span>: one MMIO write that tells the engine "new descriptors up to here". Batching many jobs per doorbell is the whole trick; ch23 explained why MMIO writes are expensive.</li>
+      <li><code>rte_dma_completed(dev, vchan, nb, &amp;last_idx, &amp;has_error)</code> returns how many jobs finished, in order, and the ring_idx of the last one. It stops at the first error. <code>rte_dma_completed_status()</code> continues past errors and fills one status code per job.</li>
+      <li><code>RTE_DMA_OP_FLAG_FENCE</code> means "do not start this job until every earlier job is complete". Use it when a job reads what an earlier job writes.</li>
+      <li><code>rte_dma_burst_capacity()</code> says how many more descriptors fit before the next <code>-ENOSPC</code>.</li>
+    </ul>
+
+    <figure class="diagram">
+      <div class="scroll-x">
+      <svg viewBox="0 0 760 300" role="img" aria-labelledby="f-models-t">
+        <title id="f-models-t">dmadev's two programming models: ring index model and ops-based enqueue dequeue model</title>
+        <text class="svg-title" x="10" y="20">Model 1: ring_idx (every driver)</text>
+        <rect class="svg-box c1" x="10" y="34" width="110" height="44"/><text class="svg-label center small bold" x="65" y="50">app lcore</text><text class="svg-label center small" x="65" y="66">IOVAs, len</text>
+        <path class="svg-arrow c1" d="M120,48 L176,48"/><text class="svg-label small mono" x="124" y="42">copy()</text>
+        <g>
+          <rect class="svg-slot full" x="180" y="36" width="26" height="26"/><rect class="svg-slot full" x="206" y="36" width="26" height="26"/><rect class="svg-slot full" x="232" y="36" width="26" height="26"/><rect class="svg-slot" x="258" y="36" width="26" height="26"/><rect class="svg-slot" x="284" y="36" width="26" height="26"/>
+          <text class="svg-label center small mono" x="193" y="49">7</text><text class="svg-label center small mono" x="219" y="49">8</text><text class="svg-label center small mono" x="245" y="49">9</text>
+          <text class="svg-label small muted" x="180" y="78">descriptor ring (ring_idx)</text>
+        </g>
+        <path class="svg-arrow c4" d="M310,49 L372,49"/><text class="svg-label small mono" x="314" y="42">submit()</text>
+        <rect class="svg-box c4" x="376" y="30" width="100" height="40"/><text class="svg-label center small bold" x="426" y="50">DMA engine</text>
+        <path class="svg-arrow c2" d="M426,70 L426,104 L130,104 L130,82"/><text class="svg-label small mono" x="180" y="120">completed(&amp;last_idx) / completed_status()</text>
+        <text class="svg-label small muted" x="500" y="40">job = function arguments</text>
+        <text class="svg-label small muted" x="500" y="56">result = count + last ring_idx</text>
+        <text class="svg-label small muted" x="500" y="72">app keeps its own idx -&gt; job table</text>
+
+        <line class="svg-grid" x1="10" y1="140" x2="750" y2="140"/>
+        <text class="svg-title" x="10" y="158">Model 2: ops (needs RTE_DMA_CAPA_OPS_ENQ_DEQ + RTE_DMA_CFG_FLAG_ENQ_DEQ)</text>
+        <rect class="svg-box c1" x="10" y="180" width="110" height="44"/><text class="svg-label center small bold" x="65" y="196">app lcore</text><text class="svg-label center small" x="65" y="212">struct rte_dma_op</text>
+        <path class="svg-arrow c1" d="M120,194 L176,194"/><text class="svg-label small mono" x="124" y="177">rte_dma_enqueue_ops()</text>
+        <rect class="svg-box c3" x="180" y="182" width="40" height="26"/><rect class="svg-box c3" x="224" y="182" width="40" height="26"/><rect class="svg-box c3" x="268" y="182" width="40" height="26"/>
+        <text class="svg-label center small" x="200" y="196">op</text><text class="svg-label center small" x="244" y="196">op</text><text class="svg-label center small" x="288" y="196">op</text>
+        <path class="svg-arrow c4" d="M310,196 L372,196"/><text class="svg-label small muted" x="314" y="188">submitted</text><text class="svg-label small muted" x="314" y="212">at once</text>
+        <rect class="svg-box c4" x="376" y="176" width="100" height="40"/><text class="svg-label center small bold" x="426" y="196">DMA engine</text>
+        <path class="svg-arrow c2" d="M426,216 L426,250 L130,250 L130,228"/><text class="svg-label small mono" x="140" y="266">rte_dma_dequeue_ops() -&gt; the same op pointers, op-&gt;status</text>
+        <text class="svg-label small muted" x="500" y="186">job = op object (segments, flags,</text>
+        <text class="svg-label small muted" x="500" y="202">user_meta, event_meta)</text>
+        <text class="svg-label small muted" x="500" y="218">submit()/completed() are invalid</text>
+        <text class="svg-label small muted" x="500" y="234">this is what the DMA adapter carries</text>
+      </svg>
+      </div>
+      <figcaption><span class="fig-num"></span>The two programming models. Model 1 is the fast path most drivers implement; you keep a table from ring_idx to "what this job was for". Model 2 hands the bookkeeping to op objects and is what the eventdev DMA adapter (section 4) uses. The skeleton driver supports model 1 only.</figcaption>
+    </figure>
+
+    <p><strong>Model 2 in code.</strong> The ops model is opt-in. The device must report <code>RTE_DMA_CAPA_OPS_ENQ_DEQ</code> in <code>rte_dma_info.dev_capa</code>, and you must pass <code>RTE_DMA_CFG_FLAG_ENQ_DEQ</code> in <code>rte_dma_conf.flags</code> to <code>rte_dma_configure()</code>. Each job is then a <code>struct rte_dma_op</code>, usually taken from a mempool: <code>flags</code> (the same <code>RTE_DMA_OP_FLAG_*</code> bits), <code>nb_src</code>, <code>nb_dst</code>, a flexible array <code>src_dst_seg[]</code> of <code>struct rte_dma_sge {addr, length}</code> (the sources first, then the destinations), and <code>user_meta</code>, a 64-bit field the driver never touches, for your own cookie. The two fast-path calls are:</p>
+    <ul>
+      <li><code>uint16_t rte_dma_enqueue_ops(int16_t dev_id, uint16_t vchan, struct rte_dma_op **ops, uint16_t nb_ops)</code> returns how many ops were accepted.</li>
+      <li><code>uint16_t rte_dma_dequeue_ops(int16_t dev_id, uint16_t vchan, struct rte_dma_op **ops, uint16_t nb_ops)</code> returns finished ops, the same pointers you enqueued, each with <code>op-&gt;status</code> set.</li>
+    </ul>
+    <p>The header (<span class="src-path">lib/dmadev/rte_dmadev.h</span>) states the rule plainly: "The ops enqueued will be immediately submitted to the DMA device. The enqueue should be coupled with dequeue to retrieve completed ops, calls to rte_dma_submit(), rte_dma_completed() and rte_dma_completed_status() are not valid." So there is no separate doorbell step, and no ring_idx to track: the op pointer is the job's identity.</p>
+    <div class="code-block">
+      <div class="code-head"><span class="file">sketch: the ops model (compiles, but cannot run here: dma_skeleton lacks RTE_DMA_CAPA_OPS_ENQ_DEQ, and part A below shows configure(flags=ENQ_DEQ) refused with -22)</span><span class="lang">C</span></div>
+<pre><code class="language-c">	struct rte_dma_conf conf = { .nb_vchans = 1, .flags = RTE_DMA_CFG_FLAG_ENQ_DEQ };
+	rte_dma_configure(dev, &amp;conf);          /* -EINVAL unless the device has OPS_ENQ_DEQ */
+	/* ... rte_dma_vchan_setup(), rte_dma_start() as in model 1 ... */
+
+	/* one element = the op header + room for 2 segments (1 src + 1 dst) */
+	struct rte_mempool *mp = rte_mempool_create("dma_ops", 1024,
+		sizeof(struct rte_dma_op) + 2 * sizeof(struct rte_dma_sge),
+		64, 0, NULL, NULL, NULL, NULL, rte_socket_id(), 0);
+
+	struct rte_dma_op *op;
+	rte_mempool_get(mp, (void **)&amp;op);
+	op-&gt;op_mp = mp;
+	op-&gt;flags = 0;
+	op-&gt;nb_src = 1;
+	op-&gt;nb_dst = 1;
+	op-&gt;src_dst_seg[0] = (struct rte_dma_sge){ .addr = src_iova, .length = 4096 };
+	op-&gt;src_dst_seg[1] = (struct rte_dma_sge){ .addr = dst_iova, .length = 4096 };
+	op-&gt;user_meta = my_cookie;               /* yours; the driver leaves it alone */
+
+	while (rte_dma_enqueue_ops(dev, 0, &amp;op, 1) == 0)
+		;                                    /* submitted at once: no rte_dma_submit() */
+
+	struct rte_dma_op *done[32];
+	uint16_t n = rte_dma_dequeue_ops(dev, 0, done, 32);  /* not rte_dma_completed() */
+	for (uint16_t i = 0; i &lt; n; i++) {
+		if (done[i]-&gt;status != RTE_DMA_STATUS_SUCCESSFUL)
+			handle_error(done[i]-&gt;user_meta);
+		rte_mempool_put(done[i]-&gt;op_mp, done[i]);
+	}</code></pre>
+    </div>
+
+    <h3 id="dma-skeleton">The skeleton: a DMA engine you can watch</h3>
+    <p>The <code>dma_skeleton</code> driver (<span class="src-path">drivers/dma/skeleton/skeleton_dmadev.c</span>) imitates hardware with one CPU thread and four <code>rte_ring</code>s of descriptors: <strong>empty</strong> (free), <strong>pending</strong> (written, doorbell not rung), <strong>running</strong> (handed to the engine), <strong>completed</strong> (done, waiting for <code>rte_dma_completed</code>). <code>rte_dma_copy</code> moves a descriptor from empty to pending; <code>submit</code> moves all pending to running; the thread, pinned with the <code>lcore=N</code> devarg, takes from running, runs <code>rte_memcpy</code>, and puts it on completed. Because the rings hold <code>nb_desc - 1</code> entries (ch5: one slot tells full from empty), 64 descriptors give 63 usable slots. Play with it:</p>
+
+    <div class="widget" id="w-dma">
+      <div class="widget-head"><span class="widget-title">DMA rings with doorbell (scaled-down skeleton model: nb_desc = 8, two engine lanes; the real skeleton requires 32..8192, dma_copy.c uses 64)</span><span class="badge">interactive</span></div>
+      <div class="widget-body">
+        <div class="scroll-x ch27-wide"><svg viewBox="0 0 720 250" role="img" aria-label="Four descriptor rings: empty, pending, running, completed, with ring index counters and statistics"></svg></div>
+        <div class="stat-row">
+          <div class="stat"><div class="stat-label">next ring_idx</div><div class="stat-value" id="dm-next">0</div></div>
+          <div class="stat"><div class="stat-label">burst_capacity</div><div class="stat-value" id="dm-cap">7</div></div>
+          <div class="stat"><div class="stat-label">stats.submitted</div><div class="stat-value" id="dm-sub">0</div></div>
+          <div class="stat"><div class="stat-label">stats.completed</div><div class="stat-value" id="dm-comp">0</div></div>
+          <div class="stat"><div class="stat-label">vchan_status</div><div class="stat-value" id="dm-vs">IDLE</div></div>
+        </div>
+      </div>
+      <div class="controls">
+        <button class="btn small" type="button" id="dm-copy">rte_dma_copy(flags=0)</button>
+        <button class="btn small" type="button" id="dm-fence">copy(FENCE)</button>
+        <button class="btn small" type="button" id="dm-copysub">copy(SUBMIT)</button>
+        <button class="btn small primary" type="button" id="dm-submit">rte_dma_submit()</button>
+        <button class="btn small" type="button" id="dm-step">engine: 1 tick</button>
+        <label><input type="checkbox" id="dm-auto"> engine runs by itself</label>
+        <button class="btn small" type="button" id="dm-cpl">rte_dma_completed(nb=4)</button>
+        <button class="btn small" type="button" id="dm-reset">reset</button>
+      </div>
+      <div class="dma-log" id="dm-log" aria-live="polite"></div>
+      <p class="w-note">This model has two engine lanes so that fences matter (the real skeleton has one thread and is always in order). A FENCE job waits in "running" until every earlier job has completed. Completions are reported in ring order: if job 5 finishes before job 4, <code>rte_dma_completed</code> still stops at 3. Like the real skeleton, <code>stats.submitted</code> counts at enqueue time, before the doorbell.</p>
+    </div>
+
+    <p>Before reading the program, predict what it will print. The step-through below replays <code>dma_copy.c</code>'s parts B, C and E on the same model; each "predict" step asks you first.</p>
+    <div class="widget" id="w-dmastep">
+      <div class="widget-head"><span class="widget-title">ring_idx, doorbell and a full ring: predict, then step</span><span class="badge">interactive</span></div>
+      <div class="widget-body">
+        <div class="scroll-x ch27-wide"><svg viewBox="0 0 720 250" role="img" aria-label="Step-through of descriptor ring states for enqueue, submit, complete and ring full"></svg></div>
+      </div>
+    </div>
+
+    <h3 id="dma-code">Walkthrough: dma_copy.c</h3>
+    <p>Part A asks the device what it can do, then asks for things it cannot do, to see the real errors. The checks all live in the library (<span class="src-path">lib/dmadev/rte_dmadev.c</span>), not the driver, which is why each one logs a <code>DMADEV:</code> line.</p>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt: dma_copy, part A</span></div>
+<pre>{{OUTCUT:2:^\$ ./dma_copy:access_pair_group_create}}</pre>
+    </div>
+    <p>Then the doorbell experiment: eight copies with <code>flags=0</code>, a 2 ms wait, then <code>submit</code>.</p>
+    <div class="code-block">
+      <div class="code-head"><span class="file">code/dma_copy.c: enqueue is not submit</span><span class="lang">C</span></div>
+<pre data-lines data-hl="5,9,12,19"><code class="language-c">{{SNIP:dma_copy.c:---- B/C. enqueue without doorbell:wait_completed\(8, 1\);}}</code></pre>
+    </div>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt: dma_copy, parts B to F</span></div>
+<pre>{{OUTCUT:2:^B\. burst_capacity:stats \(after reset\)}}</pre>
+    </div>
+    <p class="output-caption"><strong>B</strong>: ring indices start at 0; capacity drops from 63 to 55; after 2 ms nothing has completed and the destination is still zero, because nothing was submitted. Note <code>submitted=8</code> anyway: the skeleton counts at enqueue (a driver quirk; the header says "submitted to hardware"). <code>vchan_status=ACTIVE</code> for the same reason. <strong>C</strong>: after the doorbell, eight completions; how many each poll returns depends on timing: in this run the first poll got 1, the next 5 at once, then 1 and 1, because the engine thread was still copying when the first polls came in. <strong>D</strong>: three different jobs, one doorbell; the fenced copy saw the fill's <code>0x27</code> bytes. <strong>E</strong>: exactly 63 = nb_desc - 1 accepted, then <code>-28</code> = <code>-ENOSPC</code>. <strong>F</strong>: the drain sequence.</p>
+
+    <h3 id="dma-drain">Drain before stop, and the stats</h3>
+    <p>Stopping a DMA engine with jobs in flight is like freeing a buffer the NIC is still writing into. <code>rte_dma_vchan_status()</code> asks whether the engine is still working on a vchan: <code>RTE_DMA_VCHAN_IDLE</code>, <code>ACTIVE</code> or <code>HALTED_ERROR</code>. The header calls it "primarily designed for testing use"; in production you usually know what is outstanding from your own ring_idx bookkeeping. Idle does not mean harvested: the completions are still in the completed ring and must be collected with <code>rte_dma_completed</code> so your job table is updated.</p>
+    <div class="code-block">
+      <div class="code-head"><span class="file">code/dma_copy.c: drain, harvest, stats, reset</span><span class="lang">C</span></div>
+<pre data-lines><code class="language-c">{{SNIP:dma_copy.c:---- F. drain before stop:show_stats\("\(after reset\)"\);}}</code></pre>
+    </div>
+
+    <h3 id="dma-beyond">Beyond memory-to-memory: directions, port parameters, access pair groups</h3>
+    <p>A vchan has one <span class="key-term">direction</span>, chosen at <code>rte_dma_vchan_setup()</code>: <code>RTE_DMA_DIR_MEM_TO_MEM</code>, <code>MEM_TO_DEV</code>, <code>DEV_TO_MEM</code> or <code>DEV_TO_DEV</code>. "Device" means memory on the other side of a bus: typically an SoC with a PCIe endpoint DMA moving data to or from a <em>host</em> it is plugged into. For those directions <code>struct rte_dma_port_param</code> (fields <code>src_port</code>/<code>dst_port</code> of the vchan config) describes the far side: <code>port_type = RTE_DMA_PORT_PCIE</code> and a bitfield with the PCIe core, PF, VF, PASID and TLP attributes. Each direction needs its capability bit (<code>RTE_DMA_CAPA_MEM_TO_DEV</code> and so on); the skeleton has only <code>MEM_TO_MEM</code>, so part A got <code>-22</code>.</p>
+    <p><span class="key-term">Access pair groups</span> (experimental; API symbol version 25.11, first hardware driver support, cnxk, in 26.11) let one process or OS domain DMA into another's memory under control: one side creates a group with <code>rte_dma_access_pair_group_create(dev, domain_id, token, &amp;group_id, cb)</code>, others join with the same token, and a <em>handler</em> per domain (<code>rte_dma_access_pair_group_handler_get</code>) goes into <code>struct rte_dma_inter_domain_param</code> on the vchan. It needs <code>RTE_DMA_CAPA_INTER_PROCESS_DOMAIN</code> or <code>INTER_OS_DOMAIN</code>; no software driver has them, so here it is concept only, and part A shows the real refusal.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x">
+      <svg viewBox="0 0 760 250" role="img" aria-labelledby="f-dir-t">
+        <title id="f-dir-t">DMA transfer directions between local memory, a DMA engine on an SoC and a PCIe host, and an access pair group between two processes</title>
+        <rect class="svg-box c2" x="10" y="20" width="150" height="56"/><text class="svg-label center bold" x="85" y="40">local memory</text><text class="svg-label center small" x="85" y="60">(IOVA, ch4)</text>
+        <rect class="svg-box c4" x="230" y="20" width="150" height="56"/><text class="svg-label center bold" x="305" y="40">DMA engine</text><text class="svg-label center small" x="305" y="60">vchan: one direction</text>
+        <rect class="svg-box c6" x="450" y="20" width="160" height="56"/><text class="svg-label center bold" x="530" y="40">PCIe host memory</text><text class="svg-label center small" x="530" y="60">port: core/PF/VF/PASID</text>
+        <path class="svg-arrow c2 both" d="M160,40 L226,40"/><text class="svg-label small mono" x="160" y="96">MEM_TO_MEM</text>
+        <path class="svg-arrow c6" d="M380,36 L446,36"/><text class="svg-label small mono" x="382" y="96">MEM_TO_DEV</text>
+        <path class="svg-arrow c6" d="M446,60 L384,60"/><text class="svg-label small mono" x="382" y="112">DEV_TO_MEM</text>
+        <text class="svg-label small muted" x="620" y="40">dst_port / src_port =</text><text class="svg-label small muted" x="620" y="56">struct rte_dma_port_param</text>
+        <line class="svg-grid" x1="10" y1="130" x2="750" y2="130"/>
+        <text class="svg-title" x="10" y="152">Access pair group (concept; needs INTER_PROCESS_DOMAIN or INTER_OS_DOMAIN)</text>
+        <rect class="svg-box c1" x="10" y="166" width="160" height="56"/><text class="svg-label center bold" x="90" y="186">process A</text><text class="svg-label center small mono" x="90" y="206">group_create(token)</text>
+        <rect class="svg-box c1" x="560" y="166" width="160" height="56"/><text class="svg-label center bold" x="640" y="186">process B</text><text class="svg-label center small mono" x="640" y="206">group_join(token)</text>
+        <rect class="svg-box c4" x="290" y="166" width="150" height="56"/><text class="svg-label center bold" x="365" y="186">DMA device</text><text class="svg-label center small" x="365" y="206">group table: handlers</text>
+        <path class="svg-arrow c1" d="M170,194 L286,194"/><path class="svg-arrow c1" d="M556,194 L444,194"/>
+        <text class="svg-label small muted" x="10" y="242">vchan conf.domain = {type, src_handler, dst_handler}: copies then cross the process boundary without shared hugepages.</text>
+      </svg>
+      </div>
+      <figcaption><span class="fig-num"></span>Directions are per vchan and need matching capability bits. The device side of a transfer is described by a port parameter, not an address range. Access pair groups add an authenticated "who may DMA into whom" table on the device.</figcaption>
+    </figure>
+
+    <p>Other knobs you will meet on real engines: <code>RTE_DMA_CFG_FLAG_SILENT</code> (no completion reporting at all; you learn about completion another way, used by some fixed pipelines), priorities (<code>rte_dma_conf.priority</code> when <code>RTE_DMA_CAPA_PRI_POLICY_SP</code> is set and <code>nb_priorities &gt; 1</code>), <code>RTE_DMA_OP_FLAG_LLC</code> (write the result into the last-level cache, good when a core reads it next), and <code>RTE_DMA_OP_FLAG_AUTO_FREE</code> (MEM_TO_DEV: the engine returns the source buffer to a mempool itself).</p>
+
+    <h3 id="dma-vs-memcpy">dmadev versus rte_memcpy versus memcpy</h3>
+    <p>Part G copies 4096 buffers per run, five runs per method and size, and reports the median with min and max. Read it as "what the dmadev API plus a cross-core hand-off costs", because the skeleton engine <em>is</em> a CPU core running <code>rte_memcpy</code>:</p>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt: dma_copy, part G</span></div>
+<pre>{{OUTCUT:2:^G\. ops/s:verify after benchmark}}</pre>
+    </div>
+    <figure class="diagram">
+      <div class="scroll-x ch27-wide"><svg viewBox="0 0 720 240" role="img" aria-labelledby="f-bench-t" id="bench-svg"><title id="f-bench-t">Copies per second for dmadev skeleton, rte_memcpy and memcpy at five sizes, log scale, measured</title></svg></div>
+      <figcaption><span class="fig-num"></span>Same numbers on a log scale (median, whiskers min..max). The CPU copies are cache-hot loops on a busy shared VM, so small sizes look absurdly fast; the point is the shape: per-job overhead dominates small copies, and the gap closes as size grows. A hardware engine removes the second core and wins on large copies, while the issuing core stays free.</figcaption>
+    </figure>
+    <p>Three rules follow. Do not offload small copies (below a few hundred bytes the descriptor costs more than the copy). Batch: one doorbell per burst, not per job. Overlap: the win comes from doing other work between submit and completion, which a synchronous benchmark loop never does.</p>
+
+    <h3 id="dma-sample">The dpdk-dma sample: DMA in a forwarding loop</h3>
+    <p><span class="src-path">examples/dma/dmafwd.c</span> is the shipped example of dmadev in a packet path: it receives packets, copies each one into a new mbuf with a DMA engine (<code>-c hw</code>) or the CPU (<code>-c sw</code>), and transmits the copy. It needs one dmadev per Rx queue, so here it gets two skeleton devices for two <code>net_null</code> ports:</p>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt: dpdk-dma (last statistics screen)</span></div>
+<pre>{{OUT:10}}</pre>
+    </div>
+    <p class="output-caption"><code>net_null</code> offers packets as fast as the core can poll, so most are "dropped on copy": the copy stage (a skeleton thread each) cannot keep up, and the sample drops what does not fit in the DMA ring rather than stalling Rx. Both ports report the same <em>Packets received</em>: with these core counts one Rx lcore runs <code>rx_main_loop()</code>, which polls port 0 then port 1 in turn, and <code>net_null</code> always returns a full burst of 32, so each port gets exactly the same number of packets. The difference is downstream, in how many copies each skeleton accepted. Without <code>dma_skeleton1</code> the sample stops at start with "Not enough dmadevs (1) for all queues (2)".</p>
+
+    <!-- ===================================================================== -->
+    <h2 id="dma-adapter"><span class="sec-num">4</span>The eventdev DMA adapter</h2>
+    <p>In ch25 you met adapters: glue that turns a device's completions into events so that one scheduler loop handles everything. The <span class="key-term">DMA adapter</span> does this for dmadev. It has two modes:</p>
+    <ul>
+      <li><strong>OP_NEW</strong>: the application submits DMA jobs to the dmadev itself; the adapter only collects completions and enqueues them as new events.</li>
+      <li><strong>OP_FORWARD</strong>: the application sends each job <em>as an event</em>; the adapter dequeues it from its own event port, submits it to the dmadev, polls for completion and forwards a completion event. The application never touches the dmadev fast path, and the event's flow keeps per-flow ordering through the DMA stage.</li>
+    </ul>
+    <p>Each job is a <code>struct rte_dma_op</code> (model 2's object): device and vchan, source/destination segments, flags, and <code>event_meta</code>, the 64-bit header of the event to send when the job is done. Whether the hardware does any of this itself is in the capabilities (<code>RTE_EVENT_DMA_ADAPTER_CAP_INTERNAL_PORT_OP_NEW</code>, <code>_OP_FWD</code>, <code>_VCHAN_EV_BIND</code>); with no bits set, the adapter is a software service running on a service lcore (ch11), exactly like the crypto adapter in ch26. The <code>rte_dma_op</code> is only the adapter's envelope: the software adapter unpacks each op and submits it with the model-1 calls (<code>rte_dma_copy</code>/<code>rte_dma_copy_sg</code>, then <code>rte_dma_completed</code>; see <span class="src-path">lib/eventdev/rte_event_dma_adapter.c</span>). That is why it runs on <code>dma_skeleton</code>, which does not have <code>RTE_DMA_CAPA_OPS_ENQ_DEQ</code>: any dmadev works, and the device-side ops model is not required.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x">
+      <svg viewBox="0 0 760 230" role="img" aria-labelledby="f-adapter-t">
+        <title id="f-adapter-t">DMA adapter in OP_FORWARD mode with software service: app enqueues request events to queue 0, the adapter port dequeues them, submits DMA, polls completions and enqueues completion events to queue 1</title>
+        <rect class="svg-box c1" x="10" y="80" width="120" height="70"/><text class="svg-label center bold" x="70" y="104">app lcore 0</text><text class="svg-label center small" x="70" y="124">port 0</text><text class="svg-label center small" x="70" y="140">linked to q1</text>
+        <rect class="svg-box c5" x="200" y="20" width="170" height="44"/><text class="svg-label center bold" x="285" y="42">queue 0: requests</text>
+        <rect class="svg-box c5" x="200" y="166" width="170" height="44"/><text class="svg-label center bold" x="285" y="188">queue 1: completions</text>
+        <rect class="svg-box c7" x="430" y="70" width="150" height="90"/><text class="svg-label center bold" x="505" y="92">DMA adapter</text><text class="svg-label center small" x="505" y="112">service on lcore 1</text><text class="svg-label center small" x="505" y="130">event port 1</text><text class="svg-label center small" x="505" y="146">(linked to q0)</text>
+        <rect class="svg-box c4" x="640" y="80" width="110" height="70"/><text class="svg-label center bold" x="695" y="104">dma_skeleton</text><text class="svg-label center small" x="695" y="124">thread on</text><text class="svg-label center small" x="695" y="140">lcore 2</text>
+        <path class="svg-arrow c1" d="M100,80 L196,42"/><text class="svg-label small mono" x="96" y="56">enqueue_burst(ev)</text>
+        <path class="svg-arrow c5" d="M370,42 L456,72"/>
+        <path class="svg-arrow c4" d="M580,104 L636,104"/><text class="svg-label small mono" x="582" y="96">copy()</text>
+        <path class="svg-arrow c2" d="M636,130 L584,130"/><text class="svg-label small mono" x="592" y="174">completed()</text>
+        <path class="svg-arrow c2" d="M456,160 L374,188"/><text class="svg-label small mono" x="400" y="216">ev.event = op-&gt;event_meta</text>
+        <path class="svg-arrow c2" d="M196,188 L100,150"/><text class="svg-label small mono" x="64" y="186">dequeue_burst</text>
+      </svg>
+      </div>
+      <figcaption><span class="fig-num"></span>The program below, as a picture. The event scheduler (event_sw, also a service) moves events between queues and ports; three lcores, no application call to the dmadev fast path.</figcaption>
+    </figure>
+
+    <div class="code-block">
+      <div class="code-head"><span class="file">code/dma_adapter.c: create, add the vchan, link the adapter port, start the services</span><span class="lang">C</span></div>
+<pre data-lines><code class="language-c">{{SNIP:dma_adapter.c:---- adapter ----:rte_service_lcore_start\(svc_lcore\);}}</code></pre>
+    </div>
+    <div class="code-block">
+      <div class="code-head"><span class="file">code/dma_adapter.c: one DMA job wrapped in an event</span><span class="lang">C</span></div>
+<pre data-lines data-hl="10,13,15,23-25,33"><code class="language-c">{{SNIP:dma_adapter.c:struct rte_event ev\[NOPS\];:^	\}$}}</code></pre>
+    </div>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt: dma_adapter</span></div>
+<pre>{{OUT:3}}</pre>
+    </div>
+    <p class="output-caption">Caps are 0, so this is the software adapter. 64 request events in, 64 completion events out on queue 1, every copy verified, per-flow order kept (each flow's tags arrive in ascending order). The adapter stats show the four hops: events dequeued, jobs given to the dmadev, completions polled, events enqueued. Two things were learned the hard way while writing this program (both are commented in the source): the adapter copies <code>event_meta</code> into the completion event <em>verbatim</em>, including <code>event_type</code>, so leave it 0 and you get CPU-type events back; and starting the service lcore with <code>-S 1</code> made the adapter poll the event device before it was configured, so the program adds the service lcore at run time and starts it last.</p>
+
+    <div class="callout note"><div class="callout-title">Adapter or polling?</div>
+      <p>Polling <code>rte_dma_completed</code> in your own loop is the cheapest path when one core owns both the submissions and the results. The adapter earns its keep in an eventdev pipeline (ch25): DMA becomes one more stage, completions are load-balanced to any worker, ATOMIC flows stay ordered through the copy, and a hardware event device with an internal port removes the service core entirely.</p>
+    </div>
+
+    <!-- ===================================================================== -->
+    <h2 id="bbdev"><span class="sec-num">5</span>bbdev: wireless baseband</h2>
+    <p>A 4G/5G base station spends most of its compute on <span class="key-term">forward error correction</span>: turbo codes (4G) and LDPC codes (5G) add redundancy so the receiver can repair bit errors, and decoding them is heavy iterative math. bbdev is the class for accelerators that do this (Intel ACC100/ACC200 "vRAN boost", Marvell, NXP LA12xx). Its operation types are <code>RTE_BBDEV_OP_TURBO_ENC/DEC</code>, <code>LDPC_ENC/DEC</code>, <code>FFT</code> and <code>MLDTS</code> (MIMO detection).</p>
+    <p>Two design points differ from cryptodev:</p>
+    <ul>
+      <li><strong>A queue serves one operation type</strong>, fixed by <code>rte_bbdev_queue_conf.op_type</code>. Hardware has separate engines per code, and a queue is wired to one. The type must be in the driver's capability list.</li>
+      <li><strong>Each op family has its own enqueue/dequeue pair</strong> (<code>rte_bbdev_enqueue_enc_ops</code>, <code>_dec_ops</code>, <code>_ldpc_enc_ops</code>, <code>_ldpc_dec_ops</code>, <code>_fft_ops</code>, <code>_mldts_ops</code>), each a function pointer in <code>struct rte_bbdev</code>, and op mempools are typed (<code>rte_bbdev_op_pool_create(name, type, ...)</code>).</li>
+    </ul>
+
+    <figure class="diagram">
+      <div class="scroll-x ch27-wide"><svg viewBox="0 0 720 200" role="img" aria-labelledby="f-bb-t">
+        <title id="f-bb-t">bbdev device with queues each dedicated to one operation type and per-queue statistics</title>
+        <rect class="svg-box c1" x="10" y="70" width="120" height="60"/><text class="svg-label center bold" x="70" y="94">app lcore</text><text class="svg-label center small" x="70" y="114">typed op pools</text>
+        <rect class="svg-box c4" x="250" y="10" width="460" height="180"/><text class="svg-label bold" x="262" y="30">bbdev device (rte_bbdev_setup_queues: N queues)</text>
+        <rect class="svg-box c5" x="270" y="44" width="200" height="36"/><text class="svg-label center small" x="370" y="62">queue 0: LDPC_DEC</text>
+        <rect class="svg-box c5" x="270" y="92" width="200" height="36"/><text class="svg-label center small" x="370" y="110">queue 1: LDPC_ENC</text>
+        <rect class="svg-box c5" x="270" y="140" width="200" height="36"/><text class="svg-label center small" x="370" y="158">queue 2: FFT</text>
+        <rect class="svg-box c7" x="500" y="44" width="190" height="132"/><text class="svg-label center small" x="595" y="70">per-queue stats</text><text class="svg-label center small mono" x="595" y="92">enqueued_count</text><text class="svg-label center small mono" x="595" y="110">enqueue_err_count</text><text class="svg-label center small mono" x="595" y="128">dequeued_count</text><text class="svg-label center small muted" x="595" y="152">rte_bbdev_queue_stats_get</text><text class="svg-label center small muted" x="595" y="168">(experimental)</text>
+        <path class="svg-arrow c1" d="M130,90 L266,62"/><text class="svg-label small mono" x="128" y="62" style="font-size:10px">enqueue_ldpc_dec_ops</text>
+        <path class="svg-arrow c1" d="M130,104 L266,110"/><path class="svg-arrow c1" d="M130,118 L266,158"/><text class="svg-label small mono" x="134" y="160">enqueue_fft_ops</text>
+      </svg></div>
+      <figcaption><span class="fig-num"></span>A queue per operation type; device statistics are the sum over queues, and <code>rte_bbdev_queue_stats_get()</code> reads one queue (experimental; exported with symbol version 26.07, announced in the 26.11 release notes).</figcaption>
+    </figure>
+
+    <p><code>baseband_null</code> implements none of the codes. It advertises an empty capability list, accepts queues of type <code>RTE_BBDEV_OP_NONE</code>, and its enqueue puts ops on a ring that dequeue hands back unchanged. That is enough to learn the plumbing:</p>
+    <div class="code-block">
+      <div class="code-head"><span class="file">code/bbdev_null.c: queues, loopback, stats</span><span class="lang">C</span></div>
+<pre data-lines data-hl="5,9-10"><code class="language-c">{{SNIP:bbdev_null.c:---- 2. queues:rte_exit\(EXIT_FAILURE, "start}}
+
+{{SNIP:bbdev_null.c:---- 5. stats:print_stats\(who, &st\);}}</code></pre>
+    </div>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt: bbdev_null</span></div>
+<pre>{{OUT:4}}</pre>
+    </div>
+    <p class="output-caption">LDPC_DEC is refused (<code>-22</code>, "Invalid operation type") because null's capability list is empty. Queue 1 has 16 slots, so 15 usable (an <code>rte_ring</code> again), and offering 24 gives <code>enqueued=15</code>, <code>enq_err=9</code>. The device line is the sum of the two queue lines. The first version of this program called <code>rte_bbdev_enqueue_ldpc_enc_ops()</code> and died with SIGSEGV: baseband_null fills in only the turbo <code>enqueue_enc_ops</code>/<code>enqueue_dec_ops</code> pointers, and the fast-path inline jumps through whatever is there, NULL included (gdb: <code>#0 0x0000000000000000 in ?? ()</code>).</p>
+
+    <!-- ===================================================================== -->
+    <h2 id="driverless"><span class="sec-num">6</span>Classes with no driver here: gpudev, mldev, regexdev</h2>
+    <p>These three libraries are built and linked, but every driver for them needs hardware that this VM does not have. Their counts are 0. Knowing what they are for still matters, because the APIs follow the same pattern and you will meet them on real systems.</p>
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>Class</th><th>What it is for</th><th>Key objects and calls</th><th>Drivers in 26.11</th></tr></thead>
+      <tbody>
+        <tr><td><code>gpudev</code></td><td>Let a GPU process packets: allocate GPU memory, register CPU memory with the GPU, and exchange work through <em>communication lists</em> and flags polled by a persistent GPU kernel. Pairs with mbuf pools whose data lives in GPU memory (external buffers).</td><td><code>rte_gpu_count_avail</code>, <code>rte_gpu_mem_alloc</code>, <code>rte_gpu_mem_register</code>, <code>rte_gpu_comm_create_list</code></td><td><code>gpu/cuda</code> (needs CUDA)</td></tr>
+        <tr><td><code>mldev</code></td><td>Run trained neural-network inference on an ML accelerator: load a model, start it, enqueue <code>rte_ml_op</code>s with input and output buffers.</td><td><code>rte_ml_model_load</code>, <code>rte_ml_enqueue_burst</code>, <code>rte_ml_io_quantize</code>; type helpers <code>rte_ml_io_float32_to_int8</code> etc.</td><td><code>ml/cnxk</code> (Marvell)</td></tr>
+        <tr><td><code>regexdev</code></td><td>Match many regular expressions against payloads at line rate (intrusion detection, DPI): compile a rule database, enqueue <code>rte_regex_op</code>s, get match lists back.</td><td><code>rte_regexdev_rule_db_import</code>, <code>rte_regexdev_enqueue_burst</code></td><td><code>regex/mlx5</code>, <code>regex/cn9k</code></td></tr>
+      </tbody>
+    </table></div>
+    <p>Two lessons from running against an empty class. First, a per-device call on a class with zero devices can crash instead of returning an error. In 26.11, <code>rte_ml_dev_info_get(0, ...)</code> with no ML device dereferences the library's device array, which is only allocated when a driver probes (or the application calls <code>rte_ml_dev_init()</code>):</p>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt: census, the two failure runs</span></div>
+<pre>{{OUTCUT:5:^# there is no ml_null:\[exit status 139\]}}</pre>
+    </div>
+    <p class="output-caption">Exit status 139 = 128 + 11 (SIGSEGV). Guard every per-device call with the class's count, as <code>census.c</code> does by default. And <code>--vdev=ml_null0</code> is rejected by EAL before any library is involved: no driver registered that name, so there is nothing to create.</p>
+
+    <h3 id="ml-quantize">mldev quantization works without a device</h3>
+    <p>Second lesson: parts of a class library are plain functions. ML accelerators often want 8-bit integer inputs instead of 32-bit floats; converting is called <span class="key-term">quantization</span>. mldev's helpers do it on the CPU. The rule, from <span class="src-path">lib/mldev/mldev_utils_scalar.c</span>, is <code>q = clamp(round(x / scale) + zero_point, -128, 127)</code>, and dequantization is <code>x' = (q - zero_point) * scale</code>. With <code>scale = 0.05</code>, one integer step is 0.05, so int8 covers -6.40 to +6.35; everything outside <span class="key-term">saturates</span>.</p>
+    <div class="code-block">
+      <div class="code-head"><span class="file">code/ml_quantize.c (excerpt)</span><span class="lang">C</span></div>
+<pre data-lines><code class="language-c">{{SNIP:ml_quantize.c:const float scale:^	\}$}}</code></pre>
+    </div>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt: ml_quantize</span></div>
+<pre>{{OUT:6}}</pre>
+    </div>
+    <p class="output-caption">0.5, -1 and 2 map to 10, -20 and 40 and come back exactly. 100 saturates to 127 and comes back as 6.35: quantization error you must design for (choose the scale from the data's real range). 0.024 rounds to 0 and 0.026 to 1: resolution is one step. A zero point of 20 shifts the representable range to -7.40 .. +5.35, so -7 now fits and 100 comes back as 5.35. float16 needs no scale; it keeps about three decimal digits.</p>
+
+    <!-- ===================================================================== -->
+    <h2 id="rawdev"><span class="sec-num">7</span>rawdev: the escape hatch</h2>
+    <p>Some devices fit no class: an FPGA management interface, a packet-DMA engine with a vendor-specific protocol, an NTB (non-transparent bridge) between two hosts. <span class="key-term">rawdev</span> is a generic container for them. Its API is deliberately vague: configure with a driver-defined struct, get and set named attributes (<code>rte_rawdev_get_attr</code>/<code>set_attr</code>), enqueue and dequeue opaque buffers, load firmware, read xstats, run a self-test. The application must know the specific driver to use it, which is why classes such as dmadev were created later for devices that used to live here (the IOAT and DPAA2 QDMA drivers moved from rawdev to dmadev). The <code>rawdev_skeleton</code> driver exercises every call in its self-test:</p>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt: census, rawdev self-test</span></div>
+<pre>{{OUTCUT:5:^rte_rawdev_selftest\(0\):rte_rawdev_selftest ->}}</pre>
+    </div>
+    <p class="output-caption">12 of 12 pass; the "Invalid dev_id=64" line is the test checking that a bad id is rejected. The self-test can also run at probe time with <code>--vdev=rawdev_skeleton0,selftest=1</code>. Do not combine both: when tried here, the second run failed 2 of 12 tests, because the first left attributes and queue configuration changed.</p>
+
+    <!-- ===================================================================== -->
+    <h2 id="perf-tools"><span class="sec-num">8</span>The perf tools: test-dma-perf and test-compress-perf</h2>
+    <p>DPDK ships a benchmark per accelerator class under <span class="src-path">app/</span>. These two are not in this machine's installed tools, so <code>make tools</code> builds each with a single <code>gcc</code> call over all of the tool's <code>.c</code> files (the same recipe ch18 used for test-fib):</p>
+    <pre><code class="language-make">{{SNIP:Makefile:^tools/dpdk-test-dma-perf:\$\(LDLIBS\)$}}</code></pre>
+    <p>Both built on the first attempt. <code>dpdk-test-dma-perf</code> is driven by an INI file whose <code>[GLOBAL] eal_args</code> line replaces the EAL command line; each case runs in a child process. The chapter's <code>dma_perf.ini</code> runs the skeleton (ring 1024, doorbell every 32 jobs) and a CPU copy on the same lcore:</p>
+    <pre><code class="language-bash">{{SRC:dma_perf.ini}}</code></pre>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt: perf tools</span></div>
+<pre>{{OUT:9}}</pre>
+    </div>
+    <p class="output-caption">The CSV columns end with average cycles per op, Gbps and MOps for 64, 256, 1024 and 4096-byte buffers. With a 1024-deep ring and 32 jobs per doorbell the skeleton reaches about 4 million copies per second at 64 B and about 1 million at 4 KB; CPU copy wins at every size here because the "engine" is just another core. test-compress-perf reports zlib at 0.14 to 0.23 Gbps compress and 0.4 to 2.0 Gbps decompress on 256 KB of DPDK documentation, with 4 KB segments (no chained mbufs, so one segment per op). These are single runs of the tools on a VM shared with other workloads, and repeat runs varied by 2 to 4 times (an earlier run measured 0.5 to 0.7 Gbps compress), so treat them as orientation only.</p>
+
+    <!-- ===================================================================== -->
+    <h2 id="pitfalls">Common pitfalls</h2>
+    <ul>
+      <li><strong>Compression "succeeds" with produced=0 or OUT_OF_SPACE immediately</strong>: the destination mbuf has no data length. Append (pre-size) it before enqueueing; zlib writes only into <code>data_len - dst.offset</code>.</li>
+      <li><strong>Assuming stateful compression exists</strong>: <code>rte_compressdev_stream_create</code> returns <code>-ENOTSUP</code> on zlib and on several hardware drivers. Check <code>RTE_COMP_FF_STATEFUL_*</code>; ops with <code>op_type = STATEFUL</code> on zlib come back <code>INVALID_ARGS</code>.</li>
+      <li><strong>Treating OUT_OF_SPACE_TERMINATED as partial output</strong>: for stateless ops nothing in the destination is usable. Resubmit the whole job with a larger buffer (or send the data uncompressed).</li>
+      <li><strong>DMA jobs never complete</strong>: you enqueued without <code>RTE_DMA_OP_FLAG_SUBMIT</code> and never called <code>rte_dma_submit()</code>. Nothing moves before the doorbell (part B: 0 completions after 2 ms).</li>
+      <li><strong>Passing pointers instead of IOVAs</strong>: dmadev takes <code>rte_iova_t</code>. It happens to work with IOVA-as-VA and an SVA-capable device; with IOVA-as-PA or a real IOMMU it corrupts memory. Translate with <code>rte_malloc_virt2iova()</code> or <code>rte_pktmbuf_iova()</code>.</li>
+      <li><strong>rte_malloc_virt2iova() on an interior pointer crashes</strong>: it reads the allocation header just before the pointer you pass. Translate the base pointer once and add offsets (<code>dma_adapter.c</code> segfaulted until this was fixed).</li>
+      <li><strong>Lost ring_idx bookkeeping</strong>: ring_idx is 16 bits and wraps (<code>rte_dma_dump</code> showed <code>next_ring_idx: 36954</code> after 102400 jobs). Compare indices with 16-bit wrap-around arithmetic, and size your job table to <code>nb_desc</code>.</li>
+      <li><strong>Calling rte_dma_stop() with jobs in flight</strong>: drain first (your bookkeeping or <code>rte_dma_vchan_status</code> until IDLE), then harvest with <code>rte_dma_completed</code>, then stop.</li>
+      <li><strong>Asking for a model or direction the device lacks</strong>: <code>RTE_DMA_CFG_FLAG_ENQ_DEQ</code>, <code>MEM_TO_DEV</code>, more vchans than <code>max_vchans</code> and access pair groups all fail with <code>-EINVAL</code> on the skeleton. Read <code>rte_dma_info_get()</code> first.</li>
+      <li><strong>SIGSEGV in a bbdev or dmadev fast-path call</strong>: the inline function jumps through a driver function pointer that may be NULL (bbdev's LDPC calls on baseband_null). Match calls to the capability list.</li>
+      <li><strong>Per-device calls on a class with zero devices</strong>: <code>rte_ml_dev_info_get(0)</code> crashes in 26.11 when no ML driver probed. Check the count first.</li>
+      <li><strong>Completion events with the wrong type or queue</strong>: the DMA adapter copies <code>op-&gt;event_meta</code> verbatim. Fill <code>queue_id</code>, <code>sched_type</code>, <code>flow_id</code> and <code>event_type</code>.</li>
+      <li><strong>Benchmarking an accelerator against itself</strong>: skeleton and zlib run on CPU cores. Their numbers measure API overhead and software, never hardware.</li>
+    </ul>
+
+    <!-- ===================================================================== -->
+    <h2 id="check">Check your understanding</h2>
+    <div class="quiz" data-quiz>
+      <div class="quiz-head">Five questions</div>
+      <div class="q" data-answer="1" data-explain="Each rte_dma_copy() only writes a descriptor. Without the SUBMIT flag or rte_dma_submit() the engine is never told about them, so rte_dma_completed() returns 0 no matter how long you wait (part B).">
+        <div class="q-text">You call <code>rte_dma_copy(dev, 0, s, d, 4096, 0)</code> eight times, wait 10 ms and call <code>rte_dma_completed</code>. What does it return?</div>
+        <div class="q-opts"><button class="q-opt">8, the engine had plenty of time</button><button class="q-opt">0, nothing was submitted</button><button class="q-opt">-ENOSPC</button></div>
+      </div>
+      <div class="q" data-answer="2" data-explain="The skeleton's rings come from rte_ring_create(nb_desc), which holds nb_desc - 1 entries; burst_capacity started at 63 and the 64th copy returned -ENOSPC (part E).">
+        <div class="q-text">A skeleton vchan was set up with <code>nb_desc = 64</code>. How many copies can you enqueue without submitting before <code>-ENOSPC</code>?</div>
+        <div class="q-opts"><button class="q-opt">64</button><button class="q-opt">32</button><button class="q-opt">63</button></div>
+      </div>
+      <div class="q" data-answer="0" data-explain="Stateless means the op is complete in itself: empty history at the start, stream closed at the end. Without history the first bytes of every chunk lose their back-references, which is why four independent 4 KB chunks cost 3420 B instead of 2961 B.">
+        <div class="q-text">Why do four stateless 4 KB compress ops produce more output than the same 16 KB compressed as one stream?</div>
+        <div class="q-opts"><button class="q-opt">Each op starts with an empty 32 KB history, so matches cannot reach into earlier chunks</button><button class="q-opt">Stateless ops always use fixed Huffman codes</button><button class="q-opt">The driver adds a gzip header per op</button></div>
+      </div>
+      <div class="q" data-answer="2" data-explain="Hardware engines are wired per code, so a bbdev queue is configured for one op_type (LDPC_DEC, FFT, ...), which must appear in the capability list. baseband_null's list is empty, so LDPC_DEC is refused with -EINVAL.">
+        <div class="q-text">Why did <code>rte_bbdev_queue_configure(..., op_type = LDPC_DEC)</code> fail on baseband_null?</div>
+        <div class="q-opts"><button class="q-opt">The queue size was too small</button><button class="q-opt">LDPC needs two queues</button><button class="q-opt">A queue serves one op type and the type must be in the driver's capability list, which is empty for null</button></div>
+      </div>
+      <div class="q" data-answer="1" data-explain="In OP_FORWARD mode the application sends rte_dma_op pointers inside events to a queue linked to the adapter's port; the adapter (a service here) calls rte_dma_copy and rte_dma_completed and returns a completion event built from op->event_meta.">
+        <div class="q-text">In the DMA adapter's OP_FORWARD mode with a software adapter, who calls <code>rte_dma_copy()</code>?</div>
+        <div class="q-opts"><button class="q-opt">The application, before enqueueing the event</button><button class="q-opt">The adapter service, after dequeuing the request event from its own port</button><button class="q-opt">The event_sw scheduler</button></div>
+      </div>
+      <div class="controls"><button class="btn small quiz-reset" type="button">Reset</button></div>
+    </div>
+
+    <!-- ===================================================================== -->
+    <h2 id="exercises">Exercises</h2>
+    <div class="exercise">
+      <div class="box-title">Exercise 1 <span class="tag easy">easy</span></div>
+      <p>Add a second vchan to <code>dma_copy</code>, keep both busy, and drain both with <code>rte_dma_vchan_status</code> before stopping.</p>
+      <details><summary>Hint</summary><p>Read <code>max_vchans</code> first. The skeleton reports 1, so <code>rte_dma_configure(nb_vchans = 2)</code> fails. Do what you would with two engines: create <code>--vdev=dma_skeleton0,lcore=2 --vdev=dma_skeleton1,lcore=3</code> and treat (device, vchan) pairs as your channels. Drain each pair: status until IDLE, then <code>rte_dma_completed</code> until it returns 0, then stop.</p></details>
+      <details><summary>Solution and its output</summary>
+        <p>See <code>code/solutions/two_vchans.c</code>.</p>
+        <div class="terminal"><div class="term-bar"><span class="title">code/expected_output.txt: two_vchans</span></div>
+<pre>{{OUT:7}}</pre></div>
+      </details>
+    </div>
+    <div class="exercise">
+      <div class="box-title">Exercise 2 <span class="tag medium">medium</span></div>
+      <p>Use dmadev to copy packet payloads (after a 42-byte Ethernet/IPv4/UDP header) from one set of mbufs into another, and measure ops/s against <code>rte_memcpy</code> and <code>memcpy</code> for payloads of 64 to 1458 bytes. Report median, min and max of 5 runs.</p>
+      <details><summary>Hint</summary><p>The source IOVA of a payload is <code>rte_pktmbuf_iova_offset(m, 42)</code>; the destination is <code>rte_pktmbuf_iova(dst)</code> after you appended room. Give the vchan a deep ring (1024) and ring the doorbell once per burst of 32.</p></details>
+      <details><summary>Solution and its output</summary>
+        <p>See <code>code/solutions/dma_payload.c</code>.</p>
+        <div class="terminal"><div class="term-bar"><span class="title">code/expected_output.txt: dma_payload</span></div>
+<pre>{{OUT:8}}</pre></div>
+        <p class="output-caption">The skeleton stays within a few million copies/s (4.1 M at 64 B, 2.4 M at 1458 B in this run) and falls only slowly with size: it is bound by the per-job hand-off between two cores more than by bytes. The CPU copies fall much faster with size, as they should. On hardware, the interesting number is how much of the issuing core's time is left over, which this loop does not measure; add a counter of useful work done between submit and completion to see it.</p>
+      </details>
+    </div>
+    <div class="exercise">
+      <div class="box-title">Exercise 3 <span class="tag stretch">stretch</span></div>
+      <p>Take the payloads of a pcap file (for example one written by ch16's capture tools), compress each packet with a stateless op (<code>FLUSH_FINAL</code>), and compare the total ratio with compressing the whole sequence as one stream. For the stream, use a real stateful stream (<code>RTE_COMP_OP_STATEFUL</code> and <code>rte_compressdev_stream_create()</code>) if your device has <code>RTE_COMP_FF_STATEFUL_COMPRESSION</code>; on compress_zlib, which has no stateful support, compute the stream reference with python's <code>zlib.compressobj()</code> instead. Do not build on the stateless-plus-SYNC quirk from section 2: it violates the API contract. When would per-packet compression still be the right choice despite the worse ratio?</p>
+      <details><summary>Hint</summary><p>Loss and reordering. A packet compressed on its own can be decompressed on its own.</p></details>
+    </div>
+    <div class="exercise">
+      <div class="box-title">Exercise 4 <span class="tag stretch">stretch</span></div>
+      <p>Rewrite <code>dma_adapter.c</code> without the adapter: the worker polls <code>rte_dma_completed</code> itself and enqueues completion events with <code>rte_event_enqueue_burst</code>. What bookkeeping did the adapter do for you (look at <code>tqmap</code> in <span class="src-path">lib/eventdev/rte_event_dma_adapter.c</span>), and what do you lose in ordering if two workers submit to the same vchan?</p>
+    </div>
+
+    <!-- ===================================================================== -->
+    <section class="summary-box">
+      <div class="box-title">Summary</div>
+      <ul>
+        <li>Every accelerator class uses the lookaside pattern: discover, configure, queue setup, op object (plus a session-like object), enqueue and poll dequeue. Enqueue can accept fewer than offered; software drivers do the work inside enqueue.</li>
+        <li>compressdev: fill an <code>rte_comp_xform</code>, create a <code>private_xform</code> (stateless) or <code>stream</code> (stateful, if supported), pre-size destination mbufs, read <code>status</code>/<code>consumed</code>/<code>produced</code>. History is what stateful buys you; per-packet work is stateless.</li>
+        <li>dmadev: jobs are descriptors identified by a 16-bit <code>ring_idx</code>; nothing runs until the doorbell (<code>submit</code>); completions are reported in order; fences order dependent jobs; drain before stop. The ops model and the DMA adapter wrap jobs in <code>rte_dma_op</code>. Directions other than MEM_TO_MEM use port parameters; access pair groups extend DMA across processes and OSes.</li>
+        <li>bbdev: one op type per queue, separate enqueue functions per op family, device and per-queue stats; never call a fast-path function the driver did not provide.</li>
+        <li>gpudev, mldev and regexdev have no software driver: counts are 0, guard per-device calls, but mldev's quantization helpers work anywhere. rawdev is the generic container for devices that fit no class.</li>
+        <li>Software drivers (zlib, skeleton, null) teach the API and its error paths; their speed says nothing about hardware.</li>
+      </ul>
+    </section>
+
+    <section class="references">
+      <h2 id="references">References</h2>
+      <ol>
+        <li>Compression Device Library <span class="src-path">doc/guides/prog_guide/compressdev.rst</span>; zlib driver <span class="src-path">doc/guides/compressdevs/zlib.rst</span>; driver code <span class="src-path">drivers/compress/zlib/zlib_pmd.c</span></li>
+        <li><span class="src-path">lib/compressdev/rte_compressdev.h</span>, <span class="src-path">lib/compressdev/rte_comp.h</span></li>
+        <li>DMA Device Library <span class="src-path">doc/guides/prog_guide/dmadev.rst</span>; drivers <span class="src-path">doc/guides/dmadevs/</span>; header <span class="src-path">lib/dmadev/rte_dmadev.h</span>; checks <span class="src-path">lib/dmadev/rte_dmadev.c</span></li>
+        <li>Skeleton driver <span class="src-path">drivers/dma/skeleton/skeleton_dmadev.c</span></li>
+        <li>Event DMA Adapter <span class="src-path">doc/guides/prog_guide/eventdev/event_dma_adapter.rst</span>, <span class="src-path">lib/eventdev/rte_event_dma_adapter.h</span>, <span class="src-path">lib/eventdev/rte_event_dma_adapter.c</span></li>
+        <li>DMA sample application <span class="src-path">doc/guides/sample_app_ug/dma.rst</span>, <span class="src-path">examples/dma/dmafwd.c</span></li>
+        <li>Wireless Baseband Device Library <span class="src-path">doc/guides/prog_guide/bbdev.rst</span>; <span class="src-path">lib/bbdev/rte_bbdev.h</span>, <span class="src-path">lib/bbdev/rte_bbdev_op.h</span>; <span class="src-path">drivers/baseband/null/bbdev_null.c</span></li>
+        <li>GPU Library <span class="src-path">doc/guides/prog_guide/gpudev.rst</span>, <span class="src-path">lib/gpudev/rte_gpudev.h</span></li>
+        <li>Machine Learning Device Library <span class="src-path">doc/guides/prog_guide/mldev.rst</span>, <span class="src-path">lib/mldev/rte_mldev.h</span>, <span class="src-path">lib/mldev/mldev_utils_scalar.c</span>, <span class="src-path">lib/mldev/rte_mldev.c</span></li>
+        <li>RegEx Device Library <span class="src-path">doc/guides/prog_guide/regexdev.rst</span>, <span class="src-path">lib/regexdev/rte_regexdev.h</span></li>
+        <li>Raw Device Library <span class="src-path">doc/guides/prog_guide/rawdev.rst</span>, <span class="src-path">lib/rawdev/rte_rawdev.h</span>, <span class="src-path">drivers/raw/skeleton/skeleton_rawdev_test.c</span></li>
+        <li>Tools: <span class="src-path">doc/guides/tools/dmaperf.rst</span>, <span class="src-path">app/test-dma-perf/</span>, <span class="src-path">doc/guides/tools/comp_perf.rst</span>, <span class="src-path">app/test-compress-perf/</span></li>
+        <li>DEFLATE format: RFC 1951</li>
+      </ol>
+    </section>
+
+    <nav class="chapter-nav" aria-label="Chapter navigation">
+      <a class="prev" href="../26-cryptodev-ipsec/index.html"><span class="dir">&larr; Previous</span><span class="ttl">26 &middot; Lookaside Crypto: cryptodev, rte_security and IPsec</span></a>
+      <a class="index" href="../../index.html">Course index</a>
+      <a class="next" href="../28-graph-bpf-swx/index.html"><span class="dir">Next &rarr;</span><span class="ttl">28 &middot; Programmable Data Planes: graph/node, BPF and the SWX Pipeline</span></a>
+    </nav>
+  </main>
+</div>
+<footer class="site-footer">DPDK from Zero to Expert: Building Fast Packet Processing in User Space &middot; DPDK 26.11</footer>
+
+<script src="../../assets/course.js"></script>
+<script>window.CH27_DATA = {{DATA}};</script>
+<script src="ch27.js"></script>
+</body>
+</html>

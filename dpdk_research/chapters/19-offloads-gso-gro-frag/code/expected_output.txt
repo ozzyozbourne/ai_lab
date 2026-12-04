@@ -1,0 +1,271 @@
+=== 1. offload_caps: capability model and optional APIs ===
+$ ./offload_caps -l 0 --no-pci --no-huge -m 128 --file-prefix=ch19-caps --vdev=net_null0 --vdev=net_ring0 --vdev=net_tap0,iface=ch19tap0 --vdev=net_af_packet0,iface=ch19a
+ports: 4   ('*' = also settable per queue)
+
+=== port 0: net_null0 (driver net_null) ===
+  RX capa : (none)
+  TX capa : MT_LOCKFREE MULTI_SEGS
+  buffer split: max_nseg=0 multi_pools=0 offset_allowed=0 selective_rx=0; max_rx_mempools=0
+ETHDEV: Ethdev port_id=0 does not support Rx offloads TIMESTAMP
+  configure(rx TIMESTAMP) -> -22 (Invalid argument)
+  configure(rx 0x0, tx 0x8000) -> 0 (ok)
+  ip_reassembly_capability_get -> -95 (Operation not supported)
+  buffer_split_get_supported_hdr_ptypes -> -95 (Operation not supported)
+  udp_tunnel_port_add(VXLAN, 4790) -> -95 (Operation not supported)
+ETHDEV: Requested Rx segments 2 exceed supported 0
+  rx_queue_setup(BUFFER_SPLIT, 2 segs) -> -22 (Invalid argument)
+ETHDEV: Too many Rx mempools 2 vs maximum 0
+  rx_queue_setup(rx_mempools, 2 pools) -> -22 (Invalid argument)
+  rx_queue_setup(single pool) -> 0 (ok)
+
+=== port 1: net_ring0 (driver net_ring) ===
+  RX capa : SCATTER
+  TX capa : MULTI_SEGS
+  buffer split: max_nseg=0 multi_pools=0 offset_allowed=0 selective_rx=0; max_rx_mempools=0
+ETHDEV: Ethdev port_id=1 does not support Rx offloads TIMESTAMP
+  configure(rx TIMESTAMP) -> -22 (Invalid argument)
+  configure(rx 0x0, tx 0x8000) -> 0 (ok)
+  ip_reassembly_capability_get -> -95 (Operation not supported)
+  buffer_split_get_supported_hdr_ptypes -> -95 (Operation not supported)
+  udp_tunnel_port_add(VXLAN, 4790) -> -95 (Operation not supported)
+ETHDEV: Requested Rx segments 2 exceed supported 0
+  rx_queue_setup(BUFFER_SPLIT, 2 segs) -> -22 (Invalid argument)
+ETHDEV: Too many Rx mempools 2 vs maximum 0
+  rx_queue_setup(rx_mempools, 2 pools) -> -22 (Invalid argument)
+  rx_queue_setup(single pool) -> 0 (ok)
+
+=== port 2: net_tap0 (driver net_tap) ===
+  RX capa : IPV4_CKSUM* UDP_CKSUM* TCP_CKSUM* SCATTER*
+  TX capa : IPV4_CKSUM* UDP_CKSUM* TCP_CKSUM* TCP_TSO*
+             MULTI_SEGS*
+  buffer split: max_nseg=0 multi_pools=0 offset_allowed=0 selective_rx=0; max_rx_mempools=0
+ETHDEV: Ethdev port_id=2 does not support Rx offloads TIMESTAMP
+  configure(rx TIMESTAMP) -> -22 (Invalid argument)
+  configure(rx 0xe, tx 0x800e) -> 0 (ok)
+  ip_reassembly_capability_get -> -95 (Operation not supported)
+  buffer_split_get_supported_hdr_ptypes -> -95 (Operation not supported)
+  udp_tunnel_port_add(VXLAN, 4790) -> -95 (Operation not supported)
+ETHDEV: Requested Rx segments 2 exceed supported 0
+  rx_queue_setup(BUFFER_SPLIT, 2 segs) -> -22 (Invalid argument)
+ETHDEV: Too many Rx mempools 2 vs maximum 0
+  rx_queue_setup(rx_mempools, 2 pools) -> -22 (Invalid argument)
+  rx_queue_setup(single pool) -> 0 (ok)
+
+=== port 3: net_af_packet0 (driver net_af_packet) ===
+  RX capa : VLAN_STRIP SCATTER TIMESTAMP
+  TX capa : VLAN_INSERT MULTI_SEGS
+  buffer split: max_nseg=0 multi_pools=0 offset_allowed=0 selective_rx=0; max_rx_mempools=0
+ETHDEV: Ethdev port_id=3 does not support Rx offloads TCP_LRO
+  configure(rx TCP_LRO) -> -22 (Invalid argument)
+  configure(rx 0x0, tx 0x8000) -> 0 (ok)
+  ip_reassembly_capability_get -> -95 (Operation not supported)
+  buffer_split_get_supported_hdr_ptypes -> -95 (Operation not supported)
+  udp_tunnel_port_add(VXLAN, 4790) -> -95 (Operation not supported)
+ETHDEV: Requested Rx segments 2 exceed supported 0
+  rx_queue_setup(BUFFER_SPLIT, 2 segs) -> -22 (Invalid argument)
+ETHDEV: Too many Rx mempools 2 vs maximum 0
+  rx_queue_setup(rx_mempools, 2 pools) -> -22 (Invalid argument)
+  rx_queue_setup(single pool) -> 0 (ok)
+
+=== 2a. txoff: TX checksum + TSO on net_tap (Tx queue set up first) ===
+$ ./txoff -l 0 --no-pci --no-huge -m 128 --file-prefix=ch19-tx --vdev=net_tap0,iface=ch19tap1 &
+tx_offload_capa=0x802e want=0x2e missing=0x0
+queue setup order: tx first
+rte_validate_tx_offload(TCP_SEG, tso_segsz=0)   -> -22
+rte_validate_tx_offload(TCP_SEG, no IP_CKSUM)   -> -22
+rte_validate_tx_offload(ok flags, l3_len=0)     -> 0
+rte_net_intel_cksum_prepare -> 0, UDP cksum field 0x1234 -> 0x1662 (pseudo-header sum)
+A: UDP, IP+UDP cksum offload             pkt_len=   74 ol_flags=0xf0000000000000 prepare=1 sent=1
+B: UDP, same bytes, NO offload flags     pkt_len=   74 ol_flags=0x0              prepare=1 sent=1
+C: TCP 3000 B, TCP_SEG tso_segsz=1000    pkt_len= 3054 ol_flags=0xc4000000000000 prepare=1 sent=1
+port stats: opackets=5 obytes=3310 oerrors=0
+--- kernel side (python3 -I cap.py ch19tap1 5) ---
+cap.py: listening on ch19tap1 for 5 s
+captured UDP len=74 ip_id=7 ip_csum=valid l4_csum=valid
+captured UDP len=74 ip_id=7 ip_csum=INVALID l4_csum=INVALID
+captured TCP len=1054 ip_id=7 seq=1000 ip_csum=valid l4_csum=valid
+captured TCP len=1054 ip_id=8 seq=2000 ip_csum=valid l4_csum=valid
+captured TCP len=1054 ip_id=9 seq=3000 ip_csum=valid l4_csum=valid
+
+=== 2b. txoff rxfirst: the same, Rx queue set up first ===
+$ ./txoff -l 0 --no-pci --no-huge -m 128 --file-prefix=ch19-tx --vdev=net_tap0,iface=ch19tap1 -- rxfirst &
+tx_offload_capa=0x802e want=0x2e missing=0x0
+queue setup order: rx first
+rte_validate_tx_offload(TCP_SEG, tso_segsz=0)   -> -22
+rte_validate_tx_offload(TCP_SEG, no IP_CKSUM)   -> -22
+rte_validate_tx_offload(ok flags, l3_len=0)     -> 0
+rte_net_intel_cksum_prepare -> 0, UDP cksum field 0x1234 -> 0x1662 (pseudo-header sum)
+A: UDP, IP+UDP cksum offload             pkt_len=   74 ol_flags=0xf0000000000000 prepare=1 sent=1
+B: UDP, same bytes, NO offload flags     pkt_len=   74 ol_flags=0x0              prepare=1 sent=1
+C: TCP 3000 B, TCP_SEG tso_segsz=1000    pkt_len= 3054 ol_flags=0xc4000000000000 prepare=1 sent=0
+port stats: opackets=2 obytes=148 oerrors=1
+--- kernel side (python3 -I cap.py ch19tap1 5) ---
+cap.py: listening on ch19tap1 for 5 s
+captured UDP len=74 ip_id=7 ip_csum=valid l4_csum=valid
+captured UDP len=74 ip_id=7 ip_csum=INVALID l4_csum=INVALID
+
+=== 3. rx_cksum off: RX checksum flags on net_tap ===
+$ ./rx_cksum -l 0 --no-pci --no-huge -m 128 --file-prefix=ch19-rx --vdev=net_tap0,iface=ch19tap2 -- off &
+inject.py: sent 5 frames on ch19tap2
+RX checksum offload OFF (rxmode.offloads=0x0)
+  udp-good   ptype=L2_ETHER L3_IPV4 L4_UDP      ol_flags=0x000  IP=UNKNOWN L4=UNKNOWN
+  udp-badIP  ptype=L2_ETHER L3_IPV4 L4_UDP      ol_flags=0x000  IP=UNKNOWN L4=UNKNOWN
+  udp-badL4  ptype=L2_ETHER L3_IPV4 L4_UDP      ol_flags=0x000  IP=UNKNOWN L4=UNKNOWN
+  udp-zero   ptype=L2_ETHER L3_IPV4 L4_UDP      ol_flags=0x000  IP=UNKNOWN L4=UNKNOWN
+  tcp-good   ptype=L2_ETHER L3_IPV4 L4_TCP      ol_flags=0x000  IP=UNKNOWN L4=UNKNOWN
+  (0 other frames from the kernel ignored)
+
+=== 3. rx_cksum on: RX checksum flags on net_tap ===
+$ ./rx_cksum -l 0 --no-pci --no-huge -m 128 --file-prefix=ch19-rx --vdev=net_tap0,iface=ch19tap2 -- on &
+inject.py: sent 5 frames on ch19tap2
+RX checksum offload ON (rxmode.offloads=0xe)
+  udp-good   ptype=L2_ETHER L3_IPV4 L4_UDP      ol_flags=0x180  IP=GOOD    L4=GOOD
+  udp-badIP  ptype=L2_ETHER L3_IPV4 L4_UDP      ol_flags=0x110  IP=BAD     L4=GOOD
+  udp-badL4  ptype=L2_ETHER L3_IPV4 L4_UDP      ol_flags=0x088  IP=GOOD    L4=BAD
+  udp-zero   ptype=L2_ETHER L3_IPV4 L4_UDP      ol_flags=0x188  IP=GOOD    L4=NONE
+  tcp-good   ptype=L2_ETHER L3_IPV4 L4_TCP      ol_flags=0x180  IP=GOOD    L4=GOOD
+  (0 other frames from the kernel ignored)
+
+=== 4. gso_gro: segment with lib/gso, merge with lib/gro ===
+$ ./gso_gro -l 0 --no-pci --no-huge -m 128 --file-prefix=ch19-gso
+=== Part 1: GSO ===
+input: len=8054 refcnt=1 ol_flags has TCP_SEG=1
+rte_gso_segment -> 6 segments (MSS = 1514 - 54 = 1460)
+  seg 0   len=1514 nb_segs= 2 ip_id=101 seq=1000 flags=A
+  seg 1   len=1514 nb_segs= 2 ip_id=102 seq=2460 flags=A
+  seg 2   len=1514 nb_segs= 2 ip_id=103 seq=3920 flags=A
+  seg 3   len=1514 nb_segs= 2 ip_id=104 seq=5380 flags=A
+  seg 4   len=1514 nb_segs= 2 ip_id=105 seq=6840 flags=A
+  seg 5   len= 754 nb_segs= 2 ip_id=106 seq=8300 flags=AP
+seg 0: first mbuf direct (54 B headers), second mbuf indirect -> original
+input refcnt now 7 (1 + 6 indirect references)
+after freeing the input: refcnt 6, data lives on in segments
+
+=== Part 2: GRO lightweight (one burst) ===
+burst order: seg0 seg1 seg2 seg3 seg4 seg5
+rte_gro_reassemble_burst: 6 in -> 1 out
+  merged  len=8054 nb_segs=12 ip_id=101 seq=1000 flags=AP
+burst order: seg3 seg0 seg5 seg1 seg4 seg2
+rte_gro_reassemble_burst: 6 in -> 3 out
+  merged  len=4434 nb_segs= 6 ip_id=103 seq=3920 flags=A
+  merged  len=2974 nb_segs= 4 ip_id=101 seq=1000 flags=A
+  merged  len= 754 nb_segs= 2 ip_id=106 seq=8300 flags=AP
+
+=== Part 3: GRO heavyweight (context + timeout flush) ===
+rte_gro_reassemble(5 pkts) returned 0 unprocessed; table holds 3
+timeout_flush(1 s) right away -> 0 packets (too young)
+after 20 ms, timeout_flush(10 ms) -> 3 packets:
+  flow sport=1111 len=3054 nb_segs=3 seq=1000
+  flow sport=2222 len=1054 nb_segs=1 seq=1000
+  flow sport=2222 len=1054 nb_segs=1 seq=3000
+table now holds 0
+
+mempool check: direct in use=0 indirect in use=0
+
+=== 5. frag_reasm: IPv4 fragmentation, reassembly, death row ===
+$ ./frag_reasm -l 0 --no-pci --no-huge -m 128 --file-prefix=ch19-frag
+=== Part 1: fragment ===
+with DF set: rte_ipv4_fragment_packet -> -95 (Operation not supported)
+original: pkt_len=4028 nb_segs=1 refcnt=1
+rte_ipv4_fragment_packet(mtu 1500) -> 3 fragments, original refcnt 4
+  frag 0: pkt_len=1500 segs=2 [direct+indirect] off=   0 MF=1 id=42 cksum=0x0000
+  frag 1: pkt_len=1500 segs=2 [direct+indirect] off=1480 MF=1 id=42 cksum=0x0000
+  frag 2: pkt_len=1068 segs=2 [direct+indirect] off=2960 MF=0 id=42 cksum=0x0000
+
+=== Part 2: reassemble out of order ===
+IPFRAG: rte_ip_frag_table_create: allocated of 131200 bytes at socket -1
+  feed frag 2 -> pending
+  feed frag 0 -> pending
+  feed frag 1 -> REASSEMBLED
+  result: pkt_len=4028 nb_segs=6 total_length=4028 frag_off=0x0000 payload intact (first byte 0)
+
+=== Part 3: a lost fragment, timeout and death row ===
+id 43: fed frags 0 and 2, frag 1 lost; mbufs in use: direct=3 indirect=2
+t+50 ms:  del_expired_entries -> death row holds 0 mbufs
+t+200 ms: del_expired_entries -> death row holds 2 mbufs (the 2 stored fragments)
+rte_ip_frag_free_death_row -> death row 0; in use: direct=0 indirect=0
+final in use: direct=0 indirect=0
+
+=== 6a. timesync_probe: PTP API and RX timestamps ===
+$ ./timesync_probe -l 0 --no-pci --no-huge -m 128 --file-prefix=ch19-ts --vdev=net_null0 --vdev=net_tap0,iface=ch19tap3 --vdev=net_af_packet0,iface=ch19c &
+ptp_inject.py: sent 3 Sync frames on ch19d
+port 0 net_null0       RX TIMESTAMP capa=0
+  timesync_enable=-95 (Operation not supported) read_time=-95 (Operation not supported) adjust_time=-95 (Operation not supported)
+  read_rx_timestamp=-95 (Operation not supported) read_clock=-95 (Operation not supported)
+port 1 net_tap0        RX TIMESTAMP capa=0
+  timesync_enable=-95 (Operation not supported) read_time=-95 (Operation not supported) adjust_time=-95 (Operation not supported)
+  read_rx_timestamp=-95 (Operation not supported) read_clock=-95 (Operation not supported)
+port 2 net_af_packet0  RX TIMESTAMP capa=1
+  timesync_enable=-95 (Operation not supported) read_time=-95 (Operation not supported) adjust_time=-95 (Operation not supported)
+  read_rx_timestamp=-95 (Operation not supported) read_clock=-95 (Operation not supported)
+
+rx timestamp dynfield: rc=0 offset=96 flag=0x800000 (lookup by name: offset 96)
+waiting for frames on port 2 ...
+  frame 1: len=58 ethertype=0x88f7 stamp=1796348907.237848704 (kernel stamped it 3 us before the app saw it)
+  frame 2: len=58 ethertype=0x88f7 stamp=1796348907.287997461 (kernel stamped it 1 us before the app saw it)
+  frame 3: len=58 ethertype=0x88f7 stamp=1796348907.338111198 (kernel stamped it 1 us before the app saw it)
+
+=== 6b. dpdk-ptp_tap_relay_sw: software transparent clock ===
+$ $DPDK_SRC/build/examples/dpdk-ptp_tap_relay_sw -l 1-2 --no-pci --no-huge -m 256 --file-prefix=ch19-ptp --vdev=net_af_packet0,iface=ch19va --vdev=net_tap0,iface=ch19tap4 -- -p 0 -t 1 -T 3 &
+$ python3 -I ptp_inject.py relay ch19vb ch19tap4
+sent 3 x (Sync + Follow_Up) on ch19vb and 3 x Delay_Req on ch19tap4
+what came out of the relay:
+  TAP  got Sync      seq=0 correctionField=108855296 (= 1.661 us residence)
+  TAP  got Follow_Up seq=0 correctionField=0 (= 0.000 us residence)
+  TAP  got Sync      seq=1 correctionField=32374784 (= 0.494 us residence)
+  TAP  got Follow_Up seq=1 correctionField=0 (= 0.000 us residence)
+  TAP  got Sync      seq=2 correctionField=10813440 (= 0.165 us residence)
+  TAP  got Follow_Up seq=2 correctionField=0 (= 0.000 us residence)
+  PHY  got Delay_Req seq=0 correctionField=2228224 (= 0.034 us residence)
+  PHY  got Delay_Req seq=1 correctionField=3801088 (= 0.058 us residence)
+  PHY  got Delay_Req seq=2 correctionField=3080192 (= 0.047 us residence)
+[PTP-SW] Initializing PHY port 0...
+[PTP-SW] Initializing TAP port 1...
+[PTP-SW] PTP Software Relay ready
+[PTP-SW]   PHY port:     0
+[PTP-SW]   TAP port:     1
+[PTP-SW]   Stats every:  3 seconds
+[PTP-SW]   Correction:   Transparent Clock (SW timestamps)
+[PTP-SW] 
+[PTP-SW] Run ptp4l:  ptp4l -i dtap0 -m -s -S
+[PTP-SW] Relay loop started on lcore 1
+[PTP-SW]   PHY port 0  <-->  TAP port 1
+[PTP-SW]   Correction field updates: enabled for event messages
+[PTP-SW] === Statistics ===
+[PTP-SW]   PHY RX total:   6
+[PTP-SW]   PHY RX PTP:     6
+[PTP-SW]   TAP TX:         6
+[PTP-SW]   TAP RX total:   3
+[PTP-SW]   TAP RX PTP:     3
+[PTP-SW]   PHY TX:         3
+[PTP-SW]   Corrections:    6
+[PTP-SW] Stopping ports...
+
+=== Exercise 1 solution: vlan_tx on net_tap (no VLAN_INSERT capa) ===
+$ ./vlan_tx -l 0 --no-pci --no-huge -m 128 --file-prefix=ch19-vlan --vdev=net_tap0,iface=ch19tap5 &
+driver net_tap: VLAN_INSERT capa=0 -> using software rte_vlan_insert()
+sending pkt_len=64 (tag already in the data)
+sent 1
+--- kernel side ---
+cap.py: listening on ch19tap5 for 3 s
+captured UDP len=60 ip_id=0 vlan=100 prio=5 (tag stripped by kernel) ip_csum=valid l4_csum=valid
+
+=== Exercise 1 solution: vlan_tx on net_af_packet (VLAN_INSERT offload) ===
+$ ./vlan_tx -l 0 --no-pci --no-huge -m 128 --file-prefix=ch19-vlan --vdev=net_af_packet0,iface=ch19e
+driver net_af_packet: VLAN_INSERT capa=1 -> using the offload (RTE_MBUF_F_TX_VLAN)
+sending pkt_len=60 (tag to be inserted by the driver)
+sent 1
+--- kernel side (peer ch19f) ---
+cap.py: listening on ch19f for 3 s
+captured UDP len=60 ip_id=0 vlan=100 prio=5 (tag stripped by kernel) ip_csum=valid l4_csum=valid
+
+=== Exercise 2 solution: frag6 (IPv6) ===
+$ ./frag6 -l 0 --no-pci --no-huge -m 128 --file-prefix=ch19-frag6
+original pkt_len=4048 -> rte_ipv6_fragment_packet(mtu 1500) = 3, refcnt 4
+  frag 0: pkt_len=1496 next_hdr=44 frag_hdr.next=17 off=   0 M=1 id=0x0
+  frag 1: pkt_len=1496 next_hdr=44 frag_hdr.next=17 off=1448 M=1 id=0x0
+  frag 2: pkt_len=1160 next_hdr=44 frag_hdr.next=17 off=2896 M=0 id=0x0
+IPFRAG: rte_ip_frag_table_create: allocated of 131200 bytes at socket -1
+  feed frag 2 -> pending
+  feed frag 1 -> pending
+  feed frag 0 -> REASSEMBLED: pkt_len=4048 nb_segs=6 next_hdr=17 payload intact

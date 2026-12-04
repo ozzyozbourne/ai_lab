@@ -1,0 +1,67 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Chapter 29: alerts.yaml - Prometheus alerting rules for a DPDK service
+# (text: no Prometheus runs here). Metric names are the ones
+# usertools/dpdk-telemetry-exporter.py serves (dpdk_<endpoint>_<metric>),
+# captured in expected_output.txt. rates.py evaluates the same rules locally,
+# plus one more: "pool in use" (mempool in-use ratio > 90%). The stock
+# exporter has no mempool metric, so that rule needs a custom endpoint file
+# (in the exporter's -p directory) that reads /mempool/info; then e.g.
+#   expr: dpdk_mempool_in_use_ratio > 0.9   (name chosen by your endpoint)
+#
+# Rule of thumb: alert on RATES (rate()/increase()) and RATIOS, never on the
+# raw cumulative counters, and give each alert the first diagnostic step.
+groups:
+  - name: dpdk-golden-signals
+    rules:
+      - alert: DpdkRxMissed
+        # the NIC had no free Rx descriptor: the core is too slow or the
+        # ring too small. Real NICs only (software PMDs report 0).
+        expr: rate(dpdk_counters_rx_missed[1m]) > 0
+        for: 2m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.port }}: {{ $value | humanize }} pkt/s missed by the NIC"
+          runbook: "Check lcore busy ratio (DpdkLcoreSaturated), Rx ring size, RSS spread (ch15)."
+
+      - alert: DpdkRxNoMbuf
+        # the PMD could not allocate an mbuf for a received frame
+        expr: rate(dpdk_counters_rx_nombuf[1m]) > 0
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $labels.port }}: Rx mbuf allocation failing ({{ $value | humanize }}/s)"
+          runbook: "Pool undersized or leaking: graph mempool in-use; if it only grows, it is a leak (ch13)."
+
+      - alert: DpdkTxErrors
+        expr: rate(dpdk_counters_tx_errors[1m]) > 0
+        for: 2m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.port }}: Tx errors {{ $value | humanize }}/s"
+          runbook: "Next hop slow or link flapping: check tx retry counters and link events (ch12)."
+
+      - alert: DpdkRxStalled
+        # traffic was flowing an hour ago and has stopped: link, upstream or our pool
+        expr: rate(dpdk_counters_rx_packets[5m]) == 0 and rate(dpdk_counters_rx_packets[1h] offset 5m) > 0
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $labels.port }}: no packets received for 5 minutes"
+          runbook: "Link state, rx_nombuf, was the port stopped by a reconfiguration?"
+
+      - alert: DpdkLcoreSaturated
+        # top always shows 100% for a polling core: use busy/total cycles
+        expr: rate(dpdk_cpu_busy_cycles[1m]) / rate(dpdk_cpu_total_cycles[1m]) > 0.85
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "lcore on CPU {{ $labels.cpu }} is {{ $value | humanizePercentage }} busy"
+          runbook: "Headroom is gone: expect rx_missed next. Add queues/cores or profile (ch22)."
+
+      - alert: DpdkExporterDown
+        expr: up{job="dpdk"} == 0
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "DPDK exporter not scraped: process down or telemetry socket gone"
+          runbook: "systemctl status dpdk-app; check restarts (StartLimitBurst) and core dumps."

@@ -1,0 +1,812 @@
+<!doctype html>
+<!--TEMPLATE-NOTE-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>29 Running DPDK in Production | DPDK from Zero to Expert</title>
+<meta name="description" content="Preparing hosts, running as non-root, systemd and containers, hardening and fuzzing, CI with golden pcaps, a golden-signals runbook, VMs and clouds, restart budgets, releases and ABI, contributing, and an atlas of every DPDK sample and tool.">
+<link rel="stylesheet" href="../../assets/course.css">
+<style>
+  .seg { display: inline-flex; flex-wrap: wrap; gap: .25rem; }
+  .seg .btn[aria-pressed="true"] { background: var(--accent); color: var(--bg); border-color: var(--accent); }
+  .w-note { font-size: .88rem; color: var(--text-muted); margin: .4rem 0 0; }
+  .w-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); gap: .6rem 1rem; }
+  .w-grid label { display: flex; flex-direction: column; gap: .2rem; font-size: .9rem; }
+  .w-grid select, .w-grid input[type=number] { max-width: 100%; font: inherit; padding: .2rem .3rem;
+    background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 4px; }
+  .cpu-grid { display: flex; flex-direction: column; gap: .35rem; margin: .6rem 0; }
+  .cpu-row { display: flex; flex-wrap: wrap; gap: .25rem; align-items: center; }
+  .cpu-row .row-label { width: 5.2rem; font-size: .8rem; color: var(--text-muted); }
+  .cpu { width: 2.1rem; height: 1.9rem; border-radius: 4px; border: 1px solid var(--border); background: var(--surface-2);
+    color: var(--text); font: 600 .75rem var(--font-mono); cursor: pointer; padding: 0; }
+  .cpu[aria-pressed="true"] { background: var(--c1); color: var(--bg); border-color: var(--c1); }
+  .cpu.sib { border-style: dashed; }
+  .cmdline-out { font-family: var(--font-mono); font-size: .85rem; background: var(--surface-2); border: 1px solid var(--border);
+    border-radius: 6px; padding: .5rem .7rem; overflow-wrap: anywhere; margin: .5rem 0; }
+  .explain { margin: .3rem 0 0; padding-left: 1.1rem; font-size: .9rem; }
+  .explain code { font-size: .82rem; }
+  .warn-list { margin: .4rem 0 0; padding-left: 1.1rem; }
+  .warn-list li { color: var(--pitfall); font-size: .9rem; }
+  .warn-list li.ok { color: var(--tip); }
+  .steps { list-style: none; margin: .6rem 0 0; padding: 0; display: flex; flex-direction: column; gap: .3rem; }
+  .steps li { display: grid; grid-template-columns: 1.6rem minmax(0, 1fr); gap: .5rem; align-items: start;
+    padding: .35rem .5rem; border-radius: 6px; border: 1px solid var(--border); background: var(--surface); font-size: .9rem; }
+  .steps li .st { font-weight: 700; text-align: center; }
+  .steps li.pass { border-color: var(--tip); } .steps li.pass .st { color: var(--tip); }
+  .steps li.fail { border-color: var(--pitfall); background: var(--pitfall-bg); } .steps li.fail .st { color: var(--pitfall); }
+  .steps li.skip { opacity: .55; }
+  .steps .msg { display: block; font-family: var(--font-mono); font-size: .78rem; margin-top: .2rem; overflow-wrap: anywhere; }
+  .steps .src { display: block; font-size: .75rem; color: var(--text-muted); }
+  .toggles { display: grid; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: .5rem 1rem; }
+  .toggles fieldset { border: 1px solid var(--border); border-radius: 6px; padding: .3rem .6rem .5rem; margin: 0; min-width: 0; }
+  .toggles legend { font-size: .8rem; color: var(--text-muted); padding: 0 .3rem; }
+  .toggles label { display: block; font-size: .88rem; }
+  .rel-bars { width: 100%; }
+  .rel-detail { margin-top: .5rem; font-size: .92rem; }
+  .rel-detail ol { margin: .3rem 0 0; padding-left: 1.2rem; }
+  .atlas-ctl { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin-bottom: .5rem; }
+  .atlas-ctl input[type=search], .atlas-ctl select { font: inherit; padding: .2rem .4rem; max-width: 100%;
+    background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 4px; }
+  .atlas-wrap { max-height: 26rem; overflow: auto; border: 1px solid var(--border); border-radius: 6px; }
+  .atlas-wrap table { margin: 0; }
+  .atlas-wrap td, .atlas-wrap th { font-size: .82rem; }
+  .atlas-wrap td:last-child { white-space: normal; min-width: 11rem; }
+  .atlas-wrap td:first-child code { white-space: normal; word-break: break-all; }
+  .atlas-wrap td:first-child .small { word-break: break-all; }
+  @media (max-width: 1100px) { .atlas-wrap th:nth-child(4), .atlas-wrap td:nth-child(4) { display: none; } }
+  .yes { color: var(--tip); font-weight: 600; } .no { color: var(--pitfall); font-weight: 600; }
+  .fz-legend { font-size: .85rem; color: var(--text-muted); }
+  .two-col { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 1rem; }
+  @media (max-width: 700px) { .two-col { grid-template-columns: minmax(0, 1fr); } .cpu-row .row-label { width: 100%; } }
+  /* Narrow screens: keep wide diagrams at a readable size and let them
+     scroll sideways inside their own box instead of shrinking the labels. */
+  @media (max-width: 640px) {
+    figure.diagram, .widget-body { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+    figure.diagram > svg, .widget-body > svg { min-width: 600px; }
+  }
+</style>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <button class="btn small toc-toggle" type="button" aria-label="Table of contents">&#9776;</button>
+  <a class="brand" href="../../index.html"><span>DPDK</span> Zero to Expert</a>
+  <span class="crumb">Chapter 29 &middot; Running DPDK in Production</span>
+  <button class="btn small theme-toggle" type="button">Theme</button>
+  <div class="progress-bar"></div>
+</header>
+
+<div class="page">
+  <nav class="sidebar" data-auto-toc aria-label="On this page"></nav>
+
+  <main id="main" class="content">
+    <nav class="chapter-nav" aria-label="Chapter navigation">
+      <a class="prev" href="../28-graph-bpf-swx/index.html"><span class="dir">&larr; Previous</span><span class="ttl">28 &middot; Programmable Data Planes: graph/node, BPF and the SWX Pipeline</span></a>
+      <a class="index" href="../../index.html">Course index</a>
+      <a class="next" href="../30-capstone-ip-router/index.html"><span class="dir">Next &rarr;</span><span class="ttl">30 &middot; Capstone: A Tiny IP Router That Lives Next to the Kernel</span></a>
+    </nav>
+
+    <header class="chapter-header">
+      <div class="chapter-kicker">Chapter 29 &middot; Expert</div>
+      <h1>Running DPDK in Production: System Setup, Containers, Hardening, Testing, Releases and Contributing</h1>
+      <p class="chapter-subtitle">Writing a fast data plane is half the job. The other half is the host it runs on, the user it runs as, the unit that restarts it, the container it ships in, the packets that try to break it, the tests that guard it, the alerts that wake you up, and the upgrade that replaces it. This chapter covers that second half. Every step was run on the course VM, and when something cannot run here, you see the real error instead.</p>
+      <ul class="meta-row">
+        <li><span class="badge level-expert">Expert</span></li>
+        <li><span class="badge">~150 min</span></li>
+        <li><span class="badge">Prerequisites: ch4, ch10, ch12, ch13, ch16, ch22, ch23</span></li>
+        <li><span class="tag api">rte_eal_init --in-memory</span></li>
+        <li><span class="tag api">rte_pktmbuf_read</span></li>
+        <li><span class="tag api">__rte_experimental</span></li>
+        <li><span class="tag api">rte_version</span></li>
+      </ul>
+    </header>
+
+    <section class="objectives">
+      <div class="box-title">Learning objectives</div>
+      <ul>
+        <li>Read a new host (CPU layout, NUMA, hugepages, IOMMU, NIC driver) and write a kernel command line for it, knowing what each parameter does.</li>
+        <li>Run a DPDK process as an unprivileged user and explain every permission it needs: hugetlbfs, the runtime directory, <code>/dev/vfio</code>, locked memory and the sockets.</li>
+        <li>Write a systemd unit and a pre-start cleanup script that survive crashes, and lint them without a running systemd.</li>
+        <li>Explain what a container gives a DPDK process, and build the same isolation by hand with <code>unshare</code>. Read a Kubernetes pod spec for hugepages, SR-IOV and pinned CPUs.</li>
+        <li>Draw the threat model of a DPDK node, harden the packet parser with <code>rte_pktmbuf_read()</code>, and find a memory bug with a fuzzer and ASan.</li>
+        <li>Guard an application in CI with a golden-pcap test, and turn telemetry counters into rates and alerts using a golden-signals runbook.</li>
+        <li>Measure a restart budget, plan a low-downtime upgrade, read sonames and symbol versions, and send a patch upstream the DPDK way.</li>
+        <li>Find any sample application or tool in the DPDK tree, the chapter that teaches it, and whether it runs without hardware.</li>
+      </ul>
+    </section>
+
+    <section class="tools-box">
+      <div class="box-title">Tools for this chapter</div>
+      <ul>
+        <li><code>usertools/cpu_layout.py</code>, <code>dpdk-hugepages.py</code>, <code>dpdk-devbind.py</code>: read the machine (all read-only here).</li>
+        <li><code>setpriv</code>, <code>unshare</code>, <code>mount -t hugetlbfs</code>: switch to an unprivileged user and build container-style isolation, without creating accounts or touching the host's mounts.</li>
+        <li><code>systemd-analyze verify</code> and <code>systemd-analyze security --offline=yes</code>: lint a unit file on a machine where systemd is not PID 1.</li>
+        <li><code>gcc -fsanitize=address,undefined</code>: the sanitizers that make a fuzzer useful (the clang runtimes are not installed here).</li>
+        <li><code>net_pcap</code> with <code>--no-huge --in-memory</code>: run a DPDK app in CI with no NIC, no hugepages and no shared state.</li>
+        <li><code>dpdk-telemetry-exporter.py</code>: Prometheus/OpenMetrics metrics from the telemetry socket.</li>
+        <li><code>readelf</code>, <code>objdump -T</code>, <code>strace</code>: sonames, symbol versions, and where start-up time goes.</li>
+        <li>All code is in <code>code/</code>. Run <code>sudo ./run.sh</code> to rebuild and rerun everything (about 30&nbsp;s). <code>code/expected_output.txt</code> holds the captured output quoted below.</li>
+      </ul>
+    </section>
+
+    <!-- ===================================================== 1 -->
+    <h2 id="host"><span class="sec-num">1</span>Day one: reading a new host</h2>
+    <p>A DPDK application makes strong assumptions about the machine. It assumes there are cores that nothing else uses, memory in hugepages on the right NUMA node, a NIC that a user-space driver may own, and an IOMMU that keeps that driver's DMA inside the memory it was given. On your laptop and in the course VM, none of this has to be true. On a production server, all of it must be. So the first job on a new host is to <em>look</em> before changing anything.</p>
+    <p><code>code/sysprep.sh</code> is a read-only report. It runs the two DPDK helpers that describe the machine, <code>usertools/cpu_layout.py</code> (cores, sockets, NUMA nodes, hyper-thread siblings) and <code>usertools/dpdk-hugepages.py -s</code> (pages reserved per node and size). It then reads the kernel command line, the IOMMU groups, the locked-memory limit and the NIC list. Finally it prints a recommended command line with a reason for every parameter. It changes nothing.</p>
+
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt: sysprep.sh</span></div>
+<pre><span class="prompt">$ </span><span class="cmd">./sysprep.sh</span>
+{{OUT:1}}</pre>
+    </div>
+    <p class="output-caption">What to notice: one socket and one NUMA node (so no NUMA traps), a <code>hypervisor</code> flag (we are a guest), 1&nbsp;GB pages supported by the CPU but none reserved, no isolated CPUs, an IRQ mask of <code>f</code> (any CPU), <strong>no IOMMU groups</strong>, a locked-memory limit of 8&nbsp;MiB, and a <code>dpdk-devbind.py</code> that cannot even list devices because <code>lspci</code> is missing. The script falls back to sysfs: eth0 is a virtio NIC with one queue pair and MTU 1400. Because this is a guest with no IOMMU groups, the recommendation leaves out <code>intel_iommu=on iommu=pt</code>: without a vIOMMU from the hypervisor those parameters do nothing, and <code>vfio-pci</code> could only run in no-IOMMU mode (section 7).</p>
+
+    <div class="callout tip"><div class="callout-title">Start with the startup-error table</div>
+      <p>When a DPDK app fails to start on a new host, the cause is almost always in one of four places: memory (ch4), port initialisation (ch8), multi-process (ch16), or environment and permissions (this chapter). Chapter 13 merges them into one lookup table, keyed by the exact EAL message: <a href="../13-observability-debugging/index.html#errors">ch13 &sect;10, the startup-error table</a>. Keep it open while you work through this chapter.</p>
+    </div>
+
+    <h3 id="numa">CPU layout and NIC locality</h3>
+    <p>On a two-socket server, each NIC is attached to the PCIe root of one socket. Its packets are written by DMA into memory, and the lcores that read them should be on the same socket as both the NIC and that memory. Otherwise every packet crosses the inter-socket link twice. Three numbers must match: <code>/sys/bus/pci/devices/&lt;bdf&gt;/numa_node</code> for the NIC, the socket of the cores you pass in <code>-l</code>, and the socket you allocate mempools on (<code>rte_eth_dev_socket_id(port)</code>, as <code>hello_dpdk.c</code> does). Here the NIC reports <code>numa=-1</code>, which means "no NUMA information": a single-node VM. Chapter 22 measures the cost of getting this wrong.</p>
+
+    <!-- ===================================================== 2 -->
+    <h2 id="cmdline"><span class="sec-num">2</span>The kernel command line</h2>
+    <p>Most of the host preparation happens at boot, on the kernel command line. It has to happen there because two resources cannot be reliably taken back from a running system: large contiguous memory and quiet CPUs. Here is each parameter that matters for DPDK.</p>
+    <div class="table-wrap">
+      <table class="compact">
+        <thead><tr><th>Parameter</th><th>What it does</th><th>Why DPDK wants it</th></tr></thead>
+        <tbody>
+          <tr><td><code>default_hugepagesz=1G hugepagesz=1G hugepages=N</code></td><td>Reserves N pages of 1&nbsp;GB at boot and makes 1&nbsp;GB the size of the default hugetlbfs mount.</td><td>1&nbsp;GB pages can only be found reliably before memory fragments. Fewer, larger pages also mean fewer TLB misses and fewer IOMMU mappings. With several NUMA nodes, the kernel spreads N across the nodes.</td></tr>
+          <tr><td><code>isolcpus=2-7</code></td><td>Removes these CPUs from the scheduler's load balancing. Nothing runs there unless it is pinned there.</td><td>An lcore that shares its CPU with a cron job or a kworker loses whole time slices and drops packets.</td></tr>
+          <tr><td><code>nohz_full=2-7</code></td><td>Stops the periodic timer tick on a CPU that runs a single task (adaptive-tick mode).</td><td>Removes a regular interruption of a few microseconds. That matters for tail latency more than for throughput. The kernel needs <code>CONFIG_NO_HZ_FULL</code>.</td></tr>
+          <tr><td><code>rcu_nocbs=2-7</code></td><td>Moves the kernel's RCU callback processing off these CPUs.</td><td>Another source of jitter removed. It is normally listed together with <code>nohz_full</code>.</td></tr>
+          <tr><td><code>irqaffinity=0-1</code></td><td>The default CPU mask for device interrupts.</td><td>Keeps interrupts away from the lcores. <code>irqbalance</code> must be configured the same way (<code>IRQBALANCE_BANNED_CPULIST</code>) or disabled.</td></tr>
+          <tr><td><code>intel_iommu=on</code> / <code>amd_iommu=on</code></td><td>Turns on the IOMMU (VT-d / AMD-Vi).</td><td><code>vfio-pci</code> uses it to confine a device's DMA to the memory DPDK mapped for it. This is the security boundary (section 8).</td></tr>
+          <tr><td><code>iommu=pt</code></td><td>Pass-through mode for devices that stay with kernel drivers.</td><td>Kernel-driven NICs and disks keep their speed. Devices owned by vfio-pci still get full translation.</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>A tuned profile (<code>cpu-partitioning</code> in the <code>tuned-profiles-cpu-partitioning</code> package) can apply most of this for you. The BIOS has its own checklist. <span class="src-path">doc/guides/linux_gsg/nic_perf_intel_platform.rst</span> and <span class="src-path">amd_platform.rst</span> recommend: turn off deep C-states or limit them, decide on Turbo deliberately (more speed, less determinism), turn off sub-NUMA clustering (SNC/NPS) unless you plan per sub-node, enable VT-d/AMD-Vi and SR-IOV, and put the NIC in a slot that gives it the full number of PCIe lanes.</p>
+
+    <h3 id="persist">Making it persistent</h3>
+    <p>Debian and Ubuntu: add the parameters to <code>GRUB_CMDLINE_LINUX</code> in <code>/etc/default/grub</code>, run <code>update-grub</code>, and reboot. RHEL and Fedora: <code>grubby --update-kernel=ALL --args="..."</code>. Check the result after the reboot in <code>/proc/cmdline</code>, <code>/sys/devices/system/cpu/isolated</code> and <code>dpdk-hugepages.py -s</code>. 2&nbsp;MB pages can also be reserved after boot (<code>dpdk-hugepages.py -p 2M -r 2G</code>, or <code>vm.nr_hugepages</code> in <code>/etc/sysctl.d/</code>). Mount points belong to the OS: systemd's <code>dev-hugepages.mount</code> provides <code>/dev/hugepages</code>, and an extra mount unit can create a hugetlbfs owned by the service user (section 4).</p>
+
+    <div class="widget" id="w-cmdline">
+      <div class="widget-head"><span class="widget-title">Kernel command-line builder</span><span class="badge">interactive</span></div>
+      <div class="widget-body">
+        <div class="w-grid">
+          <label>Sockets <select id="kc-sockets"><option>1</option><option selected>2</option></select></label>
+          <label>Cores per socket <select id="kc-cores"><option>4</option><option selected>8</option><option>16</option><option>32</option></select></label>
+          <label>Hyper-threading (SMT) <select id="kc-smt"><option value="0" selected>off</option><option value="1">on (2 threads/core)</option></select></label>
+          <label>RAM (GiB) <input type="number" id="kc-ram" min="4" max="2048" value="64"></label>
+          <label>Hugepage size <select id="kc-psz"><option value="1G" selected>1 GB</option><option value="2M">2 MB</option></select></label>
+          <label>Hugepages (count) <input type="number" id="kc-pages" min="0" max="100000" value="8"></label>
+          <label>IOMMU <select id="kc-iommu"><option value="intel" selected>Intel VT-d + vfio-pci</option><option value="amd">AMD-Vi + vfio-pci</option><option value="noiommu">no IOMMU (vfio noiommu)</option><option value="none">none (af_xdp / bifurcated only)</option></select></label>
+        </div>
+        <p class="w-note">Click CPUs to give them to DPDK (isolate them). A dashed border marks the second hyper-thread of a core.</p>
+        <div class="cpu-grid" id="kc-grid"></div>
+        <div class="cmdline-out" id="kc-out" aria-live="polite"></div>
+        <ul class="warn-list" id="kc-warn"></ul>
+        <ul class="explain" id="kc-explain"></ul>
+      </div>
+    </div>
+
+    <!-- ===================================================== 3 -->
+    <h2 id="devices"><span class="sec-num">3</span>Who owns the NIC: devbind, vfio-pci and bifurcated drivers</h2>
+    <p>Chapter 9 introduced <code>dpdk-devbind.py</code>. In production its <code>--status</code> output is the inventory you check first. It lists three groups: network devices using a DPDK-compatible driver (vfio-pci), devices using a kernel driver, and other devices. Next to each kernel-driven interface it shows <code>*Active*</code> when the routing table uses it. Binding moves a PCI function from its kernel driver to <code>vfio-pci</code>, and that interface then disappears from the kernel: no IP address, no SSH. That is why the script will not touch an <code>*Active*</code> device unless you pass <code>--force</code>, and why on this machine eth0 is never bound. It carries this session.</p>
+
+    <figure class="diagram">
+      <svg viewBox="0 0 720 250" role="img" aria-labelledby="f-drv-t">
+        <title id="f-drv-t">Three ways a DPDK process can reach a NIC: vfio-pci, a bifurcated driver, and AF_XDP</title>
+        <text class="svg-title" x="120" y="20" text-anchor="middle">vfio-pci (Intel, Broadcom...)</text>
+        <text class="svg-title" x="360" y="20" text-anchor="middle">bifurcated (mlx5)</text>
+        <text class="svg-title" x="600" y="20" text-anchor="middle">AF_XDP (any netdev)</text>
+        <rect class="svg-box c1" x="40" y="40" width="160" height="40"/><text class="svg-label center" x="120" y="60">DPDK PMD (user)</text>
+        <rect class="svg-box c6 dashed" x="40" y="110" width="160" height="40"/><text class="svg-label center small" x="120" y="130">vfio-pci: just a door</text>
+        <rect class="svg-box c4" x="40" y="180" width="160" height="40"/><text class="svg-label center" x="120" y="200">NIC (whole PF/VF)</text>
+        <path class="svg-arrow c4 both" d="M120,180 L120,84"/>
+        <text class="svg-label small muted" x="128" y="170">DMA via IOMMU</text>
+        <rect class="svg-box c1" x="280" y="40" width="160" height="40"/><text class="svg-label center" x="360" y="60">DPDK PMD (user)</text>
+        <rect class="svg-box c6" x="280" y="110" width="160" height="40"/><text class="svg-label center small" x="360" y="130">mlx5_core netdev stays</text>
+        <rect class="svg-box c4" x="280" y="180" width="160" height="40"/><text class="svg-label center" x="360" y="200">NIC: flows split</text>
+        <path class="svg-arrow c4" d="M330,180 L330,84"/><path class="svg-arrow c6" d="M395,180 L395,154"/>
+        <text class="svg-label small muted" x="284" y="172">rte_flow rules</text>
+        <rect class="svg-box c1" x="520" y="40" width="160" height="40"/><text class="svg-label center" x="600" y="60">net_af_xdp (user)</text>
+        <rect class="svg-box c6" x="520" y="110" width="160" height="40"/><text class="svg-label center small" x="600" y="130">kernel driver + XDP prog</text>
+        <rect class="svg-box c4" x="520" y="180" width="160" height="40"/><text class="svg-label center" x="600" y="200">NIC queue(s)</text>
+        <path class="svg-arrow c4" d="M600,180 L600,154"/><path class="svg-arrow c5" d="M600,110 L600,84"/>
+        <text class="svg-label small muted" x="606" y="100">UMEM ring</text>
+        <text class="svg-label small center muted" x="120" y="242">kernel loses the device</text>
+        <text class="svg-label small center muted" x="360" y="242">kernel keeps it, shares it</text>
+        <text class="svg-label small center muted" x="600" y="242">kernel keeps it, slower</text>
+      </svg>
+      <figcaption><span class="fig-num"></span>The three driver models. Only vfio-pci removes the device from the kernel, and only vfio-pci needs the IOMMU and <code>/dev/vfio</code> permissions. Bifurcated drivers (mlx5) keep the kernel netdev and steer chosen flows to DPDK with rte_flow (ch20). AF_XDP works on any interface but adds a kernel hop.</figcaption>
+    </figure>
+    <p>Two practical consequences follow. First, binding is a change to the host and must be repeatable at boot. Use <code>driverctl set-override 0000:3b:00.0 vfio-pci</code>, a udev rule, or a oneshot unit ordered before the service. A script someone ran once by hand is lost at the next reboot. Second, decide early which NICs belong to the OS (management, storage) and which belong to the data plane, and write it down per host model. The startup error "No probed ethernet devices" (ch8) usually means this step was skipped.</p>
+
+    <!-- ===================================================== 4 -->
+    <h2 id="nonroot"><span class="sec-num">4</span>Running without root</h2>
+    <p>A packet-processing service parses data that strangers send it, so it should not run as root. DPDK can run without root, but the EAL touches several privileged things during <code>rte_eal_init()</code>, and each one needs its own permission. <span class="src-path">doc/guides/linux_gsg/enable_func.rst</span> lists them. Here they are in the order the EAL meets them:</p>
+    <ol>
+      <li><strong>The runtime directory.</strong> The EAL creates <code>&lt;base&gt;/dpdk/&lt;prefix&gt;</code> for its config file, memory-segment lists and two UNIX sockets. The base is <code>$RUNTIME_DIRECTORY</code> if it is set (systemd sets it), otherwise <code>/var/run</code> for root, otherwise <code>$XDG_RUNTIME_DIR</code>, otherwise <code>/tmp</code> (<span class="src-path">lib/eal/unix/eal_filesystem.c</span>).</li>
+      <li><strong>Hugepage files.</strong> One file per page in a hugetlbfs mount. The default mount <code>/dev/hugepages</code> is owned by root with mode 0755. <code>--in-memory</code> uses anonymous <code>memfd</code> hugepages instead and needs no mount and no files. <code>--no-huge</code> uses ordinary 4&nbsp;KB pages (fine for tests, not for production).</li>
+      <li><strong>Physical addresses.</strong> Only when the driver needs IOVA-as-PA: reading <code>/proc/self/pagemap</code> needs <code>CAP_SYS_ADMIN</code>. With vfio-pci the EAL uses IOVA-as-VA and this step disappears. Note how our runs as root chose <code>IOVA: PA</code>, while the runs as uid 29029 chose <code>VA</code>.</li>
+      <li><strong>VFIO.</strong> Read/write access to <code>/dev/vfio/vfio</code> and to <code>/dev/vfio/&lt;group&gt;</code> for each device's IOMMU group.</li>
+      <li><strong>Locked memory.</strong> VFIO pins every page that it maps for DMA. That counts against <code>RLIMIT_MEMLOCK</code> (<code>ulimit -l</code>, 8&nbsp;MiB in this shell), which must cover all of DPDK's memory, so in practice it must be <code>unlimited</code>.</li>
+    </ol>
+    <p><code>code/nonroot.sh</code> runs <code>hello_dpdk</code> as uid 29029. That uid has no account: <code>setpriv --reuid</code> only needs a number, so the script never edits <code>/etc/passwd</code>. It first captures the real failures, then shows the configurations that work. The private hugetlbfs in case 5 is mounted inside <code>unshare -m</code>, so it exists only in a throw-away mount namespace.</p>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt: nonroot.sh</span></div>
+<pre><span class="prompt">$ </span><span class="cmd">sudo ./nonroot.sh</span>
+{{OUT:3}}</pre>
+    </div>
+    <p class="output-caption">Case 1 is the classic: the unprivileged user cannot create files in the root-owned <code>/dev/hugepages</code>. The EAL reports it as "Cannot init memory", and <code>rte_errno</code> only says ENOMEM, so read the line above it. Case 2 fails one step earlier, at the runtime directory, and the message is the misleading "Error parsing command line arguments". Case 4 is the simplest production answer if you do not need secondary processes. Case 5 is the answer if you do: a hugetlbfs owned by the service user, with a size limit, plus a private runtime directory.</p>
+
+    <div class="widget" id="w-perm">
+      <div class="widget-head"><span class="widget-title">Permission path explorer</span><span class="badge">interactive</span></div>
+      <div class="widget-body">
+        <div class="toggles">
+          <fieldset><legend>Run as</legend>
+            <label><input type="radio" name="pp-user" value="root"> root</label>
+            <label><input type="radio" name="pp-user" value="user" checked> unprivileged uid</label></fieldset>
+          <fieldset><legend>Memory</legend>
+            <label><input type="radio" name="pp-mem" value="shared" checked> shared /dev/hugepages (root 0755)</label>
+            <label><input type="radio" name="pp-mem" value="owned"> hugetlbfs owned by the service user (--huge-dir)</label>
+            <label><input type="radio" name="pp-mem" value="inmem"> --in-memory (memfd hugepages)</label>
+            <label><input type="radio" name="pp-mem" value="nohuge"> --no-huge</label></fieldset>
+          <fieldset><legend>Runtime directory base</legend>
+            <label><input type="radio" name="pp-run" value="ok" checked> writable (RUNTIME_DIRECTORY / XDG / /tmp)</label>
+            <label><input type="radio" name="pp-run" value="bad"> not writable (e.g. XDG_RUNTIME_DIR=/run)</label></fieldset>
+          <fieldset><legend>Port</legend>
+            <label><input type="radio" name="pp-dev" value="vdev" checked> virtual device only (--vdev)</label>
+            <label><input type="radio" name="pp-dev" value="vfio-ok"> vfio-pci, /dev/vfio/42 group-accessible</label>
+            <label><input type="radio" name="pp-dev" value="vfio-bad"> vfio-pci, /dev/vfio/42 root-only</label></fieldset>
+          <fieldset><legend>Locked-memory limit</legend>
+            <label><input type="radio" name="pp-lock" value="small" checked> 8 MiB (this shell's default)</label>
+            <label><input type="radio" name="pp-lock" value="inf"> unlimited (LimitMEMLOCK=infinity)</label></fieldset>
+        </div>
+        <ol class="steps" id="pp-steps" aria-live="polite"></ol>
+        <p class="w-note" id="pp-verdict"></p>
+      </div>
+    </div>
+
+    <!-- ===================================================== 5 -->
+    <h2 id="systemd"><span class="sec-num">5</span>A service that survives crashes: systemd</h2>
+    <p>In production a DPDK app is a service. Something starts it at boot, restarts it when it dies, stops it cleanly on shutdown, and limits what it may touch. On most Linux distributions that something is systemd. The unit below is a complete example. It is not installed here, because systemd is not PID 1 on this VM (<code>process_api</code> is), but <code>systemd-analyze verify</code> can still parse and check it offline.</p>
+    <div class="code-block">
+      <div class="code-head"><span class="file">code/dpdk-app.service</span><span class="lang">systemd</span></div>
+<pre data-lines data-hl="24-28,31-34,36,42-50"><code class="language-bash">{{SRC:dpdk-app.service}}</code></pre>
+    </div>
+    <p>The highlighted lines are the DPDK-specific ones:</p>
+    <ul>
+      <li><code>RuntimeDirectory=dpdk-app</code>: systemd creates <code>/run/dpdk-app</code> owned by the service user and exports <code>RUNTIME_DIRECTORY</code>. The EAL checks that variable <em>first</em>, even for root (<span class="src-path">lib/eal/unix/eal_filesystem.c</span>), so the runtime files never land in a shared <code>/run/dpdk</code>. By default systemd also deletes the directory when the service stops, which cleans up the runtime files after a crash, but not the hugepage files.</li>
+      <li><code>ExecStartPre=prestart.sh</code>: deletes the hugepage files and runtime files that a previous instance left behind when it died by SIGKILL, OOM or a segfault, <em>after</em> proving that no process still uses them.</li>
+      <li><code>ExecStartPost=+telemetry_share.sh</code>: once the EAL has created <code>dpdk_telemetry.v2</code>, opens <code>/run/dpdk-app/dpdk</code> and <code>/run/dpdk-app/dpdk/dpdk-app</code> to group <code>dpdkmon</code> (<code>chgrp</code> + <code>chmod 0750</code>) and hands only the telemetry socket to that group. <code>UMask=0007</code> alone is not enough, because the EAL creates both directories with mode 0700 (section 8 shows the failure and the fix). The <code>+</code> prefix runs just this command with full privileges, since <code>User=dpdk</code> may not <code>chgrp</code> to a group it does not belong to. <code>perms.sh</code> runs the same script.</li>
+      <li><code>LimitMEMLOCK=infinity</code>: VFIO DMA mappings pin memory (section 4). <code>LimitCORE=infinity</code> keeps core dumps. Chapter 13's post-mortem lab (<a href="../13-observability-debugging/index.html#core">ch13 &sect;8</a>) shows how to read the packets inside one. With <code>systemd-coredump</code>, also raise <code>ProcessSizeMax=</code>/<code>ExternalSizeMax=</code> in <code>coredump.conf</code>, or large dumps are truncated. Leave hugepages out of dumps (<code>coredump_filter</code>) unless you need them.</li>
+      <li><code>CPUAffinity=</code> pins the main thread and every thread it creates to the isolated CPUs. The <code>-l</code> list then pins each lcore to one of them.</li>
+      <li><code>Restart=on-failure</code> with <code>StartLimitBurst=5</code> in 600&nbsp;s: restart after a crash, but stop flapping after five crashes so the alert fires (section 11) instead of a silent restart loop.</li>
+      <li><code>RestrictAddressFamilies=</code> must keep <code>AF_UNIX</code> (telemetry, multi-process). Add <code>AF_PACKET</code> for <code>net_af_packet</code> and <code>AF_XDP</code> for <code>net_af_xdp</code>, or those PMDs fail at probe.</li>
+    </ul>
+    <div class="code-block">
+      <div class="code-head"><span class="file">code/prestart.sh (core)</span><span class="lang">bash</span></div>
+<pre data-lines><code class="language-bash">{{SNIP:prestart.sh:^# Who still uses:^exit 0}}</code></pre>
+    </div>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt: service_lint.sh</span></div>
+<pre>{{OUT:4}}</pre>
+    </div>
+    <p class="output-caption">Four things to take away. (1) <code>verify</code> checks more than syntax: it fails because the <code>ExecStart</code> binaries do not exist on this host. With the paths pointed at real files it passes. (2) Typos in values are <em>warnings</em> and the exit status stays 0. A CI lint step must fail on any output, not only on the exit status. (3) A SIGKILLed primary leaves 16 hugepage files behind (32&nbsp;MB) plus its runtime directory. <code>prestart.sh</code> refuses to delete them while the running process still maps them, removes them after the crash, and is idempotent. (4) The EAL also cleans up stale files on its own. By default (<code>--huge-unlink=existing</code>), every primary's <code>rte_eal_init()</code> takes a non-blocking <code>flock()</code> on each <code>*map_*</code> file in its hugepage directory and unlinks every file that no live process holds, <em>whatever its prefix</em> (<code>clear_hugedir()</code> in <span class="src-path">lib/eal/linux/eal_hugepage_info.c</span>). The last part of the output shows this: a normal start under another prefix removed all 16 stale files, and a start with <code>--huge-unlink=never</code> (page reuse) left them in place. So leaked files pin memory only until the next DPDK primary starts on that directory. <code>prestart.sh</code> still matters for the stale runtime directory, for the memory held between the crash and the restart, for a dedicated hugetlbfs mount that nothing else starts on, and for set-ups that use <code>--huge-unlink=never</code>.</p>
+
+    <div class="callout warning"><div class="callout-title">Never "rm -rf /dev/hugepages/*"</div><p>Other DPDK processes on the host (a second instance, a secondary, another team's app) map files in the same directory. Delete only your own prefix's files, and only after checking that no process maps them. That is what <code>prestart.sh</code> does by scanning <code>/proc/*/maps</code> and <code>/proc/*/fd</code>. Better still, give each service its own hugetlbfs mount (section 4), so there is nothing to share.</p></div>
+
+    <!-- ===================================================== 6 -->
+    <h2 id="containers"><span class="sec-num">6</span>Containers and Kubernetes</h2>
+    <p>A container is not a virtual machine. It is an ordinary process that the kernel shows a different view of the system: its own mount table, network interfaces, process IDs and hostname (namespaces), with limits on CPU and memory (cgroups). For DPDK that means four things have to be handed in explicitly: hugepage memory, the device (or an AF_XDP socket), pinned CPUs, and a place for the runtime directory.</p>
+    <figure class="diagram">
+      <svg viewBox="0 0 720 300" role="img" aria-labelledby="f-pod-t">
+        <title id="f-pod-t">A DPDK pod compared with the same application on bare metal</title>
+        <text class="svg-title" x="180" y="20" text-anchor="middle">Bare metal</text>
+        <text class="svg-title" x="540" y="20" text-anchor="middle">Kubernetes pod</text>
+        <rect class="svg-box c7 ghost" x="20" y="32" width="320" height="250"/>
+        <rect class="svg-box c1" x="40" y="50" width="280" height="40"/><text class="svg-label center" x="180" y="70">dpdk-app (systemd unit, uid dpdk)</text>
+        <rect class="svg-box c2" x="40" y="110" width="130" height="40"/><text class="svg-label center small" x="105" y="130">/dev/hugepages/dpdk-app</text>
+        <rect class="svg-box c6" x="190" y="110" width="130" height="40"/><text class="svg-label center small" x="255" y="130">/run/dpdk-app/dpdk</text>
+        <rect class="svg-box c1 dashed" x="40" y="170" width="130" height="40"/><text class="svg-label center small" x="105" y="190">isolcpus 2-7</text>
+        <rect class="svg-box c4" x="190" y="170" width="130" height="40"/><text class="svg-label center small" x="255" y="190">PF via vfio-pci</text>
+        <text class="svg-label small muted" x="40" y="240">set up by: kernel cmdline, mount unit,</text>
+        <text class="svg-label small muted" x="40" y="256">driverctl, RuntimeDirectory=</text>
+        <rect class="svg-box c7 ghost" x="380" y="32" width="320" height="250"/>
+        <rect class="svg-box c5 dashed" x="395" y="42" width="290" height="180"/>
+        <text class="svg-label small muted" x="402" y="57">pod (namespaces + cgroup)</text>
+        <rect class="svg-box c1" x="410" y="64" width="260" height="34"/><text class="svg-label center" x="540" y="81">dpdk-app --in-memory, uid 10001</text>
+        <rect class="svg-box c2" x="410" y="110" width="125" height="40"/><text class="svg-label center small" x="472" y="125">emptyDir</text><text class="svg-label center small" x="472" y="140">HugePages-1Gi</text>
+        <rect class="svg-box c6" x="545" y="110" width="125" height="40"/><text class="svg-label center small" x="607" y="125">emptyDir Memory</text><text class="svg-label center small" x="607" y="140">/run/dpdk</text>
+        <rect class="svg-box c1 dashed" x="410" y="165" width="125" height="44"/><text class="svg-label center small" x="472" y="182">CPU manager static</text><text class="svg-label center small" x="472" y="198">4 exclusive CPUs</text>
+        <rect class="svg-box c4" x="545" y="165" width="125" height="44"/><text class="svg-label center small" x="607" y="182">SR-IOV VF (vfio)</text><text class="svg-label center small" x="607" y="198">or AF_XDP socket</text>
+        <rect class="svg-box c6" x="395" y="236" width="140" height="36"/><text class="svg-label center small" x="465" y="258">kubelet + device plugin</text>
+        <rect class="svg-box c4" x="545" y="236" width="140" height="36"/><text class="svg-label center small" x="615" y="258">PF: VFs created</text>
+        <path class="svg-arrow c6" d="M465,236 L465,213"/><path class="svg-arrow c4" d="M615,236 L615,213"/>
+      </svg>
+      <figcaption><span class="fig-num"></span>Same four needs, different providers. In a pod, the hugepage volume is a private hugetlbfs sized by the pod's <code>hugepages-1Gi</code> limit, the CPU manager's static policy gives a Guaranteed pod whole CPUs, and a device plugin injects the VF (its PCI address arrives in a <code>PCIDEVICE_*</code> environment variable) or an AF_XDP socket.</figcaption>
+    </figure>
+
+    <p>There is no Docker daemon on this machine, but a container is mostly namespaces and mounts, and those we can build by hand. <code>code/container_unshare.sh</code> creates new mount, network, PID and UTS namespaces with <code>unshare</code>. Inside them it mounts a private 64&nbsp;MB hugetlbfs over <code>/dev/hugepages</code> (what the Kubernetes hugepage volume does) and a tmpfs over <code>/run/dpdk</code>, then runs <code>hello_dpdk</code> three times.</p>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt: container_unshare.sh</span></div>
+<pre><span class="prompt">$ </span><span class="cmd">sudo ./container_unshare.sh</span>
+{{OUT:5}}</pre>
+    </div>
+    <p class="output-caption">Inside, the process is PID 1, sees only <code>lo</code>, and sees none of the host's 65 runtime directories or anyone's hugepage files. The volume's <code>size=64M</code> is a hard limit: <code>-m 80</code> fails with "Cannot init memory", exactly as a pod that asks for more than its hugepage limit does. Note that the <em>failed</em> start still left a runtime directory behind. Finally, <code>--in-memory</code> creates no hugepage files and no runtime files at all, <strong>except</strong> the telemetry socket, under the default prefix <code>rte</code>. Pass <code>--file-prefix</code> to name it, or <code>--no-telemetry</code> to drop it.</p>
+
+    <div class="tabs">
+      <div class="tab-list">
+        <button class="tab-btn" data-tab="pod">text/pod.yaml</button>
+        <button class="tab-btn" data-tab="docker">text/Dockerfile</button>
+      </div>
+      <div class="tab-panel" data-tab="pod"><pre><code class="language-bash">{{SRC:text/pod.yaml}}</code></pre></div>
+      <div class="tab-panel" data-tab="docker"><pre><code class="language-bash">{{SRC:text/Dockerfile}}</code></pre></div>
+    </div>
+    <p>These two files are text only: they were not run here. Points that catch people out in Kubernetes:</p>
+    <ul>
+      <li><strong>Exclusive CPUs need the static CPU manager policy <em>and</em> a Guaranteed pod</strong>, meaning requests equal to limits with whole CPUs. Otherwise the lcores share CPUs with other pods, and <code>-l 2-3</code> inside the container names CPUs that may not even be in its cpuset. Read the allowed set from <code>/sys/fs/cgroup/cpuset.cpus.effective</code> (or <code>sched_getaffinity</code>) at start-up and build <code>-l</code> from it.</li>
+      <li><strong>Hugepages are a separate resource</strong> (<code>hugepages-1Gi</code>, <code>hugepages-2Mi</code>), and the node must have them reserved at boot. The volume's medium must match the page size you request.</li>
+      <li><strong>SR-IOV</strong>: the SR-IOV network device plugin advertises VFs bound to vfio-pci as a resource (<code>intel.com/sriov_dpdk</code> in the example). The pod gets <code>/dev/vfio/&lt;group&gt;</code> and the VF's PCI address. It still needs <code>IPC_LOCK</code> or a large memlock limit for the DMA mappings.</li>
+      <li><strong>AF_XDP</strong>: the AF_XDP device plugin and CNI give the pod a netdev queue and pass the XSK map's file descriptor over a UNIX socket. With <code>--vdev=net_af_xdp0,iface=...,use_cni=1</code> (or <code>use_pinned_map=1</code> for an XSK map pinned in bpffs; either one can be combined with the <code>dp_path=</code> devarg, which names the plugin's UDS socket or pinned-map path) the pod does not load the XDP program itself, so it needs no <code>CAP_NET_ADMIN</code>. It still needs <code>CAP_NET_RAW</code> to create the AF_XDP socket, <code>IPC_LOCK</code> (or a raised memlock limit) for the umem, and <code>CAP_BPF</code> on kernels older than 5.19 (<span class="src-path">doc/guides/howto/af_xdp_dp.rst</span>, <span class="src-path">doc/guides/nics/af_xdp.rst</span>).</li>
+      <li><strong>Use <code>--in-memory</code></strong> unless you need secondary processes. Then there is nothing for a restarted container to trip over.</li>
+    </ul>
+
+    <!-- ===================================================== 7 -->
+    <h2 id="cloud"><span class="sec-num">7</span>DPDK in a VM and in the cloud</h2>
+    <p>Many DPDK deployments run inside a VM: an NFV appliance, a cloud instance, a CI runner. The guest sees whatever the hypervisor gives it, and that decides which driver model is possible.</p>
+    <div class="table-wrap">
+      <table class="compact">
+        <thead><tr><th>What the guest gets</th><th>DPDK driver</th><th>Notes</th></tr></thead>
+        <tbody>
+          <tr><td>virtio-net (KVM, this VM)</td><td><code>net_virtio</code> via vfio-pci, or <code>virtio_user</code>/AF_XDP on the kernel netdev</td><td>Speed depends on the host backend (vhost-net, or OVS-DPDK with vhost-user, ch24). Multi-queue only if the host offers <code>VIRTIO_NET_F_MQ</code>.</td></tr>
+          <tr><td>SR-IOV VF passed through</td><td>vendor VF PMD (<code>iavf</code>, <code>mlx5</code>, ...)</td><td>Near line rate. The PF owner (host) controls MAC, VLAN, trust and spoof checks.</td></tr>
+          <tr><td>AWS ENA</td><td><code>net_ena</code></td><td><span class="src-path">doc/guides/nics/ena.rst</span>: write-combining for the LLQ mode needs the right kernel module option. Limited RSS and no rte_flow.</td></tr>
+          <tr><td>Google gVNIC</td><td><code>net_gve</code></td><td><span class="src-path">doc/guides/nics/gve.rst</span>: queue formats depend on the machine type.</td></tr>
+          <tr><td>Azure accelerated networking</td><td><code>net_netvsc</code> (+ the VF under it; also mana)</td><td><span class="src-path">doc/guides/nics/netvsc.rst</span>: the synthetic netvsc path plus a VF that can disappear during host maintenance. That is the failover pattern of ch12's failsafe/bonding, and the PMD handles it for you.</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>The IOMMU question decides the rest. vfio-pci in a guest needs a <strong>virtual IOMMU</strong> (vIOMMU, e.g. <code>-device intel-iommu</code> in QEMU). Without one, the only way to use vfio-pci is <code>modprobe vfio enable_unsafe_noiommu_mode=1</code>. That gives a user-space driver full DMA access to all guest memory, taints the kernel, and is acceptable only in a single-purpose guest that you treat as one trust domain. Clouds that expose VFs normally provide the IOMMU path, or document the noiommu requirement.</p>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt: vm_probe.sh (read-only)</span></div>
+<pre><span class="prompt">$ </span><span class="cmd">./vm_probe.sh</span>
+{{OUT:2}}</pre>
+    </div>
+    <p class="output-caption">This guest is a Firecracker microVM: no DMI, no vIOMMU, no vfio module, and one virtio NIC with a single queue pair (<code>MQ</code> not negotiated) that carries our session. Even if we wanted to, the only way to give eth0 to DPDK would be no-IOMMU mode. That is one more reason this course uses virtual devices.</p>
+    <p><strong>VF checklist</strong> for the host side (text: these commands run on the hypervisor, on the PF):</p>
+<pre><code class="language-bash"># on the host, for VF 3 of PF ens1f0 (given to the DPDK guest)
+ip link set ens1f0 vf 3 mac 02:29:00:00:00:03   # fixed MAC: the guest cannot pick one
+ip link set ens1f0 vf 3 vlan 290                 # port VLAN enforced by the NIC
+ip link set ens1f0 vf 3 spoofchk on              # drop frames with a foreign source MAC
+ip link set ens1f0 vf 3 trust on                 # needed for promiscuous / allmulticast / many MACs in the guest
+ip link set ens1f0 mtu 9000                      # the VF MTU can never exceed the PF MTU</code></pre>
+    <ul>
+      <li><strong>Promiscuous mode silently does nothing</strong> on an untrusted VF. Bridging and multicast apps then "lose" traffic.</li>
+      <li><strong>The VF's link can be down because the PF is down.</strong> Watch link events (ch12).</li>
+      <li><strong>RSS and rte_flow are reduced on VFs</strong>: fewer queues, fixed hash keys, many flow items rejected. Probe with <code>rte_flow_validate</code> at start-up and fall back gracefully (ch20).</li>
+      <li><strong>Live migration drops passthrough devices.</strong> Plan for hot-unplug (failsafe, netvsc) or accept a restart.</li>
+    </ul>
+
+    <!-- ===================================================== 8 -->
+    <h2 id="threats"><span class="sec-num">8</span>Threat model and hardening</h2>
+    <p>Kernel bypass also bypasses the kernel's protections. A DPDK process owns a device that can write anywhere it is allowed to DMA, shares memory with any process that attaches as a secondary, parses every byte the network sends, and may serve VMs and containers through shared-memory rings. Before hardening anything, list who can attack the process and across which boundary.</p>
+    <figure class="diagram">
+      <svg viewBox="0 0 720 330" role="img" aria-labelledby="f-threat-t">
+        <title id="f-threat-t">Threat model of a DPDK node: six sources of attack around the DPDK process, each with its boundary</title>
+        <rect class="svg-box c1" x="260" y="130" width="200" height="70"/>
+        <text class="svg-label center bold" x="360" y="158">DPDK primary</text>
+        <text class="svg-label center small" x="360" y="178">hugepages, rings, mbufs</text>
+        <rect class="svg-box c4" x="20" y="20" width="190" height="56"/><text class="svg-label center bold" x="115" y="42">NIC DMA</text><text class="svg-label center small" x="115" y="60">IOMMU (vfio) is the wall</text>
+        <rect class="svg-box c3" x="265" y="20" width="190" height="56"/><text class="svg-label center bold" x="360" y="42">The network</text><text class="svg-label center small" x="360" y="60">bounds-checked parsing, CoPP</text>
+        <rect class="svg-box c5" x="510" y="20" width="190" height="56"/><text class="svg-label center bold" x="605" y="42">Other DPDK processes</text><text class="svg-label center small" x="605" y="60">runtime dir 0700, own prefix</text>
+        <rect class="svg-box c6" x="20" y="255" width="190" height="56"/><text class="svg-label center bold" x="115" y="277">VM guests (vhost-user)</text><text class="svg-label center small" x="115" y="295">validate every descriptor</text>
+        <rect class="svg-box c2" x="265" y="255" width="190" height="56"/><text class="svg-label center bold" x="360" y="277">Containers (memif)</text><text class="svg-label center small" x="360" y="295">socket perms + secret</text>
+        <rect class="svg-box c7" x="510" y="255" width="190" height="56"/><text class="svg-label center bold" x="605" y="277">Local users</text><text class="svg-label center small" x="605" y="295">telemetry socket mode</text>
+        <path class="svg-arrow c4 dashed" d="M150,76 L285,128"/>
+        <path class="svg-arrow c3 dashed" d="M360,76 L360,126"/>
+        <path class="svg-arrow c5 dashed" d="M570,76 L435,128"/>
+        <path class="svg-arrow c6 dashed" d="M150,255 L285,204"/>
+        <path class="svg-arrow c2 dashed" d="M360,255 L360,204"/>
+        <path class="svg-arrow c7 dashed" d="M570,255 L435,204"/>
+      </svg>
+      <figcaption><span class="fig-num"></span>Six attackers and the boundary that stops each one. The dashed arrows are attack paths. Every box names the mitigation that the table below explains.</figcaption>
+    </figure>
+    <div class="table-wrap">
+      <table class="compact">
+        <thead><tr><th>Source</th><th>What it can do</th><th>Mitigation</th></tr></thead>
+        <tbody>
+          <tr><td>NIC DMA</td><td>A buggy or malicious device (or a PMD bug) writes to any physical address it can reach.</td><td>vfio-pci <em>with</em> an IOMMU confines DMA to mapped memory. UIO (igb_uio, uio_pci_generic) and vfio noiommu have no such wall. Use them only where the whole box is one trust domain.</td></tr>
+          <tr><td>The network</td><td>Malformed headers, lying length fields, deep header chains, floods aimed at the slow path.</td><td>Parse with <code>rte_pktmbuf_read()</code> and check every length (section 9). Fuzz the parser. <strong>Control-plane policing (CoPP)</strong>: rate-limit each class of traffic punted to the kernel or control thread (ARP, ICMP, routing protocols) with a meter (ch21), so a flood of "for me" packets cannot stall the fast path or the control plane. The capstone router in chapter 30 has exactly such a slow path.</td></tr>
+          <tr><td>Other DPDK processes</td><td>Any secondary process attaches to all of the primary's memory, rings and mempools, and can corrupt them.</td><td>Secondaries are fully trusted: run only your own. Keep the runtime directory 0700 (the EAL's default), give each service its own prefix and its own runtime base, and do not share a hugetlbfs between trust domains.</td></tr>
+          <tr><td>VM guests via vhost-user</td><td>The guest writes the virtio descriptors that the vhost library reads: addresses, lengths, chains.</td><td>The vhost library translates and bounds-checks guest addresses. Your app must still treat packet contents as hostile. Protect the vhost-user socket itself with file permissions (ch24).</td></tr>
+          <tr><td>Containers via memif</td><td>Anyone who can connect to the memif socket becomes a peer.</td><td>Socket in a directory only the two parties can reach, plus the memif <code>secret=</code> devarg (ch24).</td></tr>
+          <tr><td>Local users</td><td>The telemetry socket answers <code>/eal/params</code>, <code>/ethdev/info</code> and more. <code>mp_socket</code> accepts secondaries.</td><td>Same-uid access only by default. Grant a monitoring group deliberately (below), and use <code>--no-telemetry</code> where nobody needs it.</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <h3 id="sockets">Who may talk to a running process?</h3>
+    <p>The EAL creates the runtime directories with mode 0700 and its files with 0600. The two UNIX sockets take their mode from the process <code>umask</code>. To connect to a UNIX socket you need search permission on every directory on the path <em>and write permission on the socket file</em>. <code>code/perms.sh</code> tests what a monitoring agent (uid 29031, member of group 29030) can do:</p>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt: perms.sh</span></div>
+<pre><span class="prompt">$ </span><span class="cmd">sudo ./perms.sh</span>
+{{OUT:6}}</pre>
+    </div>
+    <p class="output-caption">Opening the directories to the group is not enough (step 2): with umask 022 the socket is <code>srwxr-xr-x</code>, so the group has no write bit and <code>connect()</code> fails. Starting the service with umask 007 (<code>UMask=0007</code> in the unit; <code>code/dpdk-app.service</code> sets exactly that, because the more common <code>UMask=0027</code> would make the socket <code>srwxr-x---</code> and lock the monitoring group out) and then running <code>telemetry_share.sh</code> (step 3; the unit runs it as <code>ExecStartPost=</code>), which opens both directories to the group and hands only the telemetry socket to it, lets the agent in. Both parts are needed: the umask gives the group write permission on the socket, and the helper gives it a path through the two 0700 directories. <code>mp_socket</code> stays root-only, so no secondary process can attach. (<code>UNKNOWN</code> is the group name of gid 29030, which has no entry in <code>/etc/group</code>.)</p>
+    <p><strong>When you find a vulnerability in DPDK itself</strong>, do not post it to the mailing list or Bugzilla. <span class="src-path">doc/guides/contributing/vulnerability.rst</span> asks for a private report to <code>security@dpdk.org</code> (GPG-encrypted if you can), followed by an embargo, a CVE and a coordinated release. On the consuming side, the only way to receive those fixes is to <strong>run an LTS release and follow its stable updates</strong> (section 13). An application pinned to a random snapshot never gets them.</p>
+
+    <!-- ===================================================== 9 -->
+    <h2 id="fuzz"><span class="sec-num">9</span>Parsing untrusted packets, and fuzzing the parser</h2>
+    <p>Every header field is attacker-controlled. The IPv4 <code>IHL</code> can say 60 bytes when the frame holds 34. <code>total_length</code> can claim more than the frame. A TCP data offset can point past the end. An IPv6 header can be followed by a thousand extension headers. And a perfectly valid packet can start its UDP header in the <em>second</em> segment of a chained mbuf. A parser that does <code>ip = data + 14; udp = (void *)ip + ip-&gt;ihl * 4;</code> will eventually read outside the buffer. In DPDK that buffer is next to other packets in a shared mempool. With luck the process crashes. Without luck it leaks memory or forwards garbage.</p>
+    <p>The fix is one discipline: read every header through <code>rte_pktmbuf_read(m, off, len, buf)</code> and check every length field against <code>rte_pktmbuf_pkt_len(m)</code>. That function returns a pointer into the mbuf when the bytes are contiguous, copies them into your stack buffer <code>buf</code> when they straddle two segments, and returns NULL when the packet is too short (<span class="src-path">lib/mbuf/rte_mbuf.h</span>, <span class="src-path">lib/mbuf/rte_mbuf.c</span> <code>__rte_pktmbuf_read</code>). The fast path costs a single compare.</p>
+    <div class="code-block">
+      <div class="code-head"><span class="file">code/fuzz_parse.c: parse_ipv4()</span><span class="lang">C</span></div>
+<pre data-lines data-hl="4,10-17,19-20,23-24"><code class="language-c">{{SNIP:fuzz_parse.c:^parse_ipv4\(:^\x7d$}}</code></pre>
+    </div>
+    <p>The <code>#if BUG</code> block is the classic mistake: trust IHL and the first segment, and read the UDP port through <code>rte_pktmbuf_mtod_offset()</code>. How do you find a bug like that before an attacker does? You <strong>fuzz</strong>: feed the parser millions of slightly broken packets while a sanitizer watches every memory access.</p>
+
+    <div class="widget" id="w-fuzz">
+      <div class="widget-head"><span class="widget-title">The fuzzing loop</span><span class="badge">animation</span></div>
+      <div class="widget-body">
+        <svg viewBox="0 0 680 250" role="img" aria-label="Fuzzing loop: corpus, mutate, parse, coverage feedback, crash handling"></svg>
+        <div class="stat-row">
+          <div class="stat"><div class="stat-label">executions</div><div class="stat-value" id="fz-exec">0</div></div>
+          <div class="stat"><div class="stat-label">distinct paths</div><div class="stat-value" id="fz-paths">0</div></div>
+          <div class="stat"><div class="stat-label">corpus</div><div class="stat-value" id="fz-pool">0</div></div>
+          <div class="stat"><div class="stat-label">crashes</div><div class="stat-value" id="fz-crash">0</div></div>
+        </div>
+        <p class="fz-legend">Each dot is one input. Green: a new path, so it joins the corpus. Grey: nothing new, discarded. Red: the sanitizer fired. The input is saved, minimised and becomes a regression test.</p>
+      </div>
+      <div class="controls"><label><input type="checkbox" id="fz-bug"> parser has the BUG</label> <label><input type="checkbox" id="fz-no2seg" disabled> corpus without the udp4_2seg seed</label></div>
+    </div>
+
+    <p>The standard fuzz entry point is <code>int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)</code>. libFuzzer, AFL++ and OSS-Fuzz all call it. Ours uses byte 0 to choose how many mbuf segments to split the frame into, and builds "fake" mbufs on the heap. Each segment's buffer is <code>malloc</code>ed with exactly its length, so reading one byte past it is a heap-buffer-overflow that ASan reports. No EAL is needed. Then it runs both our parser and DPDK's own <code>rte_net_get_ptype()</code> on the same hostile bytes.</p>
+    <div class="code-block">
+      <div class="code-head"><span class="file">code/fuzz_parse.c: the fuzz target</span><span class="lang">C</span></div>
+<pre data-lines><code class="language-c">{{SNIP:fuzz_parse.c:^LLVMFuzzerTestOneInput:^\x7d$}}</code></pre>
+    </div>
+    <p>The clang fuzzer runtime is not installed here (the link error is captured below). <code>code/replay_main.c</code> is a small driver that does what libFuzzer does in miniature. It replays the corpus, then mutates inputs: bit flips, truncation, IHL, length and TCP-offset tampering, VLAN insertion, re-segmentation. An input that makes the parser take a new combination of branches is kept, which is coverage feedback with a 12-bit path mask standing in for compiler edge counters. A sanitizer death callback saves the input that crashed to <code>crash.bin</code>. Everything is built with <code>gcc -fsanitize=address,undefined</code>.</p>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt: fuzzing</span></div>
+<pre>{{OUT:8}}</pre>
+    </div>
+    <p class="output-caption">Read it top to bottom. The fixed parser survives 200,000 mutations and reaches 80 distinct paths. The BUG build crashes <em>before mutating anything</em>: the seed <code>udp4_2seg</code> is a valid UDP packet split over two segments, and <code>rte_pktmbuf_mtod_offset()</code> only sees the first one. Without that seed the mutator finds a crash on its own (a 3-segment QinQ frame). ASan names the line (<code>fuzz_parse.c:107</code>), the 2-byte read and the allocation it overran. Both inputs go into <code>regress/</code>, which CI replays on every commit. UBSan found a bug in the <em>harness</em> too: when it split segments at odd offsets, header structs landed on odd addresses, and DPDK's header structs are 2-byte aligned. Real mbufs keep that alignment, so the harness was fixed to match (<code>-DODD_SPLIT=1</code> brings the old behaviour back).</p>
+    <div class="callout tip"><div class="callout-title">With a full clang install</div><p>The same <code>fuzz_parse.c</code> links unchanged against libFuzzer: <code>clang -g -O1 -fsanitize=fuzzer,address,undefined fuzz_parse.c $(pkg-config --cflags libdpdk) $(pkg-config --libs --static libdpdk)</code>, then <code>./fuzz_libfuzzer corpus/ -max_total_time=600</code>. libFuzzer minimises crashes with <code>-minimize_crash=1</code> and merges corpora with <code>-merge=1</code>. OSS-Fuzz runs targets like this continuously for open-source projects.</p></div>
+
+    <!-- ===================================================== 10 -->
+    <h2 id="ci"><span class="sec-num">10</span>Testing in CI: golden pcaps, and how DPDK tests itself</h2>
+    <p>A data-plane bug often leaves every counter looking fine. The app still receives 9 and sends 9, and the packets are wrong. The cheapest test that catches such bugs is a <strong>golden-pcap test</strong>: a fixed input capture goes through the app on <code>net_pcap</code>, and the output capture is compared with a reviewed "golden" result. It needs no NIC, no hugepages (<code>--no-huge</code>), no root, and no shared state between parallel CI jobs (<code>--in-memory</code>).</p>
+    <figure class="diagram">
+      <svg viewBox="0 0 720 150" role="img" aria-labelledby="f-gold-t">
+        <title id="f-gold-t">Golden-pcap test: input pcap, application on net_pcap, output pcap, summary, diff against golden</title>
+        <rect class="svg-box c3" x="10" y="50" width="100" height="50"/><text class="svg-label center" x="60" y="72">in.pcap</text><text class="svg-label center small" x="60" y="88">12 frames</text>
+        <rect class="svg-box c1" x="150" y="40" width="140" height="70"/><text class="svg-label center bold" x="220" y="66">l3_lite</text><text class="svg-label center small" x="220" y="84">net_pcap0, --no-huge</text><text class="svg-label center small" x="220" y="98">--in-memory</text>
+        <rect class="svg-box c3" x="330" y="50" width="100" height="50"/><text class="svg-label center" x="380" y="80">out.pcap</text>
+        <rect class="svg-box c7" x="470" y="50" width="110" height="50"/><text class="svg-label center small" x="525" y="72">pcap_summary.py</text><text class="svg-label center small" x="525" y="88">stable text</text>
+        <rect class="svg-box c2" x="620" y="20" width="90" height="40"/><text class="svg-label center small" x="665" y="44">golden/*.txt</text>
+        <rect class="svg-box c5" x="620" y="90" width="90" height="40"/><text class="svg-label center small" x="665" y="114">diff: PASS/FAIL</text>
+        <path class="svg-arrow c3" d="M110,75 L146,75"/><path class="svg-arrow c3" d="M290,75 L326,75"/>
+        <path class="svg-arrow c7" d="M430,75 L466,75"/><path class="svg-arrow c5" d="M580,80 L616,104"/><path class="svg-arrow c2" d="M665,60 L665,86"/>
+      </svg>
+      <figcaption><span class="fig-num"></span>The golden file is text: one line per frame, only the fields the app is responsible for, no timestamps. Diffs are readable in a code review, and re-recording (<code>UPDATE_GOLDEN=1</code>) is a reviewed commit.</figcaption>
+    </figure>
+    <div class="tabs">
+      <div class="tab-list">
+        <button class="tab-btn" data-tab="gt">golden_pcap_test.sh</button>
+        <button class="tab-btn" data-tab="l3">l3_lite.c (process)</button>
+        <button class="tab-btn" data-tab="ci">text/ci.yml</button>
+      </div>
+      <div class="tab-panel" data-tab="gt"><pre data-lines><code class="language-bash">{{SNIP:golden_pcap_test.sh:^BIN=:^exit 1}}</code></pre></div>
+      <div class="tab-panel" data-tab="l3"><pre data-lines><code class="language-c">{{SNIP:l3_lite.c:^static int:^\x7d$}}</code></pre></div>
+      <div class="tab-panel" data-tab="ci"><pre><code class="language-bash">{{SRC:text/ci.yml}}</code></pre></div>
+    </div>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt: golden_pcap_test.sh</span></div>
+<pre><span class="prompt">$ </span><span class="cmd">./golden_pcap_test.sh</span>
+{{OUT:9}}</pre>
+    </div>
+    <p class="output-caption">The BUG build decrements the TTL but forgets the checksum. Its own counters are identical to the good build's (rx=12 tx=9), so only the output comparison sees that every forwarded frame now has a bad IPv4 checksum, and a real router downstream would drop all of them.</p>
+    <p>A complete CI matrix for a DPDK app adds: builds against the previous and the current LTS (the YAML below), plus, ideally, <code>main</code> or the next release candidate to see API changes early, an ASan/UBSan build that runs the same tests, the fuzz regression inputs, a bounded fuzz run, and a performance smoke test on real hardware (nightly, not per commit, with medians, as in ch22).</p>
+    <h3 id="dpdk-tests">How DPDK tests itself</h3>
+    <p>DPDK's own unit tests live in <code>app/test</code> and build into one binary, <code>dpdk-test</code>. It is not built here (the build used <code>-Dtests=false</code>), so this is a reading tour. Each test file registers a command with a macro from <span class="src-path">app/test/test.h</span>:</p>
+<pre><code class="language-c">/* app/test/test_ring.c */
+REGISTER_FAST_TEST(ring_autotest, NOHUGE_OK, ASAN_OK, test_ring);
+/* app/test/test_mbuf.c */
+REGISTER_FAST_TEST(mbuf_autotest, NOHUGE_SKIP, ASAN_OK, test_mbuf);</code></pre>
+    <p>The macro flags say whether the test can run with <code>--no-huge</code> and under ASan, and meson uses them to build the <code>fast-tests</code> suite that CI runs on every patch (<code>meson test -C build --suite fast-tests</code>). <code>REGISTER_PERF_TEST</code>, <code>REGISTER_DRIVER_TEST</code> and <code>REGISTER_STRESS_TEST</code> fill the other suites (<span class="src-path">doc/guides/prog_guide/meson_ut.rst</span>). Inside a file, tests are grouped in a <code>struct unit_test_suite</code> of <code>TEST_CASE_ST(setup, teardown, fn)</code> entries and run by <code>unit_test_suite_runner()</code>, which counts executed, skipped, failed and unsupported cases. You can also run one test interactively: <code>dpdk-test --no-huge -m 256 --no-pci</code>, then type <code>ring_autotest</code> at the <code>RTE&gt;&gt;</code> prompt. Hardware-level functional and performance tests use <strong>DTS</strong>, the DPDK Test Suite (<code>dts/</code>, <span class="src-path">doc/guides/tools/dts.rst</span>), which drives a traffic generator and a device under test over SSH. The public CI at the Community Lab and in vendor labs runs both against every patch.</p>
+
+    <!-- ===================================================== 11 -->
+    <h2 id="signals"><span class="sec-num">11</span>A golden-signals runbook</h2>
+    <p>Telemetry (ch13) answers any question you ask. Monitoring decides which questions to ask every few seconds, and what to do when an answer is bad. The counters DPDK exports are <strong>cumulative</strong>, so <code>rx_nombuf = 4901</code> says nothing by itself. It could be a burst last Tuesday or a disaster right now. Every alert below is built on a <strong>rate</strong> (delta over time) or a <strong>ratio</strong>, and every alert names the first thing to check, linked to chapter 12's failure signatures (<a href="../12-port-control-stats-events/index.html#failures">ch12 &sect;8</a>).</p>
+    <div class="table-wrap">
+      <table class="compact">
+        <thead><tr><th>Signal</th><th>Source</th><th>Formula</th><th>Alert when</th><th>First diagnostic step</th></tr></thead>
+        <tbody>
+          <tr><td>NIC drops</td><td><code>/ethdev/stats</code> <code>imissed</code></td><td>&Delta;imissed / &Delta;t</td><td>&gt; 0 for 2 min</td><td>Core too slow or Rx ring too small: check busy ratio, ring size, RSS spread (ch15).</td></tr>
+          <tr><td>No mbufs</td><td><code>rx_nombuf</code></td><td>&Delta;rx_nombuf / &Delta;t</td><td>&gt; 0 for 1 min</td><td>Pool undersized or leaking: graph pool in-use over hours.</td></tr>
+          <tr><td>Tx failures</td><td><code>oerrors</code>, xstats tx retries</td><td>&Delta;oerrors / &Delta;t</td><td>&gt; 0 for 2 min</td><td>Next hop slow, Tx ring full, link flapping (ch12 events).</td></tr>
+          <tr><td>Pool pressure</td><td><code>/mempool/info</code></td><td>(size &minus; common_pool_count &minus; total_cache_count) / size</td><td>&gt; 90%, or only ever grows</td><td>Leak: mbuf history and debug labs (ch13).</td></tr>
+          <tr><td>Saturation</td><td><code>/eal/lcore/usage</code></td><td>&Delta;busy_cycles / &Delta;total_cycles</td><td>&gt; 85% for 5 min</td><td>Headroom gone: add queues or cores, profile (ch22). <code>top</code> shows 100% for any polling core, so it cannot tell you this.</td></tr>
+          <tr><td>Rx stalled</td><td><code>ipackets</code>, <code>/ethdev/link_status</code></td><td>&Delta;ipackets = 0 while link up</td><td>5 min, after traffic was flowing</td><td>Upstream, rx_nombuf, a port stopped during a reconfiguration.</td></tr>
+          <tr><td>Process gone</td><td>scraper <code>up</code></td><td>&mdash;</td><td>0 for 1 min</td><td><code>systemctl status</code>, restart count, core dump.</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p><code>code/mon_app.c</code> is a forwarder with a planted fault: it never frees 1 frame in 32 ("an error path forgot <code>rte_pktmbuf_free</code>"). It reports its busy and total cycles with <code>rte_lcore_register_usage_cb()</code>, which feeds <code>/eal/lcore/usage</code>. <code>code/rates.py</code> connects to the telemetry socket (<code>SOCK_SEQPACKET</code>, JSON), samples once a second, turns the counters into rates and ratios, and applies the rules above. Then the shipped <code>dpdk-telemetry-exporter.py</code> serves the same counters in the Prometheus format that <code>code/alerts.yaml</code> is written for.</p>
+    <div class="code-block">
+      <div class="code-head"><span class="file">code/rates.py: counters to rates</span><span class="lang">Python</span></div>
+<pre data-lines><code class="language-bash">{{SNIP:rates.py:^def sample:^        prev = cur}}</code></pre>
+    </div>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt: rates_demo.sh</span></div>
+<pre><span class="prompt">$ </span><span class="cmd">sudo ./rates_demo.sh</span>
+{{OUT:10}}</pre>
+    </div>
+    <div class="widget" id="w-sig">
+      <div class="widget-head"><span class="widget-title">Watching the leak: predict the next alert</span><span class="badge">interactive</span></div>
+      <div class="widget-body"><svg viewBox="0 0 680 230" role="img" aria-label="Measured pool usage, receive rate and rx_nombuf rate per second"></svg></div>
+    </div>
+    <p class="output-caption">The pool fills by about 24% per second, an alarm (<code>pool in use</code>) fires a second before any packet is lost, then <code>rx_nombuf</code> climbs to about 1000/s (one failed allocation per poll) and receive stops. The busy ratio tells the truth that <code>top</code> hides: about 1% busy while healthy, 0% once the pool is empty, although the core spins at 100% all the time. Two details from the real output: the exporter's metric names are <code>dpdk_counters_rx_nombuf</code>, <code>dpdk_cpu_busy_cycles</code> and so on (<span class="src-path">usertools/telemetry-endpoints/</span>), and the 26.11 <code>counters.py</code> endpoint emits <code>rx_packets</code> twice, because the tuple is listed twice in the source. A Prometheus scrape of that page may complain about the duplicate sample. Test your exporter's output before you build alerts on it.</p>
+    <details><summary>code/alerts.yaml (Prometheus rules, text)</summary><pre><code class="language-bash">{{SRC:alerts.yaml}}</code></pre></details>
+
+    <!-- ===================================================== 12 -->
+    <h2 id="restart"><span class="sec-num">12</span>The restart budget and low-downtime upgrades</h2>
+    <p>While a DPDK service restarts, no packets are forwarded. How long is that? <code>code/restart_budget.sh</code> times <code>rte_eal_init()</code> and the port set-up of <code>hello_dpdk</code> (one <code>net_null</code> port) at <code>-m</code> 16, 32 and 64 in three memory modes: median of 5 runs, with min and max.</p>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt: restart_budget.sh (4-vCPU VM, software port: small-scale numbers)</span></div>
+<pre><span class="prompt">$ </span><span class="cmd">sudo ./restart_budget.sh</span>
+{{OUT:11}}</pre>
+    </div>
+    <figure class="diagram">
+      <svg id="budget-chart" viewBox="0 0 720 312" role="img" aria-labelledby="f-bud-t">
+        <title id="f-bud-t">Median rte_eal_init time per memory mode and -m, split into the 100 ms TSC calibration sleep and the rest, with min-max whiskers</title>
+      </svg>
+      <figcaption><span class="fig-num"></span>The table above as a chart (drawn from the captured numbers). The pale part of each bar is the 100&nbsp;ms TSC calibration sleep. The coloured part is everything else, and the whisker shows the min and max of the 5 runs.</figcaption>
+    </figure>
+    <p class="output-caption">About 100&nbsp;ms of every start is a single <code>nanosleep</code>: the EAL measures the TSC frequency because this VM's CPUID does not report it (<code>get_tsc_freq()</code> in <span class="src-path">lib/eal/linux/eal_timer.c</span>). On bare metal with a known TSC frequency that cost disappears. {{BUDGETTXT}}</p>
+    <p>Scale those per-page numbers up and you get the real production budget. 16&nbsp;GB of 2&nbsp;MB pages means 8192 files to create and map. The same memory in 1&nbsp;GB pages is 16 mappings, which is one more reason for 1&nbsp;GB pages. A real NIC's <code>rte_eth_dev_start()</code> also has to fill its descriptor rings, program the device and wait for link-up, which takes from hundreds of milliseconds to seconds. Options that change the budget:</p>
+    <ul>
+      <li><code>--huge-unlink</code> deletes hugepage files right after mapping them, so a crash cannot leave files behind. Secondaries can then no longer attach, though.</li>
+      <li><code>--legacy-mem</code> maps all memory at start-up. <strong>Measured while writing this chapter:</strong> about 420&nbsp;ms at every <code>-m</code>, because legacy mode maps <em>every free hugepage on the host</em> to sort them by physical address, then gives back what it does not need. On a shared host it briefly takes other users' pages, so <code>restart_budget.sh</code> does not run it.</li>
+      <li>Pre-faulting and pinning more memory up front (<code>--socket-mem</code>, legacy mode) makes start-up slower and the first packets faster. Dynamic memory (the default) does the opposite.</li>
+    </ul>
+    <figure class="diagram">
+      <svg viewBox="0 0 720 200" role="img" aria-labelledby="f-upg-t">
+        <title id="f-upg-t">Minimal-downtime upgrade: drain, start new instance with new prefix, switch traffic, stop old</title>
+        <g class="svg-fade">
+          <rect class="svg-box c7" x="10" y="14" width="160" height="88"/><text class="svg-label center bold" x="90" y="36">1. Drain</text><text class="svg-label center small" x="90" y="56">move flows away:</text><text class="svg-label center small" x="90" y="71">RSS RETA, rte_flow,</text><text class="svg-label center small" x="90" y="86">routing, bond member</text>
+          <rect class="svg-box c1" x="190" y="14" width="160" height="88"/><text class="svg-label center bold" x="270" y="36">2. Start new</text><text class="svg-label center small" x="270" y="56">--file-prefix=app-v2</text><text class="svg-label center small" x="270" y="71">other cores or VF,</text><text class="svg-label center small" x="270" y="86">health check</text>
+          <rect class="svg-box c5" x="370" y="14" width="160" height="88"/><text class="svg-label center bold" x="450" y="36">3. Switch</text><text class="svg-label center small" x="450" y="56">steer traffic to v2,</text><text class="svg-label center small" x="450" y="71">watch the golden</text><text class="svg-label center small" x="450" y="86">signals</text>
+          <rect class="svg-box c4" x="550" y="14" width="160" height="88"/><text class="svg-label center bold" x="630" y="36">4. Stop old</text><text class="svg-label center small" x="630" y="56">SIGTERM, then</text><text class="svg-label center small" x="630" y="71">rte_eal_cleanup(),</text><text class="svg-label center small" x="630" y="86">prestart cleans up</text>
+          <path class="svg-arrow c7" d="M170,58 L186,58"/><path class="svg-arrow c1" d="M350,58 L366,58"/><path class="svg-arrow c5" d="M530,58 L546,58"/>
+        </g>
+        <text class="svg-label small" x="10" y="125">Needs: spare resources (cores, hugepages, a second VF or port), a way to steer traffic</text>
+        <text class="svg-label small" x="10" y="145">outside the process (ToR/ECMP, bonding, a VF in the same PF), and a rollback path: keep</text>
+        <text class="svg-label small" x="10" y="165">v1 able to restart until v2 has passed the upgrade checklist (section 13).</text>
+      </svg>
+      <figcaption><span class="fig-num"></span>A restart is the upgrade of last resort. If the hardware can hold two instances at once, the downtime of an upgrade is the time it takes to switch traffic, not the time it takes to start DPDK.</figcaption>
+    </figure>
+
+    <!-- ===================================================== 13 -->
+    <h2 id="releases"><span class="sec-num">13</span>Living with releases and the ABI</h2>
+    <p>DPDK releases three times a year, as YY.MM (.03, .07, .11). Each November release is an <strong>LTS</strong>, maintained for 3 years with at least three stable updates a year (X.11.1, X.11.2, ...) that carry backported fixes, including security fixes (<span class="src-path">doc/guides/contributing/stable.rst</span>). Other releases get at most a short stable branch. A new major <strong>ABI</strong> version is declared at most once a year, normally with the LTS: 26.11 carries ABI 27 (<span class="src-path">doc/guides/contributing/abi_policy.rst</span>). Inside one ABI version, a binary linked against the shared libraries keeps working when you upgrade the libraries, for example from 26.11.0 to 26.11.3.</p>
+    <div class="widget" id="w-rel">
+      <div class="widget-head"><span class="widget-title">LTS timeline and upgrade checklist</span><span class="badge">interactive</span></div>
+      <div class="widget-body">
+        <svg class="rel-bars" viewBox="0 0 680 230" role="img" aria-label="DPDK LTS releases 20.11 to 26.11 and their 3-year support windows"></svg>
+        <div class="seg" id="rel-btns" role="group" aria-label="Choose a release"></div>
+        <div class="rel-detail" id="rel-detail" aria-live="polite"></div>
+      </div>
+    </div>
+    <p>What the ABI looks like on disk, and what the compiler does with the API markers:</p>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt: abi_inspect.sh</span></div>
+<pre><span class="prompt">$ </span><span class="cmd">./abi_inspect.sh</span>
+{{OUT:7}}</pre>
+    </div>
+    <p class="output-caption">Every library carries the soname <code>.so.27</code>, and the PMD plugins live in <code>dpdk/pmds-27.0</code>, so two ABI versions can be installed side by side. Every exported symbol carries a version tag: <code>DPDK_27</code> (stable), <code>EXPERIMENTAL</code> (may change in any release) or <code>INTERNAL</code> (for DPDK's own drivers only). The tags come from <code>RTE_EXPORT_SYMBOL</code>, <code>RTE_EXPORT_EXPERIMENTAL_SYMBOL</code> and <code>RTE_EXPORT_INTERNAL_SYMBOL</code> next to each function in the library sources (<code>buildtools/gen-version-map.py</code> builds the version map from them). In headers, <code>__rte_experimental</code> becomes a <code>deprecated</code> attribute unless you define <code>ALLOW_EXPERIMENTAL_API</code>, so you get a warning. <code>__rte_internal</code> becomes an <code>error</code> attribute unless you define <code>ALLOW_INTERNAL_API</code>, so the build fails (<span class="src-path">lib/eal/include/rte_compat.h</span>).</p>
+    <div class="callout note"><div class="callout-title">rte_version() vs RTE_VERSION</div><p><code>RTE_VERSION</code>, <code>RTE_VER_YEAR</code> and <code>RTE_VERSION_NUM(a,b,c,d)</code> are compile-time macros from <code>rte_version.h</code>. Use them in <code>#if</code> to support two releases from one source. <code>rte_version()</code> returns the string of the library actually running. For a shared-library app after a stable upgrade, the two differ. Log both at start-up.</p></div>
+    <h3 id="checklist">The upgrade checklist</h3>
+    <ol>
+      <li>Read <code>doc/guides/rel_notes/release_YY_MM.rst</code> for every release you skip: "API Changes", "ABI Changes", "Removed Items". Read <span class="src-path">doc/guides/rel_notes/deprecation.rst</span> for what goes next.</li>
+      <li>Build with <code>-Werror</code> <em>without</em> <code>ALLOW_EXPERIMENTAL_API</code> first. Every warning is an API you depend on that may change. Then build normally.</li>
+      <li>grep your code for the 26.11 removals ("Removed Items" in <span class="src-path">doc/guides/rel_notes/release_26_11.rst</span>). The ones most likely to break an older application: the <code>rte_atomic16_t</code>/<code>rte_atomic32_t</code>/<code>rte_atomic64_t</code> types and every <code>rte_atomicNN_*</code> function (<code>_add</code>, <code>_inc</code>, <code>_cmpset</code>, <code>_read</code>, ...; use the C11 <code>rte_atomic_*_explicit</code> operations), <code>rte_smp_mb/rmb/wmb</code> (use <code>rte_atomic_thread_fence()</code>), <code>rte_eth_dev_set_rx_queue_stats_mapping</code> and <code>rte_eth_dev_set_tx_queue_stats_mapping</code>, and the <code>version</code>/<code>ds</code>/<code>ecn</code>/<code>flow_label</code> bitfields of <code>struct rte_ipv6_hdr</code> (use <code>vtc_flow</code> with the <code>RTE_IPV6_HDR_*_MASK</code>/<code>_SHIFT</code> macros). Also flagged elsewhere in this course: <code>__rte_packed</code>, <code>rte_fast_rand</code>, per-queue arrays in <code>rte_eth_stats</code>, the legacy pipeline/table API.</li>
+      <li>Run the golden-pcap tests, the fuzz regression inputs and the ASan build.</li>
+      <li>Run the performance baseline on the target hardware and compare medians (ch22). A 3% drop is a finding, not noise, if min and max do not overlap.</li>
+      <li>Canary one node, watch the golden signals for a day, then roll out with the upgrade playbook of section 12. Keep the old build ready to start.</li>
+    </ol>
+
+    <!-- ===================================================== 14 -->
+    <h2 id="contributing"><span class="sec-num">14</span>Contributing to DPDK</h2>
+    <p>DPDK is developed on a mailing list, like the Linux kernel. You fix a bug, or add a feature you need, and send it upstream. Then it is maintained with everyone else's code, and you no longer carry a private patch through every upgrade.</p>
+    <ol>
+      <li><strong>Find the maintainers.</strong> <code>MAINTAINERS</code> maps paths to people and trees. For example, <code>lib/ring/</code> belongs to "Ring queue". Driver and net patches go through sub-trees such as <code>dpdk-next-net</code>.</li>
+      <li><strong>Write the patch</strong> following <span class="src-path">doc/guides/contributing/coding_style.rst</span> (tabs, 100 columns, kernel-like style) and <span class="src-path">patches.rst</span>: one logical change per patch, a subject such as <code>net/ice: fix ...</code>, a body that explains <em>why</em>, and <code>Signed-off-by:</code> (the Developer's Certificate of Origin).</li>
+      <li><strong>Bug fixes name their origin</strong> with <code>Fixes: &lt;12-char sha&gt; ("original subject")</code> and add <code>Cc: stable@dpdk.org</code>, so that the LTS maintainers backport them. <code>git config alias.fixline</code> in patches.rst prints the Fixes line for you.</li>
+      <li><strong>Check before sending</strong>: <code>devtools/checkpatches.sh</code> (checkpatch with DPDK rules), <code>devtools/check-git-log.sh</code>, a build with <code>-Dwerror=true</code>, and the relevant <code>meson test</code> suite. New APIs start as <code>__rte_experimental</code> and need docs and release-note entries. Their symbols carry <code>RTE_EXPORT_EXPERIMENTAL_SYMBOL(name, ver)</code>.</li>
+      <li><strong>Send</strong> with <code>git send-email --to dev@dpdk.org</code>, with the maintainers in Cc. Patchwork tracks the series and CI labs post test results back to it. Answer review comments with a v2 (<code>-v2</code>, changelog under the <code>---</code> line).</li>
+    </ol>
+    <p>The tree also carries <code>AGENTS.md</code>, review guidelines aimed at AI code-review tools. It is a compact summary of what reviewers look for: API/ABI rules, error handling, locking, and style.</p>
+
+    <!-- ===================================================== 15 -->
+    <h2 id="deployments"><span class="sec-num">15</span>Real deployments, and what they use from this course</h2>
+    <div class="table-wrap">
+      <table class="compact">
+        <thead><tr><th>Project</th><th>What it is</th><th>DPDK pieces it leans on</th></tr></thead>
+        <tbody>
+          <tr><td>OVS-DPDK</td><td>Open vSwitch with a DPDK datapath (PMD threads)</td><td>vhost-user ports for VMs (ch24), representors and rte_flow offload of the megaflow cache (ch20), multi-queue and RSS (ch15), mbuf pools (ch6).</td></tr>
+          <tr><td>FD.io VPP</td><td>Vector packet processor, a router/switch/firewall</td><td>A node graph that processes vectors of packets (the model behind lib/graph, ch28), DPDK as one of several input drivers, a linux-cp plugin that mirrors interfaces and routes into the kernel (the ch30 idea at scale).</td></tr>
+          <tr><td>SPDK</td><td>User-space NVMe storage</td><td>The EAL, hugepage memory, VFIO and rings (ch3&ndash;ch5), without ethdev.</td></tr>
+          <tr><td>TRex, Pktgen</td><td>Traffic generators</td><td>Multi-core Tx, timestamps and latency (ch19, ch22), testpmd-style port control.</td></tr>
+          <tr><td>Cloud vSwitches and gateways</td><td>Hypervisor dataplanes, NAT, load balancers</td><td>Cloud PMDs (ENA, gve, mana/netvsc), hash and LPM tables (ch17, ch18), QoS (ch21), production practice from this chapter.</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- ===================================================== 16 -->
+    <h2 id="atlas"><span class="sec-num">16</span>The sample-application and tools atlas</h2>
+    <p>The DPDK tree ships 50 sample applications in <code>examples/</code> (after expanding <code>multi_process</code> and <code>server_node_efd</code>), 23 programs in <code>app/</code>, and 10 Python tools in <code>usertools/</code>. <code>code/atlas.py</code> lists them from the source tree and joins three facts. Is there a binary in the build directory (46 examples are built here; prebuilt samples are not on <code>PATH</code>, so call them as <code>$DPDK_SRC/build/examples/dpdk-&lt;name&gt;</code>)? Which chapter actually runs it (found by grep over every <code>*.sh</code> and <code>*.py</code> in each chapter's <code>code/</code>, so the helper scripts that <code>run.sh</code> calls count too)? And can it run on this VM, with the reason when it cannot? In the summary, <em>prebuilt</em> means a binary in <code>$DPDK_SRC/build</code>. For <code>app/</code> the runnable count is larger than the prebuilt count, because a few tools (<code>dpdk-test-fib</code>, <code>dpdk-test-acl</code>, <code>dpdk-test-sad</code>, ...) are not prebuilt but a chapter builds them from source and runs them.</p>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt: atlas.py (the not-runnable rows)</span></div>
+<pre>{{OUT:12}}</pre>
+    </div>
+    <div class="widget" id="w-atlas">
+      <div class="widget-head"><span class="widget-title">Sample-app atlas (from code/atlas.json)</span><span class="badge">interactive</span></div>
+      <div class="widget-body">
+        <div class="atlas-ctl">
+          <input type="search" id="at-q" placeholder="filter: name, class, note" aria-label="Filter the atlas">
+          <select id="at-kind" aria-label="Kind"><option value="">all kinds</option><option>example</option><option>app</option><option>usertool</option></select>
+          <select id="at-ch" aria-label="Chapter"><option value="">all chapters</option></select>
+          <select id="at-run" aria-label="Runnable here"><option value="">runnable: any</option><option value="1">runnable here</option><option value="0">not runnable here</option></select>
+          <span class="small muted" id="at-count"></span>
+        </div>
+        <div class="atlas-wrap"><table class="compact"><thead><tr><th>name</th><th>kind</th><th>ch</th><th>class</th><th>here?</th><th>run by</th><th>note</th></tr></thead><tbody id="at-body"></tbody></table></div>
+      </div>
+    </div>
+
+    <!-- ===================================================================== -->
+    <h2 id="pitfalls">Common pitfalls</h2>
+    <ul>
+      <li><strong>Hugepages reserved at runtime instead of at boot</strong>: after a day of uptime, memory is fragmented and a 1&nbsp;GB reservation silently gets fewer pages than asked. Reserve 1&nbsp;GB pages on the kernel command line, and remember that <code>hugepages=N</code> is split across NUMA nodes.</li>
+      <li><strong>Isolating a core but not its hyper-thread sibling</strong>: the sibling runs ordinary tasks and steals half the core's pipeline from your lcore. Isolate both CPU ids or neither.</li>
+      <li><strong>Binding the management NIC</strong>: it vanishes from the kernel, with its IP address and your SSH session. <code>dpdk-devbind.py</code> refuses an <code>*Active*</code> interface unless you add <code>--force</code>. Do not add it.</li>
+      <li><strong>"Cannot init memory" or "Error parsing command line arguments" as non-root</strong>: these are permission errors on the hugepage mount or the runtime directory. Read the EAL line before the error, not <code>rte_errno</code>.</li>
+      <li><strong>Setting <code>XDG_RUNTIME_DIR</code> for a root service</strong>: root ignores it and uses <code>/var/run/dpdk</code>. Use <code>RUNTIME_DIRECTORY</code> (systemd's <code>RuntimeDirectory=</code>).</li>
+      <li><strong><code>--in-memory</code> does not mean "no files"</strong>: it still creates the telemetry socket under the runtime directory. Use <code>--no-telemetry</code> if you need nothing there.</li>
+      <li><strong>Hugepage files left behind after a crash</strong>: SIGKILL, OOM or a segfault leave every map file (16 of them in section 5), and a clean exit leaves them too unless you use <code>--huge-unlink</code>. They pin that memory until someone deletes them. Usually that someone is the next DPDK primary on the same hugepage directory: by default its <code>rte_eal_init()</code> unlinks every unlocked map file, of any prefix. Nothing reclaims them if nothing starts there again, or if the next start uses <code>--huge-unlink=never</code>, and the stale runtime directory stays either way. Clean both in <code>ExecStartPre</code>, but only after proving that no process still maps them.</li>
+      <li><strong><code>LimitMEMLOCK</code> left at the default</strong> with vfio-pci: DMA mapping fails at the first memory segment, as "Cannot set up DMA remapping".</li>
+      <li><strong>A telemetry socket nobody else can use, or one everybody can</strong>: by default only the same uid can connect. Do not "fix" that with <code>chmod 777</code> on the runtime directory, which also opens <code>mp_socket</code> to any local user.</li>
+      <li><strong>Parsing with <code>rte_pktmbuf_mtod_offset()</code> past the first segment</strong>, or trusting IHL or a length field: use <code>rte_pktmbuf_read()</code> and check every length against <code>pkt_len</code>.</li>
+      <li><strong>Alerting on cumulative counters</strong>: alert on rates and ratios, never on <code>rx_nombuf &gt; 0</code>, and never on CPU usage from <code>top</code> for polling cores. Use busy cycles.</li>
+      <li><strong>Pinning to a non-LTS release</strong>: it stops getting fixes after a few months. Production runs an LTS with its stable updates.</li>
+      <li><strong>Using <code>ALLOW_EXPERIMENTAL_API</code> without knowing which experimental APIs you use</strong>: every upgrade may break them. Build once without it to get the list.</li>
+      <li><strong>Reporting a DPDK vulnerability on the public list</strong>: send it to <code>security@dpdk.org</code>.</li>
+    </ul>
+
+    <!-- ===================================================================== -->
+    <h2 id="check">Check your understanding</h2>
+    <div class="quiz" data-quiz>
+      <div class="quiz-head">Five questions</div>
+      <div class="q" data-answer="2" data-explain="The EAL checks RUNTIME_DIRECTORY first, then uses /var/run for root, and only then XDG_RUNTIME_DIR. So XDG_RUNTIME_DIR is ignored for root, and systemd's RuntimeDirectory= sets RUNTIME_DIRECTORY.">
+        <div class="q-text">A DPDK service runs as root with <code>XDG_RUNTIME_DIR=/run/myapp</code> in its unit. Where does the EAL put its runtime files?</div>
+        <div class="q-opts"><button class="q-opt"><code>/run/myapp/dpdk/&lt;prefix&gt;</code></button><button class="q-opt"><code>/tmp/dpdk/&lt;prefix&gt;</code></button><button class="q-opt"><code>/var/run/dpdk/&lt;prefix&gt;</code>: root ignores XDG_RUNTIME_DIR</button></div>
+      </div>
+      <div class="q" data-answer="1" data-explain="Connecting to a UNIX socket needs write permission on the socket file. With umask 022 the socket is srwxr-xr-x, so the group has no write bit. perms.sh step 2 shows the failure, and step 3 shows the fix (umask 007 plus a group on the socket).">
+        <div class="q-text">You made the runtime directories group-readable and searchable for the monitoring group, but the agent still gets <code>Permission denied</code> on <code>connect()</code>. Why?</div>
+        <div class="q-opts"><button class="q-opt">Telemetry only accepts connections from root</button><button class="q-opt">The socket file itself has no group write bit (umask 022), and connecting needs write permission</button><button class="q-opt">The agent must use <code>SOCK_STREAM</code></button></div>
+      </div>
+      <div class="q" data-answer="0" data-explain="rte_pktmbuf_mtod_offset() is pointer arithmetic on the first segment. For a packet split over two segments, the UDP header lies in the second, and the BUG parser read past the first segment's buffer. ASan reported a heap-buffer-overflow at fuzz_parse.c:107 on the unmodified seed.">
+        <div class="q-text">The BUG build of the parser crashed on <code>udp4_2seg</code>, a <em>valid</em> packet, before the mutator changed a single byte. What was wrong?</div>
+        <div class="q-opts"><button class="q-opt">It read the UDP header with <code>rte_pktmbuf_mtod_offset()</code>, which only sees the first segment</button><button class="q-opt">The seed had a bad IPv4 checksum</button><button class="q-opt">UBSan does not allow 2-segment packets</button></div>
+      </div>
+      <div class="q" data-answer="2" data-explain="The pool was 98.1% in use at t=4 with no loss yet. A ratio on the pool fires first; rx_nombuf/s follows a second later, and rx stalled after that. Counters alone (rx and tx) stayed plausible.">
+        <div class="q-text">In the leak demo, which alert fired first, before a single packet was lost?</div>
+        <div class="q-opts"><button class="q-opt"><code>rx_nombuf/s</code></button><button class="q-opt"><code>rx stalled</code></button><button class="q-opt"><code>pool in use</code></button></div>
+      </div>
+      <div class="q" data-answer="1" data-explain="Within one ABI version (here 27, from 26.11), a binary linked against the shared libraries keeps working when the libraries are upgraded, for example 26.11.0 to 26.11.3. A new major ABI version, at most once a year, normally with the LTS, needs a rebuild.">
+        <div class="q-text">Your app is dynamically linked against DPDK 26.11.0. Which upgrade can you install without rebuilding it?</div>
+        <div class="q-opts"><button class="q-opt">27.03, the next release</button><button class="q-opt">26.11.3, a stable update of the same LTS (same ABI 27)</button><button class="q-opt">Neither: DPDK has no stable ABI</button></div>
+      </div>
+      <div class="controls"><button class="btn small quiz-reset" type="button">Reset</button></div>
+    </div>
+
+    <!-- ===================================================================== -->
+    <h2 id="exercises">Exercises</h2>
+    <div class="exercise">
+      <div class="box-title">Exercise 1 <span class="tag easy">easy</span></div>
+      <p>Write the kernel command line for a server with 2 sockets of 8 cores, no SMT, 64&nbsp;GB of RAM, the NIC on socket 0, and DPDK on cores 2&ndash;7 of socket 0 with 8&nbsp;GB of 1&nbsp;GB pages. Explain each parameter, and the one trap in <code>hugepages=8</code>. Check your answer with the builder in section 2 (it puts all hugepages on the node of the CPUs you isolate, so isolate only socket-0 CPUs).</p>
+      <details><summary>Hint</summary><p>Look at how the kernel spreads boot-time hugepages over NUMA nodes, and where the device interrupts should go when socket 1 is mostly idle.</p></details>
+      <details><summary>Solution</summary>
+        <div class="code-block"><div class="code-head"><span class="file">code/solutions/ex1_cmdline.txt</span><span class="lang">text</span></div>
+<pre><code>{{SRC:solutions/ex1_cmdline.txt}}</code></pre></div>
+      </details>
+    </div>
+    <div class="exercise">
+      <div class="box-title">Exercise 2 <span class="tag medium">medium</span></div>
+      <p>Put a golden-pcap test into CI for your own app (or for <code>l3_lite</code>). Record the golden file from a reviewed build, make the CI job fail on any difference, then break the app on purpose and show that the job fails while the app's own counters stay the same.</p>
+      <details><summary>Hint</summary><p><code>golden_pcap_test.sh</code> takes <code>UPDATE_GOLDEN=1</code> to record and <code>BUG=1</code> to test the broken build. Look at what the summary prints for each frame, and why it has no timestamps.</p></details>
+      <details><summary>Solution</summary>
+        <div class="code-block"><div class="code-head"><span class="file">code/solutions/ex2_golden_ci.txt</span><span class="lang">text</span></div>
+<pre><code>{{SRC:solutions/ex2_golden_ci.txt}}</code></pre></div>
+        <p>The broken run is in section 10 above (<code>BUG=1 ./golden_pcap_test.sh</code>, exit status 1).</p>
+      </details>
+    </div>
+    <div class="exercise">
+      <div class="box-title">Exercise 3 <span class="tag medium">medium</span></div>
+      <p>Add two fuzz seeds that reach parser code the corpus does not cover yet: an 802.1ad (QinQ) frame and an IPv6 packet with a chain of extension headers one longer than the parser walks. Run the fixed parser on them for 50,000 mutations. Which result class proves that the chain limit is hit, and why must it not be a crash?</p>
+      <details><summary>Hint</summary><p>The outer tag of QinQ is ethertype 0x88a8. An IPv6 Destination Options header is next-header 60 with a length byte in units of 8 octets beyond the first 8. Remember that byte 0 of every input chooses the segment count.</p></details>
+      <details><summary>Solution and its output</summary>
+        <div class="code-block"><div class="code-head"><span class="file">code/solutions/ex3_seeds.py</span><span class="lang">Python</span></div>
+<pre data-lines><code class="language-bash">{{SRC:solutions/ex3_seeds.py}}</code></pre></div>
+        <div class="terminal"><div class="term-bar"><span class="title">code/expected_output.txt: section 13</span></div>
+<pre>{{OUT:13}}</pre></div>
+        <p class="output-caption">Two seeds grow into 32 distinct paths. 4503 mutated inputs end as <code>ext-chain</code>: the parser gave up after its limit of extension headers and reported it, which is what a bounded parser should do with an attacker-chosen chain. No sanitizer fired.</p>
+      </details>
+    </div>
+    <div class="exercise">
+      <div class="box-title">Exercise 4 <span class="tag stretch">stretch</span></div>
+      <p>Pretend that the <code>#if BUG</code> parser of section 9 had been in DPDK. Write the commit message of the fix the way <span class="src-path">doc/guides/contributing/patches.rst</span> asks for it, list the checks you run before sending it, and say where the report goes first if the bug can be triggered from the network.</p>
+      <details><summary>Hint</summary><p>Subject prefix, a body that explains why, a <code>Fixes:</code> line, the stable Cc, the sign-off. Then <span class="src-path">doc/guides/contributing/vulnerability.rst</span>.</p></details>
+      <details><summary>Example answer</summary>
+        <div class="code-block"><div class="code-head"><span class="file">code/solutions/ex4_commit.txt</span><span class="lang">text</span></div>
+<pre><code>{{SRC:solutions/ex4_commit.txt}}</code></pre></div>
+      </details>
+    </div>
+
+    <!-- ===================================================================== -->
+    <section class="summary-box">
+      <div class="box-title">Summary</div>
+      <ul>
+        <li>Prepare the host at boot: 1&nbsp;GB hugepages per NUMA node, isolated cores (with their SMT siblings), <code>nohz_full</code>/<code>rcu_nocbs</code>, IRQs on housekeeping CPUs, the IOMMU on. Keep the management NIC away from DPDK, and make device binding part of boot.</li>
+        <li>Without root, the EAL needs a writable runtime directory, a hugetlbfs it may write (or <code>--in-memory</code>), the VFIO device files, and an unlimited locked-memory limit.</li>
+        <li>A systemd unit with <code>RuntimeDirectory=</code>, <code>LimitMEMLOCK=infinity</code>, <code>CPUAffinity=</code>, a bounded <code>Restart=</code> and a pre-start cleanup survives crashes. Containers need the same things passed in explicitly: hugepages, device files, capabilities, CPU pinning.</li>
+        <li>In VMs and clouds, the driver is virtio, a VF or a cloud PMD. The IOMMU question decides whether vfio-pci is safe, and the PF owner controls what a VF may do.</li>
+        <li>Harden at every boundary: IOMMU against DMA, bounds-checked parsing and CoPP against the network, private prefixes and 0700 directories against other processes, socket modes against local users.</li>
+        <li>Parse with <code>rte_pktmbuf_read()</code> and fuzz the parser under ASan and UBSan. A valid 2-segment seed was enough to crash the naive parser. Every crash becomes a regression input.</li>
+        <li>Golden-pcap tests catch bugs that counters cannot (a broken checksum). DPDK itself tests with <code>REGISTER_FAST_TEST</code> suites, <code>meson test</code> and DTS.</li>
+        <li>Alert on rates and ratios with a first diagnostic step for each. In the leak demo, pool usage warned a second before any loss, and busy cycles showed what <code>top</code> cannot.</li>
+        <li>Startup here costs about 110&nbsp;ms, 100 of them for TSC calibration. On real hosts, memory size and NIC start dominate. Upgrades with low downtime run two instances and switch traffic.</li>
+        <li>Run an LTS (3 years of stable fixes). One ABI version per year (26.11 = ABI 27) means stable updates need no rebuild. Upgrade with the release notes, a build without experimental APIs, golden tests and a canary.</li>
+        <li>Send fixes upstream with <code>Fixes:</code> and <code>Cc: stable@dpdk.org</code>, and security bugs privately to <code>security@dpdk.org</code>.</li>
+      </ul>
+    </section>
+
+    <section class="references">
+      <h2 id="references">References</h2>
+      <ol>
+        <li>System requirements, hugepages and kernel parameters: <span class="src-path">doc/guides/linux_gsg/sys_reqs.rst</span>, <span class="src-path">doc/guides/linux_gsg/nic_perf_intel_platform.rst</span>, <span class="src-path">usertools/dpdk-hugepages.py</span>, <span class="src-path">usertools/cpu_layout.py</span></li>
+        <li>Running without root: <span class="src-path">doc/guides/linux_gsg/enable_func.rst</span>; runtime directory: <span class="src-path">lib/eal/unix/eal_filesystem.c</span>; hugepage files: <span class="src-path">lib/eal/linux/eal_memalloc.c</span></li>
+        <li>Linux drivers and VFIO: <span class="src-path">doc/guides/linux_gsg/linux_drivers.rst</span>, <span class="src-path">usertools/dpdk-devbind.py</span>, <span class="src-path">lib/eal/linux/eal_vfio.c</span>, <span class="src-path">lib/eal/linux/eal_vfio_group.c</span></li>
+        <li>TSC calibration: <span class="src-path">lib/eal/linux/eal_timer.c</span> (<code>get_tsc_freq</code>), <span class="src-path">lib/eal/x86/rte_cycles.c</span></li>
+        <li>Cloud and virtual NICs: <span class="src-path">doc/guides/nics/virtio.rst</span>, <span class="src-path">doc/guides/nics/ena.rst</span>, <span class="src-path">doc/guides/nics/gve.rst</span>, <span class="src-path">doc/guides/nics/netvsc.rst</span>, <span class="src-path">doc/guides/nics/intel_vf.rst</span></li>
+        <li>Packet reads across segments: <span class="src-path">lib/mbuf/rte_mbuf.h</span> (<code>rte_pktmbuf_read</code>), <span class="src-path">lib/mbuf/rte_mbuf.c</span>; packet type parsing: <span class="src-path">lib/net/rte_net.c</span> (<code>rte_net_get_ptype</code>)</li>
+        <li>Telemetry: <span class="src-path">doc/guides/howto/telemetry.rst</span>, <span class="src-path">lib/telemetry/telemetry.c</span>, <span class="src-path">usertools/dpdk-telemetry.py</span>, <span class="src-path">usertools/dpdk-telemetry-exporter.py</span>, <span class="src-path">usertools/telemetry-endpoints/</span>; lcore usage: <span class="src-path">lib/eal/include/rte_lcore.h</span> (<code>rte_lcore_register_usage_cb</code>)</li>
+        <li>Unit tests: <span class="src-path">app/test/test.h</span>, <span class="src-path">doc/guides/prog_guide/meson_ut.rst</span>; DTS: <span class="src-path">dts/</span>, <span class="src-path">doc/guides/tools/dts.rst</span></li>
+        <li>Releases and ABI: <span class="src-path">doc/guides/contributing/stable.rst</span>, <span class="src-path">doc/guides/contributing/abi_policy.rst</span>, <span class="src-path">doc/guides/contributing/abi_versioning.rst</span>, <span class="src-path">lib/eal/include/rte_compat.h</span>, <span class="src-path">lib/eal/include/rte_version.h</span>, <span class="src-path">buildtools/gen-version-map.py</span>, <span class="src-path">doc/guides/rel_notes/release_26_11.rst</span>, <span class="src-path">doc/guides/rel_notes/deprecation.rst</span></li>
+        <li>Contributing: <span class="src-path">doc/guides/contributing/patches.rst</span>, <span class="src-path">doc/guides/contributing/coding_style.rst</span>, <span class="src-path">doc/guides/contributing/vulnerability.rst</span>, <span class="src-path">MAINTAINERS</span>, <span class="src-path">devtools/checkpatches.sh</span>, <span class="src-path">devtools/check-git-log.sh</span>, <span class="src-path">AGENTS.md</span></li>
+        <li>Sample applications: <span class="src-path">doc/guides/sample_app_ug/</span>, <span class="src-path">examples/meson.build</span>; tools: <span class="src-path">doc/guides/tools/</span>, <span class="src-path">app/meson.build</span></li>
+        <li>systemd: <code>systemd.exec(5)</code> (<code>RuntimeDirectory=</code>, <code>LimitMEMLOCK=</code>, <code>CPUAffinity=</code>, <code>UMask=</code>), <code>systemd.service(5)</code>, <code>systemd.unit(5)</code> (<code>StartLimitBurst=</code>)</li>
+        <li>Kernel parameters: the Linux kernel's <code>Documentation/admin-guide/kernel-parameters.txt</code> (<code>isolcpus</code>, <code>nohz_full</code>, <code>rcu_nocbs</code>, <code>irqaffinity</code>, <code>hugepages</code>)</li>
+      </ol>
+    </section>
+
+    <nav class="chapter-nav" aria-label="Chapter navigation">
+      <a class="prev" href="../28-graph-bpf-swx/index.html"><span class="dir">&larr; Previous</span><span class="ttl">28 &middot; Programmable Data Planes: graph/node, BPF and the SWX Pipeline</span></a>
+      <a class="index" href="../../index.html">Course index</a>
+      <a class="next" href="../30-capstone-ip-router/index.html"><span class="dir">Next &rarr;</span><span class="ttl">30 &middot; Capstone: A Tiny IP Router That Lives Next to the Kernel</span></a>
+    </nav>
+  </main>
+</div>
+<footer class="site-footer">DPDK from Zero to Expert: Building Fast Packet Processing in User Space &middot; DPDK 26.11</footer>
+
+<script type="application/json" id="data-atlas">{{ATLAS}}</script>
+<script type="application/json" id="data-rates">{{RATES}}</script>
+<script type="application/json" id="data-budget">{{BUDGET}}</script>
+<script src="../../assets/course.js"></script>
+<script src="ch29.js"></script>
+</body>
+</html>

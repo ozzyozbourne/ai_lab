@@ -1,0 +1,76 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Chapter 29: a systemd unit for a DPDK service (text: this machine has no
+# systemd as PID 1, so it is only linted with "systemd-analyze verify").
+#
+# Install:  cp dpdk-app.service /etc/systemd/system/ && systemctl daemon-reload
+#           systemctl enable --now dpdk-app
+[Unit]
+Description=DPDK packet service (chapter 29 example)
+Documentation=file:///usr/share/doc/dpdk/linux_gsg/enable_func.html
+# hugepages must be mounted and the NIC bound before we start
+After=network-pre.target
+# pulls in (and orders after) the .mount unit of the service's own
+# hugetlbfs mount used by --huge-dir below
+RequiresMountsFor=/dev/hugepages/dpdk-app
+# give up after 5 crashes in 10 minutes instead of flapping forever
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=dpdk
+Group=dpdk
+# /run/dpdk-app is created (0750, owned by User=) and removed by systemd,
+# which exports RUNTIME_DIRECTORY=/run/dpdk-app; the EAL reads that variable
+# first (lib/eal/unix/eal_filesystem.c) and uses /run/dpdk-app/dpdk/<prefix>
+RuntimeDirectory=dpdk-app
+RuntimeDirectoryMode=0750
+# remove leftovers of a previous instance that died by SIGKILL/OOM/crash
+ExecStartPre=/usr/local/libexec/dpdk-app/prestart.sh dpdk-app /run/dpdk-app/dpdk /dev/hugepages/dpdk-app
+ExecStart=/usr/local/bin/hello_dpdk -l 2-3 --file-prefix=dpdk-app --huge-dir=/dev/hugepages/dpdk-app -a 0000:3b:00.0 -a 0000:3b:00.1 -- --hold 86400
+# open the telemetry socket (and only it) to group dpdkmon once the EAL
+# has created it; "+" runs this one command with full privileges, because
+# User=dpdk may not chgrp to a group it is not a member of (see UMask below)
+ExecStartPost=+/usr/local/libexec/dpdk-app/telemetry_share.sh dpdk-app /run/dpdk-app dpdkmon 30
+# SIGTERM -> the app's handler stops ports and calls rte_eal_cleanup()
+KillSignal=SIGTERM
+TimeoutStopSec=15
+Restart=on-failure
+RestartSec=2s
+
+# --- resources
+# the forwarding lcores 2-3 are isolated on the kernel command line;
+# the main thread and service threads may run there too
+CPUAffinity=2 3
+# VFIO pins every DMA-able page: memory locking must cover the whole -m
+LimitMEMLOCK=infinity
+# keep core dumps (post-mortem, ch13); leave hugepages out via coredump_filter
+LimitCORE=infinity
+# vfio-pci needs the group device; /dev/hugepages/dpdk-app is a hugetlbfs
+# mount owned by User= (a separate .mount unit, not shown)
+DeviceAllow=/dev/vfio/vfio rw
+DeviceAllow=/dev/vfio/42 rw
+# no root capabilities needed with VFIO + an owned hugetlbfs mount
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+
+# --- hardening that does not get in DPDK's way
+ProtectSystem=strict
+ReadWritePaths=/dev/hugepages/dpdk-app
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6
+# 0007, not 0027: the EAL creates its telemetry socket with the process
+# umask, and connect() needs WRITE permission on the socket. With 0027 the
+# socket is srwxr-x--- and a monitoring group cannot connect (section 8,
+# perms.sh). UMask alone is not enough: the EAL makes dpdk/ and
+# dpdk/<prefix>/ mode 0700, so ExecStartPost= above (telemetry_share.sh)
+# chgrps + chmods 0750 both directories and chgrps only the telemetry
+# socket; mp_socket keeps group dpdk, so monitoring cannot attach.
+UMask=0007
+
+[Install]
+WantedBy=multi-user.target

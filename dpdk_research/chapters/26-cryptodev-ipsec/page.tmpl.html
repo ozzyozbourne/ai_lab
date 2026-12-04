@@ -1,0 +1,773 @@
+<!doctype html>
+<!-- GENERATED from page.tmpl.html by build_page.py: edit the template, not index.html -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>26 Cryptodev, rte_security and IPsec | DPDK from Zero to Expert</title>
+<meta name="description" content="The lookaside accelerator pattern through cryptodev: capabilities, queue pairs, sessions and transforms, AEAD, asymmetric limits, the scheduler, rte_security, lib/ipsec with the SAD, validation tools and the event crypto adapter.">
+<link rel="stylesheet" href="../../assets/course.css">
+<style>
+  /* ---- chapter 26 specific ---- */
+  .w-out { padding: .55rem .9rem; font-size: .86rem; border-top: 1px solid var(--border); line-height: 1.55; overflow-wrap: anywhere; min-height: 3.2rem; }
+  .w-out .bad { color: var(--pitfall); font-weight: 700; }
+  .w-out .good { color: var(--tip); font-weight: 700; }
+  .w-out .meh { color: var(--warn); font-weight: 700; }
+  .w-note { font-size: .84rem; color: var(--text-muted); padding: .3rem .9rem .6rem; margin: 0; }
+  .ctl-grid { display: flex; flex-wrap: wrap; gap: .4rem 1.2rem; padding: .5rem .9rem; border-top: 1px solid var(--border); font-size: .86rem; align-items: center; }
+  .ctl-grid label { display: inline-flex; gap: .4rem; align-items: center; }
+  .ctl-grid input[type=range] { width: 8.5rem; }
+  .ctl-grid output { font-family: var(--font-mono); min-width: 2.2rem; display: inline-block; }
+  .chip-row { display: flex; flex-wrap: wrap; gap: .35rem; padding: .5rem .9rem; border-top: 1px solid var(--border); }
+  .chip-row .btn.on { outline: 2px solid var(--accent); }
+  pre.gen { margin: 0; border-radius: 0; border-left: 0; border-right: 0; font-size: .8rem; }
+  .hexline { font-family: var(--font-mono); font-size: .78rem; padding: .35rem .9rem; border-top: 1px dashed var(--border); overflow-wrap: anywhere; color: var(--text); }
+  .hexline b { color: var(--accent); }
+  .scroll-x > svg { min-width: 620px; }
+  .scroll-x > svg.narrow { min-width: 520px; }
+  .scroll-x > svg.compact { min-width: 0; }  /* phone layout drawn by ch26.js */
+  .svg-hot { cursor: pointer; }
+  #w-esp svg text, #w-perf svg text { pointer-events: none; }
+  .tbl-tight td, .tbl-tight th { padding: .3rem .5rem; }
+  .seg-text { font-size: 10px; }
+  svg .cell { stroke: var(--svg-stroke); stroke-width: .4; }
+  /* mixed from the full colour so the cells stay distinct in dark mode too */
+  svg .cov-c { fill: color-mix(in srgb, var(--c3) 45%, var(--surface)); }
+  svg .cov-a { fill: var(--c5); opacity: .35; }
+  svg .cov-d { fill: color-mix(in srgb, var(--c4) 40%, var(--surface)); }
+  svg .cov-none { fill: var(--surface-2); }
+  svg .cell.sel { stroke: var(--accent); stroke-width: 2; }
+/* ch26: the async widget's queue-pair slots carry both .svg-slot and a
+   .svg-fill-cN class; course.css's .svg-slot fill comes later and would win,
+   so restate the queued/done colours with higher specificity here. */
+#w-async .svg-slot.svg-fill-c3 { fill: var(--c3); }
+#w-async .svg-slot.svg-fill-c2 { fill: var(--c2); }
+</style>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <button class="btn small toc-toggle" type="button" aria-label="Table of contents">&#9776;</button>
+  <a class="brand" href="../../index.html"><span>DPDK</span> Zero to Expert</a>
+  <span class="crumb">Chapter 26 &middot; Cryptodev, rte_security and IPsec</span>
+  <button class="btn small theme-toggle" type="button">Theme</button>
+  <div class="progress-bar"></div>
+</header>
+
+<div class="page">
+  <nav class="sidebar" data-auto-toc aria-label="On this page"></nav>
+
+  <main id="main" class="content">
+    <nav class="chapter-nav" aria-label="Chapter navigation">
+      <a class="prev" href="../25-eventdev-pipelines/index.html"><span class="dir">&larr; Previous</span><span class="ttl">25 &middot; Event-Driven Scheduling</span></a>
+      <a class="index" href="../../index.html">Course index</a>
+      <a class="next" href="../27-other-accelerators/index.html"><span class="dir">Next &rarr;</span><span class="ttl">27 &middot; Other Lookaside Accelerators</span></a>
+    </nav>
+
+    <header class="chapter-header">
+      <div class="chapter-kicker">Chapter 26</div>
+      <h1>Lookaside Crypto: cryptodev, rte_security and IPsec</h1>
+      <p class="chapter-subtitle">Encrypting packets is expensive, so DPDK lets you hand the work to a crypto device that sits "on the side" of the data path and gives the results back later. You will learn that pattern through cryptodev, from the first capability query to an ESP tunnel built by lib/ipsec, and finish by feeding crypto completions into an eventdev pipeline.</p>
+      <ul class="meta-row">
+        <li><span class="badge level-expert">Expert</span></li>
+        <li><span class="badge">~120 min</span></li>
+        <li><span class="badge">Prerequisites: ch7, ch11, ch18, ch19, ch25</span></li>
+        <li><span class="tag api">rte_cryptodev</span></li>
+        <li><span class="tag api">rte_security</span></li>
+        <li><span class="tag api">rte_ipsec</span></li>
+      </ul>
+    </header>
+
+    <section class="objectives">
+      <div class="box-title">Learning objectives</div>
+      <ul>
+        <li>Explain the <em>lookaside</em> accelerator pattern (discover, configure, queue pair, session, start, enqueue, dequeue) and how it differs from inline and CPU crypto.</li>
+        <li>Read a device's capabilities, feature flags and the 26.11 <code>struct rte_crypto_rsa_capa</code>, and refuse to build a session the device cannot run.</li>
+        <li>Build symmetric sessions from transforms: a cipher+auth chain (encrypt-then-MAC) and an AEAD (AES-GCM), and place the IV, AAD and digest correctly.</li>
+        <li>Handle the asynchronous data path correctly: partial enqueue, op status codes such as <code>AUTH_FAILED</code>, and in-flight accounting.</li>
+        <li>Run asymmetric operations (MODEX, MODINV) and know which algorithms the OpenSSL 3.0 build here does not support.</li>
+        <li>Describe the five <code>rte_security</code> action types and build a real ESP tunnel with lib/ipsec, including the SAD lookup and the anti-replay window.</li>
+        <li>Measure crypto throughput with <code>dpdk-test-crypto-perf</code> and <code>dpdk-test-sad</code>, and deliver crypto completions as events with the crypto adapter.</li>
+      </ul>
+    </section>
+
+    <section class="tools-box">
+      <div class="box-title">Tools for this chapter</div>
+      <ul>
+        <li><code>--vdev=crypto_openssl0</code>: software cryptodev backed by OpenSSL 3.0.13 (symmetric and asymmetric). <code>--vdev=crypto_null0</code>: does nothing, very fast; good for plumbing tests.</li>
+        <li><code>--vdev=crypto_scheduler0,worker=...,mode=...</code>: a virtual cryptodev that spreads ops over worker cryptodevs.</li>
+        <li><code>dpdk-test-crypto-perf</code> (installed, on <code>PATH</code>): throughput and latency benchmark for any cryptodev.</li>
+        <li><code>dpdk-test-sad</code>: SAD benchmark, built by this chapter's Makefile from <span class="src-path">app/test-sad/main.c</span>.</li>
+        <li><code>openssl enc</code> / <code>openssl dgst</code> and <code>python3</code>: independent checks of every result.</li>
+        <li><code>--vdev=event_sw0</code> plus a service lcore (<code>-S 2</code>) for the crypto adapter.</li>
+      </ul>
+    </section>
+
+    <!-- ===================================================== 1 -->
+    <h2 id="lookaside"><span class="sec-num">1</span>Why "lookaside": three places to put crypto</h2>
+    <p>A packet processor that only forwards spends maybe 50 to 100 CPU cycles per packet. Encrypting and authenticating the same packet with AES and SHA-1 costs thousands: the measurements later in this chapter show about <strong>1,900 cycles for a 64-byte buffer and 7,400 cycles for 2 KB</strong> with AES-128-CBC + HMAC-SHA1 in software here. Crypto easily becomes the most expensive thing your data plane does, so DPDK gives you three ways to place it.</p>
+    <ul>
+      <li><span class="key-term">CPU crypto</span>: the lcore calls a crypto library itself and waits for the answer. Simple and synchronous, but every cycle comes out of your packet budget.</li>
+      <li><span class="key-term">Lookaside crypto</span>: the lcore hands a description of the work (an <em>operation</em>) to a crypto device that sits beside the data path, keeps working on other packets, and collects the results later. The device can be a PCIe card (Intel QAT, Marvell CPT, NXP SEC) or a software driver that pretends to be one (<code>crypto_openssl</code>, <code>crypto_null</code>). The packet takes a detour, hence "look aside".</li>
+      <li><span class="key-term">Inline crypto</span>: the NIC encrypts on transmit and decrypts on receive as the bytes cross the wire. The CPU never touches the crypto, but you need a NIC that can do it and you configure it through <code>rte_security</code> and <code>rte_flow</code> (<a href="#security">section 9</a>).</li>
+    </ul>
+
+    <figure class="diagram">
+      <div class="scroll-x">
+      <svg viewBox="0 0 720 250" role="img" aria-labelledby="f-place-t">
+        <title id="f-place-t">Three lanes: CPU crypto inside the lcore loop, lookaside crypto through a queue pair to a device and back, inline crypto inside the NIC.</title>
+        <text class="svg-label bold" x="10" y="22">CPU crypto</text>
+        <rect class="svg-box c4" x="120" y="8" width="90" height="30"/><text class="svg-label center small" x="165" y="23">NIC Rx</text>
+        <rect class="svg-box c1" x="250" y="8" width="250" height="30"/><text class="svg-label center small" x="375" y="23">lcore: parse | ENCRYPT (blocks) | route</text>
+        <rect class="svg-box c4" x="540" y="8" width="90" height="30"/><text class="svg-label center small" x="585" y="23">NIC Tx</text>
+        <path class="svg-arrow c3" d="M210,23 L246,23"/><path class="svg-arrow c3" d="M500,23 L536,23"/>
+
+        <text class="svg-label bold" x="10" y="100">Lookaside</text>
+        <rect class="svg-box c4" x="120" y="85" width="90" height="30"/><text class="svg-label center small" x="165" y="100">NIC Rx</text>
+        <rect class="svg-box c1" x="250" y="85" width="250" height="30"/><text class="svg-label center small" x="375" y="100">lcore: parse | enqueue ... dequeue | route</text>
+        <rect class="svg-box c4" x="540" y="85" width="90" height="30"/><text class="svg-label center small" x="585" y="100">NIC Tx</text>
+        <path class="svg-arrow c3" d="M210,100 L246,100"/><path class="svg-arrow c3" d="M500,100 L536,100"/>
+        <rect class="svg-box c5" x="270" y="140" width="80" height="26"/><text class="svg-label center small" x="310" y="153">qp request</text>
+        <rect class="svg-box c4" x="370" y="135" width="90" height="36"/><text class="svg-label center small bold" x="415" y="153">crypto device</text>
+        <rect class="svg-box c5" x="480" y="140" width="80" height="26"/><text class="svg-label center small" x="520" y="153">qp done</text>
+        <path class="svg-arrow c5" d="M300,115 L305,137"/><path class="svg-arrow c5" d="M350,153 L366,153"/><path class="svg-arrow c5" d="M460,153 L476,153"/><path class="svg-arrow c5" d="M510,138 L470,117"/>
+        <text class="svg-label small muted" x="580" y="157">async: the lcore</text><text class="svg-label small muted" x="580" y="171">does other work</text>
+
+        <text class="svg-label bold" x="10" y="222">Inline</text>
+        <rect class="svg-box c4" x="120" y="205" width="140" height="30"/><text class="svg-label center small" x="190" y="220">NIC Rx + DECRYPT</text>
+        <rect class="svg-box c1" x="300" y="205" width="150" height="30"/><text class="svg-label center small" x="375" y="220">lcore: parse | route</text>
+        <rect class="svg-box c4" x="490" y="205" width="140" height="30"/><text class="svg-label center small" x="560" y="220">NIC Tx + ENCRYPT</text>
+        <path class="svg-arrow c3" d="M260,220 L296,220"/><path class="svg-arrow c3" d="M450,220 L486,220"/>
+      </svg>
+      </div>
+      <figcaption><span class="fig-num"></span>The same job in three places. Lookaside adds a round trip through a queue pair but frees the lcore while the device works. This chapter is mostly about the middle lane.</figcaption>
+    </figure>
+
+    <p>The lookaside pattern is not special to crypto. ch27 applies exactly the same shape to compression, DMA, baseband and ML devices. If you know ethdev bursts from ch8, you already know most of it: the device has <span class="key-term">queue pairs</span> (one request ring, one completion ring) instead of Rx and Tx queues, and you push <span class="key-term">operations</span> instead of packets.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x">
+      <svg viewBox="0 0 720 150" role="img" aria-labelledby="f-life-t">
+        <title id="f-life-t">Cryptodev life cycle: discover, configure, queue pair setup, session create, start, enqueue and dequeue in a loop, stop, close.</title>
+        <rect class="svg-box c7" x="5" y="20" width="85" height="44"/><text class="svg-label center small bold" x="47" y="36">discover</text><text class="svg-label center small mono" x="47" y="52">info_get</text>
+        <rect class="svg-box c7" x="105" y="20" width="85" height="44"/><text class="svg-label center small bold" x="147" y="36">configure</text><text class="svg-label center small mono" x="147" y="52">nb_qps</text>
+        <rect class="svg-box c5" x="205" y="20" width="85" height="44"/><text class="svg-label center small bold" x="247" y="36">qp setup</text><text class="svg-label center small mono" x="247" y="52">nb_desc</text>
+        <rect class="svg-box c2" x="305" y="20" width="85" height="44"/><text class="svg-label center small bold" x="347" y="36">session</text><text class="svg-label center small mono" x="347" y="52">xforms+keys</text>
+        <rect class="svg-box c7" x="405" y="20" width="85" height="44"/><text class="svg-label center small bold" x="447" y="36">start</text>
+        <rect class="svg-box c1" x="505" y="10" width="110" height="64"/><text class="svg-label center small bold" x="560" y="30">fast path</text><text class="svg-label center small mono" x="560" y="46">enqueue_burst</text><text class="svg-label center small mono" x="560" y="62">dequeue_burst</text>
+        <rect class="svg-box c7" x="630" y="20" width="85" height="44"/><text class="svg-label center small bold" x="672" y="36">stop</text><text class="svg-label center small mono" x="672" y="52">close</text>
+        <path class="svg-arrow" d="M90,42 L101,42"/><path class="svg-arrow" d="M190,42 L201,42"/><path class="svg-arrow" d="M290,42 L301,42"/><path class="svg-arrow" d="M390,42 L401,42"/><path class="svg-arrow" d="M490,42 L501,42"/><path class="svg-arrow" d="M615,42 L626,42"/>
+        <path class="svg-arrow c1" d="M590,74 C600,110 520,110 530,76"/>
+        <text class="svg-label small muted" x="10" y="100">control path: once, slow, may allocate</text>
+        <text class="svg-label small muted" x="470" y="125">per burst: lock-free, no allocation</text>
+        <text class="svg-label small muted" x="10" y="120">sessions can also be created after start (one per SA or flow)</text>
+      </svg>
+      </div>
+      <figcaption><span class="fig-num"></span>The cryptodev life cycle. Everything left of "fast path" happens once; the loop on the right runs per burst. ch27's device classes follow the same order.</figcaption>
+    </figure>
+
+    <!-- ===================================================== 2 -->
+    <h2 id="caps"><span class="sec-num">2</span>Discovering devices and reading capabilities</h2>
+    <p>Crypto devices come from the same bus probing as ethdev ports (ch9): PCI devices are probed at <code>rte_eal_init()</code>, virtual ones come from <code>--vdev</code>. Each gets a small integer id. <code>rte_cryptodev_count()</code> tells you how many there are, <code>rte_cryptodev_get_dev_id("crypto_openssl0")</code> finds one by name, and <code>rte_cryptodev_info_get()</code> fills a <code>struct rte_cryptodev_info</code> with three things you always check:</p>
+    <ul>
+      <li><strong>Feature flags</strong> (<code>RTE_CRYPTODEV_FF_*</code>), a 64-bit mask: symmetric or asymmetric support, operation chaining, in-place and out-of-place scatter-gather, session-less ops, CPU crypto, raw data path, <code>rte_security</code>. <code>rte_cryptodev_get_feature_name()</code> turns one bit into a name.</li>
+      <li><strong>Capabilities</strong>: an array of <code>struct rte_cryptodev_capabilities</code>, one entry per algorithm, ending with an entry whose <code>op</code> is <code>RTE_CRYPTO_OP_TYPE_UNDEFINED</code>. A symmetric entry gives key, IV, digest and AAD sizes as <code>{min, max, increment}</code> ranges.</li>
+      <li><strong>Limits</strong>: <code>max_nb_queue_pairs</code>, <code>sym.max_nb_sessions</code> (0 means "no limit").</li>
+    </ul>
+    <p>Rather than walking the array yourself before each session, ask the targeted questions: <code>rte_cryptodev_sym_capability_get(dev, &amp;idx)</code> finds the entry for one algorithm and <code>rte_cryptodev_sym_capability_check_cipher/auth/aead()</code> checks exact sizes against its ranges. Here is the walk from <code>crypto_caps.c</code>:</p>
+
+    <div class="code-block">
+      <div class="code-head"><span class="file">code/crypto_caps.c</span><span class="lang">C</span></div>
+<pre data-lines data-start="{{EXCSTART crypto_caps.c|The capability array ends|AES-CBC with a 16-byte key}}"><code class="language-c">{{EXC crypto_caps.c|The capability array ends|rejected");}}</code></pre>
+    </div>
+
+    <h3 id="rsa-capa">Asymmetric limits are data: <code>struct rte_crypto_rsa_capa</code></h3>
+    <p>For asymmetric transforms the capability entry is <code>struct rte_cryptodev_asymmetric_xform_capability</code>: a transform type, an <code>op_types</code> bit mask (sign, verify, encrypt, decrypt, or key-exchange steps for DH) and a union whose member depends on the type. DPDK 26.11 added a dedicated member for RSA, <code>struct rte_crypto_rsa_capa</code> (in <span class="src-path">lib/cryptodev/rte_cryptodev.h</span>): the modulus length range <em>in bytes</em>, the supported padding schemes, the hash algorithms MGF1 may use for OAEP/PSS, and whether you may supply your own PSS salt. The program prints it so that the limits are something you read, not something you remember:</p>
+    <div class="code-block">
+      <div class="code-head"><span class="file">code/crypto_caps.c</span><span class="lang">C</span></div>
+<pre data-lines data-start="{{EXCSTART crypto_caps.c|case RTE_CRYPTO_ASYM_XFORM_RSA: {|break;}}"><code class="language-c">{{EXC crypto_caps.c|case RTE_CRYPTO_ASYM_XFORM_RSA: {|break;}}</code></pre>
+    </div>
+
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt (section 1)</span></div>
+<pre>{{OUT 1|rsa_capa|EdDSA|ENOTSUP|-95|feature flags|query AES-CBC|SYM_CPU_CRYPTO|rte_security context}}</pre>
+    </div>
+    <p class="output-caption">What to notice: <code>crypto_null</code> offers only the NULL cipher and NULL auth, so the AES-CBC query fails there. <code>crypto_openssl</code> lists 33 symmetric and 8 asymmetric entries. RSA moduli start at 30 bytes with no upper limit, all four paddings are supported, and <code>pss_explicit_salt</code> is false, so the PMD always picks the PSS salt itself. EdDSA <em>is listed</em>, but the session is refused with <code>-95</code> (<code>ENOTSUP</code>) because the driver guards it with <code>OPENSSL_VERSION_NUMBER &gt;= 0x30300000</code> and this machine has OpenSSL 3.0.13. Neither device has an <code>rte_security</code> context, CPU crypto or a raw data path.</p>
+
+    <div class="callout warning"><div class="callout-title">Capabilities are compiled, not probed</div><p>The asymmetric list of <code>crypto_openssl</code> is a static table in <span class="src-path">drivers/crypto/openssl/rte_openssl_pmd_ops.c</span> with <code>#if OPENSSL_VERSION_NUMBER</code> guards. With OpenSSL 3.0.13: ML-KEM and ML-DSA (post-quantum, need 3.5) are not listed at all; EdDSA is listed but session creation fails (needs 3.3); ECDSA is not advertised by this PMD at all. So "listed" is necessary but not sufficient: always check the return value of session creation too.</p></div>
+
+    <!-- ===================================================== 3 -->
+    <h2 id="async"><span class="sec-num">3</span>The asynchronous data path: queue pairs and operations</h2>
+    <p>A <span class="key-term">queue pair</span> (qp) is the channel between one lcore and the device: you configure how many with <code>rte_cryptodev_configure(dev, &amp;conf)</code> (<code>conf.nb_queue_pairs</code>) and size each one with <code>rte_cryptodev_queue_pair_setup(dev, qp, &amp;qp_conf, socket)</code> (<code>qp_conf.nb_descriptors</code>). Like an ethdev queue, a qp is not thread-safe: one lcore enqueues to it and one lcore dequeues from it. They may be <em>different</em> lcores, which makes a qp a natural hand-off point in a pipeline.</p>
+    <p>The unit of work is a <span class="key-term">crypto operation</span>, <code>struct rte_crypto_op</code>. It comes from a mempool made with <code>rte_crypto_op_pool_create(name, type, n, cache, priv_size, socket)</code>; each element is the op header, then a <code>struct rte_crypto_sym_op</code> (or asym op), then <code>priv_size</code> bytes of private space that is yours. The fast path is two calls you already know from ethdev:</p>
+<pre><code class="language-c">uint16_t n = rte_cryptodev_enqueue_burst(dev, qp, ops, nb);  /* how many were ACCEPTED */
+/* ... do other work: parse more packets, route, transmit ... */
+uint16_t k = rte_cryptodev_dequeue_burst(dev, qp, done, max);  /* finished ops, check op-&gt;status */</code></pre>
+    <p>Think of a restaurant: you hand order tickets to the kitchen through a window that holds a limited number of tickets. Handing over a ticket is not getting food. <strong>Enqueue returns how many tickets the window accepted</strong>; the rest are still in your hand and you must retry them later. Completions come back through the other side, possibly long after. With a hardware device, enqueue only writes descriptors and rings a doorbell. A software PMD such as <code>crypto_openssl</code> does the actual crypto <em>inside</em> <code>enqueue_burst()</code> and parks the finished ops in a ring, so dequeue always finds them on the first poll.</p>
+
+    <div class="widget" id="w-async">
+      <div class="widget-head"><span class="widget-title">Order tickets: enqueue, device, dequeue</span><span class="badge">interactive</span></div>
+      <div class="widget-body">
+        <div class="scroll-x"><svg viewBox="0 0 640 230" role="img" aria-label="An lcore enqueues crypto ops into a queue pair ring; a device processes them; the lcore dequeues completions"></svg></div>
+        <div class="stat-row">
+          <div class="stat"><div class="stat-label">offered</div><div class="stat-value" id="as-off">0</div></div>
+          <div class="stat"><div class="stat-label">accepted</div><div class="stat-value" id="as-acc">0</div></div>
+          <div class="stat"><div class="stat-label">refused (retry)</div><div class="stat-value" id="as-ref">0</div></div>
+          <div class="stat"><div class="stat-label">in flight</div><div class="stat-value"><span id="as-inf">0</span><span class="stat-unit" id="as-cap">/ 15</span></div></div>
+          <div class="stat"><div class="stat-label">dequeued</div><div class="stat-value" id="as-deq">0</div></div>
+        </div>
+      </div>
+      <div class="ctl-grid">
+        <label>burst <input type="range" id="as-burst" min="1" max="32" value="8"><output id="as-burst-o">8</output></label>
+        <label>nb_descriptors <input type="range" id="as-desc" min="4" max="32" step="4" value="16"><output id="as-desc-o">16</output></label>
+        <label>device speed <input type="range" id="as-rate" min="1" max="40" value="10"><output id="as-rate-o">10</output></label>
+        <label><input type="checkbox" id="as-sw"> software PMD (work done inside enqueue)</label>
+        <label><input type="checkbox" id="as-nodeq"> app forgets to dequeue</label>
+      </div>
+      <div class="w-out" id="as-log" aria-live="polite"></div>
+    </div>
+    <p>Things to try: make the burst bigger than the free room and watch <code>enqueue_burst()</code> return less than you offered. Tick "app forgets to dequeue": the ring fills and every enqueue returns 0, even though the device is idle. Note that on <code>crypto_openssl</code> and the other ring-based software PMDs a qp of N descriptors holds at most N&minus;1 ops, because it is an <code>rte_ring</code> created without <code>RING_F_EXACT_SZ</code> (one slot stays empty to tell "full" from "empty"). That is a property of those PMDs, not something the cryptodev API guarantees; the real run below shows 31 accepted out of 48 on a 32-descriptor qp.</p>
+
+    <h3 id="op-layout">What an op looks like in memory</h3>
+    <p>Ops do not carry keys. The <span class="key-term">session</span> (next section) carries everything that is the same for every packet of a flow; the op carries only what changes per packet: which mbuf, which byte ranges, which IV, where the digest goes. By convention the per-packet IV lives in the op's private area, straight after the sym op. Its offset, measured from the start of the op, is the same constant everywhere:</p>
+<pre><code class="language-c">#define IV_OFFSET (sizeof(struct rte_crypto_op) + sizeof(struct rte_crypto_sym_op))
+uint8_t *iv = rte_crypto_op_ctod_offset(op, uint8_t *, IV_OFFSET);  /* "crypto op to data" */</code></pre>
+
+    <figure class="diagram">
+      <div class="scroll-x">
+      <svg viewBox="0 0 720 210" role="img" aria-labelledby="f-op-t">
+        <title id="f-op-t">Memory layout of a symmetric crypto op from the op pool: op header, sym op with pointers to the mbuf and session, private area holding the IV. The mbuf holds data and digest room. The session holds the key schedule.</title>
+        <rect class="svg-box c3" x="10" y="20" width="150" height="40"/><text class="svg-label center small bold" x="85" y="36">struct rte_crypto_op</text><text class="svg-label center small" x="85" y="51">type, status, sess_type</text>
+        <rect class="svg-box c3" x="10" y="60" width="150" height="70"/><text class="svg-label center small bold" x="85" y="76">struct rte_crypto_sym_op</text><text class="svg-label center small mono" x="85" y="92">m_src, m_dst</text><text class="svg-label center small mono" x="85" y="106">session</text><text class="svg-label center small mono" x="85" y="120">cipher, auth, digest</text>
+        <rect class="svg-box c2" x="10" y="130" width="150" height="34"/><text class="svg-label center small bold" x="85" y="146">private area: IV</text><text class="svg-label center small mono" x="85" y="159">at IV_OFFSET</text>
+        <text class="svg-label small muted" x="10" y="186">one mempool element (priv_size = 16 here)</text>
+
+        <rect class="svg-box c7" x="300" y="20" width="100" height="40"/><text class="svg-label center small" x="350" y="40">headroom</text>
+        <rect class="svg-box c3" x="400" y="20" width="200" height="40"/><text class="svg-label center small" x="500" y="35">data: plaintext / ciphertext</text><text class="svg-label center small mono" x="500" y="50">cipher.data.offset/length</text>
+        <rect class="svg-box c4" x="600" y="20" width="80" height="40"/><text class="svg-label center small" x="640" y="35">digest</text><text class="svg-label center small mono" x="640" y="50">.digest</text>
+        <text class="svg-label small muted" x="300" y="78">mbuf (m_src): in-place result unless m_dst is set</text>
+
+        <rect class="svg-box c5" x="300" y="120" width="300" height="60"/><text class="svg-label center small bold" x="450" y="138">session (opaque void *)</text><text class="svg-label center small" x="450" y="154">algorithms, AES key schedule, HMAC ipad/opad state</text><text class="svg-label center small" x="450" y="169">created once, shared by many ops</text>
+        <path class="svg-arrow c3" d="M160,92 C230,92 240,50 296,45"/>
+        <path class="svg-arrow c5" d="M160,106 C230,110 240,150 296,150"/>
+      </svg>
+      </div>
+      <figcaption><span class="fig-num"></span>A symmetric op and what it points at. The IV is copied into every op because it must differ per packet; the key never is.</figcaption>
+    </figure>
+
+    <!-- ===================================================== 4 -->
+    <h2 id="sessions"><span class="sec-num">4</span>Sessions and transforms</h2>
+    <p>A <span class="key-term">transform</span> (<code>struct rte_crypto_sym_xform</code>) describes one step: <code>type</code> is <code>CIPHER</code>, <code>AUTH</code> or <code>AEAD</code>, and the matching union member gives the operation (encrypt/decrypt, generate/verify), the algorithm, the key, the IV location and the digest length. Transforms form a linked list through <code>next</code>, and <strong>the list order is the processing order</strong>. You pass the head of the list to:</p>
+<pre><code class="language-c">struct rte_mempool *mp = rte_cryptodev_sym_session_pool_create("sess", nb_sessions,
+        rte_cryptodev_sym_get_private_session_size(dev), cache, user_data_size, socket);
+void *sess = rte_cryptodev_sym_session_create(dev, &amp;xform_head, mp);   /* NULL + rte_errno on failure */
+rte_crypto_op_attach_sym_session(op, sess);                                /* per op */
+rte_cryptodev_sym_session_free(dev, sess);                                 /* when the SA dies */</code></pre>
+    <p>This one-call, one-pool form has existed since DPDK 22.11. Older blog posts show <code>rte_cryptodev_sym_session_init()</code> and two mempools; that API is gone. A session is opaque (<code>void *</code>), bound to the driver of <code>dev</code>, and is where the expensive setup happens once: expanding the AES key schedule, precomputing the HMAC inner and outer pad states. That is the reason for the split.</p>
+
+    <div class="widget" id="w-sess">
+      <div class="widget-head"><span class="widget-title">One session, many ops: which bytes does each op cover?</span><span class="badge">interactive</span></div>
+      <div class="widget-body">
+        <div class="scroll-x"><svg viewBox="0 0 640 300" role="img" aria-label="A session card shared by three op cards, and the mbuf bytes covered by the selected op's cipher range, auth range and digest"></svg></div>
+      </div>
+      <div class="ctl-grid">
+        <label>cipher.offset <input type="range" id="ss-co" min="0" max="80" value="0"><output id="ss-co-o">0</output></label>
+        <label>cipher.length <input type="range" id="ss-cl" min="0" max="84" value="64"><output id="ss-cl-o">64</output></label>
+        <label>auth.offset <input type="range" id="ss-ao" min="0" max="80" value="0"><output id="ss-ao-o">0</output></label>
+        <label>auth.length <input type="range" id="ss-al" min="0" max="84" value="64"><output id="ss-al-o">64</output></label>
+        <label>digest at <input type="range" id="ss-do" min="0" max="64" value="64"><output id="ss-do-o">64</output></label>
+        <button class="btn small" type="button" id="ss-reset">real layout</button>
+      </div>
+      <div class="hexline" id="ss-hex">Hover or tap a byte.</div>
+      <div class="w-out" id="ss-out" aria-live="polite"></div>
+    </div>
+    <p>Click an op card: the session card stays the same, only the IV and the mbuf change. The bytes in the strip are the real ones from <code>aes_cbc_hmac</code> (section 5) for op 0: 64 bytes of ciphertext followed by the 20-byte HMAC. Move the sliders and the widget tells you what the PMD would do with your ranges.</p>
+
+    <!-- ===================================================== 5 -->
+    <h2 id="chain"><span class="sec-num">5</span>A chained session: AES-CBC + HMAC-SHA1, encrypt-then-MAC</h2>
+    <p>IPsec ESP with AES-CBC and HMAC-SHA1 does two things to every outbound packet: encrypt it, then compute an HMAC over the ciphertext (<span class="key-term">encrypt-then-MAC</span>). Inbound it does the reverse: verify the HMAC, then decrypt. The order is a matter of protocol semantics: the MAC covers the ciphertext, so it must be checked on the ciphertext before that is turned back into plaintext. It does <em>not</em> mean the device saves the decryption work on a forged packet. Cryptodev runs the whole chain, and whether a PMD skips the cipher step after a failed verify is up to the PMD: <code>crypto_openssl</code>'s <code>process_op()</code> calls the auth step and then always calls the cipher step; a failed verify only sets the op status to <code>AUTH_FAILED</code>. In cryptodev that is a chain of two transforms, and the device must advertise <code>RTE_CRYPTODEV_FF_SYM_OPERATION_CHAINING</code>. Build some chains yourself before reading the code:</p>
+
+    <div class="widget" id="w-chain">
+      <div class="widget-head"><span class="widget-title">Transform chain builder</span><span class="badge">interactive</span></div>
+      <div class="chip-row" id="ch-palette">
+        <button class="btn small" type="button" data-x="CE">+ CIPHER encrypt</button>
+        <button class="btn small" type="button" data-x="CD">+ CIPHER decrypt</button>
+        <button class="btn small" type="button" data-x="AG">+ AUTH generate</button>
+        <button class="btn small" type="button" data-x="AV">+ AUTH verify</button>
+        <button class="btn small" type="button" data-x="EE">+ AEAD encrypt</button>
+        <button class="btn small" type="button" data-x="ED">+ AEAD decrypt</button>
+        <button class="btn small" type="button" id="ch-swap">swap order</button>
+        <button class="btn small" type="button" id="ch-clear">clear</button>
+      </div>
+      <div class="widget-body">
+        <div class="scroll-x"><svg viewBox="0 0 640 150" role="img" aria-label="Data flowing through the transforms of the chain"></svg></div>
+      </div>
+      <div class="w-out" id="ch-out" aria-live="polite"></div>
+      <pre class="gen" data-nocopy><code class="language-c" id="ch-code"></code></pre>
+    </div>
+
+    <h3 id="chain-code">The program</h3>
+    <p><code>aes_cbc_hmac.c</code> runs the whole life cycle once. Setup first: configure one queue pair, create the session pool with the driver's private size, set up the qp, add an enqueue callback (more on that in section 8), start, and create the mbuf and op pools. The <code>16</code> passed as <code>priv_size</code> to <code>rte_crypto_op_pool_create()</code> is the room for the IV.</p>
+    <div class="code-block">
+      <div class="code-head"><span class="file">code/aes_cbc_hmac.c</span><span class="lang">C</span></div>
+<pre data-lines data-start="{{EXCSTART aes_cbc_hmac.c|/* 1. configure|pool create failed}}"><code class="language-c">{{EXC aes_cbc_hmac.c|/* 1. configure|pool create failed}}</code></pre>
+    </div>
+    <p>Then the outbound session (zero every transform before filling it: new fields appear between releases and garbage in them is undefined behaviour) and one op over a 64-byte buffer with 20 bytes of room for the digest behind it:</p>
+    <div class="code-block">
+      <div class="code-head"><span class="file">code/aes_cbc_hmac.c</span><span class="lang">C</span></div>
+<pre data-lines data-hl="152,166,179-187" data-start="{{EXCSTART aes_cbc_hmac.c|/* 5. outbound session|rte_pktmbuf_iova_offset(m, DATA_LEN);}}"><code class="language-c">{{EXC aes_cbc_hmac.c|/* 5. outbound session|rte_pktmbuf_iova_offset(m, DATA_LEN);}}</code></pre>
+    </div>
+    <p>The inbound session reverses the chain (<code>AUTH VERIFY</code> first, then <code>CIPHER DECRYPT</code>) and is used out of place: <code>op-&gt;sym-&gt;m_dst</code> points at a second mbuf, so the plaintext lands there and the ciphertext stays untouched. For <code>VERIFY</code>, <code>auth.digest.data</code> points at the digest that <em>arrived</em>; the PMD compares and sets <code>op-&gt;status</code>. The second round flips one bit of the ciphertext first.</p>
+
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt (section 2)</span></div>
+<pre>{{OUT 2|ciphertext:|hmac-sha1:|AUTH_FAILED|openssl enc|openssl dgst|enq callback}}</pre>
+    </div>
+    <p class="output-caption">The ciphertext and the HMAC are byte-identical to what the <code>openssl</code> command line computes independently. "dequeued after 0 empty polls": the software PMD finished the work during enqueue. One flipped bit gives <code>AUTH_FAILED</code>, and then the contents of <code>m_dst</code> are undefined: drop the packet.</p>
+
+    <!-- ===================================================== 6 -->
+    <h2 id="aead"><span class="sec-num">6</span>AEAD: AES-GCM, op status and back-pressure</h2>
+    <p>An <span class="key-term">AEAD</span> algorithm (authenticated encryption with associated data) such as AES-GCM, AES-CCM or ChaCha20-Poly1305 does both jobs in one pass, so it is a single <code>RTE_CRYPTO_SYM_XFORM_AEAD</code> transform with <code>next == NULL</code>. Besides the payload it authenticates (but does not encrypt) some extra bytes, the <span class="key-term">AAD</span> (additional authenticated data). In ESP the AAD is the SPI and sequence number: readable on the wire, but tamper-proof. Three buffers, three different places:</p>
+
+    <figure class="diagram">
+      <div class="scroll-x">
+      <svg viewBox="0 0 720 170" role="img" aria-labelledby="f-gcm-t">
+        <title id="f-gcm-t">Where AES-GCM inputs live: the 12-byte IV in the op private area, the AAD in an application buffer pointed to by aead.aad.data, and the 16-byte tag right after the ciphertext in the mbuf.</title>
+        <rect class="svg-box c3" x="10" y="20" width="120" height="30"/><text class="svg-label center small" x="70" y="35">op + sym op</text>
+        <rect class="svg-box c2" x="130" y="20" width="110" height="30"/><text class="svg-label center small mono" x="185" y="35">IV (12 B)</text>
+        <text class="svg-label small muted" x="10" y="68">aead.iv.offset = IV_OFFSET (in the xform)</text>
+        <rect class="svg-box c5" x="300" y="20" width="140" height="30"/><text class="svg-label center small mono" x="370" y="35">AAD (20 B)</text>
+        <text class="svg-label small muted" x="450" y="32">any memory you own: aead.aad.data</text>
+        <text class="svg-label small muted" x="450" y="46">and aead.aad.phys_addr (IOVA for HW)</text>
+        <rect class="svg-box c7" x="10" y="110" width="60" height="34"/><text class="svg-label center small" x="40" y="127">headroom</text>
+        <rect class="svg-box c3" x="70" y="110" width="400" height="34"/><text class="svg-label center small" x="270" y="127">aead.data.offset .. +length: plaintext in, ciphertext out (60 B)</text>
+        <rect class="svg-box c4" x="470" y="110" width="110" height="34"/><text class="svg-label center small mono" x="525" y="127">tag (16 B)</text>
+        <text class="svg-label small muted" x="590" y="124">aead.digest.data</text><text class="svg-label small muted" x="590" y="138">+ phys_addr</text>
+        <path class="svg-arrow c5 dashed" d="M370,52 L300,108"/>
+        <text class="svg-label small muted" x="10" y="164">mbuf m_src: the tag is written (encrypt) or read and checked (decrypt)</text>
+      </svg>
+      </div>
+      <figcaption><span class="fig-num"></span>AES-GCM inputs. The tag must sit in memory the device can write (encrypt) or read (decrypt); putting it straight after the data, inside the mbuf, is the usual choice.</figcaption>
+    </figure>
+
+    <div class="code-block">
+      <div class="code-head"><span class="file">code/aes_gcm.c</span><span class="lang">C</span></div>
+<pre data-lines data-start="{{EXCSTART aes_gcm.c|/* Build one AEAD op|return op;}}"><code class="language-c">{{EXC aes_gcm.c|/* Build one AEAD op|return op;}}</code></pre>
+    </div>
+    <p>The program encrypts the published NIST GCM test case 4, decrypts it back, then tampers with the ciphertext and with the AAD. Every finished op carries an <span class="key-term">op status</span>:</p>
+    <div class="table-wrap">
+      <table class="compact">
+        <thead><tr><th>op-&gt;status</th><th>Value</th><th>Meaning</th></tr></thead>
+        <tbody>
+          <tr><td><code>RTE_CRYPTO_OP_STATUS_SUCCESS</code></td><td class="num">0</td><td>done, result valid</td></tr>
+          <tr><td><code>RTE_CRYPTO_OP_STATUS_NOT_PROCESSED</code></td><td class="num">1</td><td>set by <code>rte_crypto_op_alloc()</code>; still seen if the device never touched the op</td></tr>
+          <tr><td><code>RTE_CRYPTO_OP_STATUS_AUTH_FAILED</code></td><td class="num">2</td><td>digest/tag check failed: tampered or wrong key. Drop the packet.</td></tr>
+          <tr><td><code>RTE_CRYPTO_OP_STATUS_INVALID_SESSION</code></td><td class="num">3</td><td>session not valid for this device</td></tr>
+          <tr><td><code>RTE_CRYPTO_OP_STATUS_INVALID_ARGS</code></td><td class="num">4</td><td>bad offsets, lengths or pointers</td></tr>
+          <tr><td><code>RTE_CRYPTO_OP_STATUS_ERROR</code></td><td class="num">5</td><td>anything else</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3 id="partial">Partial enqueue, and a trap in the software PMD</h3>
+    <p>Step 4 of the program offers 48 ops to a queue pair with 32 descriptors and does not dequeue. Then it does what a correct application does: dequeue to make room and retry from the first refused op. It also checks every packet against a reference encryption done one at a time:</p>
+    <div class="code-block">
+      <div class="code-head"><span class="file">code/aes_gcm.c</span><span class="lang">C</span></div>
+<pre data-lines data-start="{{EXCSTART aes_gcm.c|uint16_t acc = rte_cryptodev_enqueue_burst|rounds++;}}"><code class="language-c">{{EXC aes_gcm.c|uint16_t acc = rte_cryptodev_enqueue_burst|rounds++;}}</code></pre>
+    </div>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt (section 3)</span></div>
+<pre>{{OUT 3|matches NIST|AUTH_FAILED|accepted 31|WRONG|Operation not supported|RAW_DP|stats:}}</pre>
+    </div>
+    <p class="output-caption">GCM output matches NIST test case 4. Both tampering tests give status 2 (<code>AUTH_FAILED</code>), because the AAD is authenticated too. The 32-descriptor qp accepted <strong>31</strong>. And op 31, the first refused one, came back with status <code>SUCCESS</code> but the <strong>wrong</strong> ciphertext and tag.</p>
+    <div class="callout pitfall"><div class="callout-title">Pitfall: the refused op was already encrypted</div><p>In <span class="src-path">drivers/crypto/openssl/rte_openssl_pmd.c</span>, <code>process_op()</code> first does the crypto in place, then tries <code>rte_ring_enqueue()</code> into the completion ring. When that ring is full the op is "refused" although its buffer was already encrypted. The retry encrypts it again, so the packet is garbage while its status says <code>SUCCESS</code>. (GCM's CTR mode XORs the same keystream on every in-place pass, so two passes give back the plaintext and three passes give the correct ciphertext by accident.) Also, the PMD's <code>enqueued_count</code> statistic is only updated when a whole burst is accepted, so the stats line undercounts. The robust pattern works on every PMD: <strong>count your in-flight ops and never offer more than <code>nb_descriptors - 1 - inflight</code></strong>. Exercise 2 does exactly that.</p></div>
+    <p>Step 5 asks for synchronous <span class="key-term">CPU crypto</span> on the same session with <code>rte_cryptodev_sym_cpu_crypto_process()</code>. It needs <code>RTE_CRYPTODEV_FF_SYM_CPU_CRYPTO</code>, which only the <code>ipsec_mb</code> PMDs (aesni_mb, aesni_gcm) advertise, and those are not built here: the call reports status 95 (<code>ENOTSUP</code>) and processes nothing. Step 6 asks for the raw data path (section 8) the same way: <code>crypto_openssl</code> does not set <code>FF_SYM_RAW_DP</code>, so both <code>rte_cryptodev_get_raw_dp_ctx_size()</code> and <code>rte_cryptodev_configure_raw_dp_ctx()</code> return -95.</p>
+
+    <!-- ===================================================== 7 -->
+    <h2 id="asym"><span class="sec-num">7</span>Asymmetric crypto: big numbers through the same queue pair</h2>
+    <p>Public-key operations (RSA, Diffie-Hellman, DSA, elliptic curves) use the same device, the same queue pairs and the same enqueue/dequeue, with op type <code>RTE_CRYPTO_OP_TYPE_ASYMMETRIC</code>. The core of RSA and DH is <span class="key-term">modular exponentiation</span>, b<sup>e</sup> mod n. Numbers are big-endian byte strings described by <code>rte_crypto_uint</code>, which is <code>{ uint8_t *data; rte_iova_t iova; size_t length; }</code>. Three differences from the symmetric API catch people out:</p>
+    <ul>
+      <li>The asym session pool is <code>rte_cryptodev_asym_session_pool_create(name, n, cache, user_data_size, socket)</code>: no element size, the library computes it.</li>
+      <li><code>rte_cryptodev_asym_session_create(dev, &amp;xform, pool, &amp;sess)</code> returns an <code>int</code> and gives the session back through a <code>void **</code>.</li>
+      <li>Because <code>iova</code> sits between <code>data</code> and <code>length</code>, the positional initialiser <code>{buf, len}</code> puts the length into <code>iova</code> and leaves <code>length = 0</code>. Use designated initialisers, always.</li>
+    </ul>
+    <div class="code-block">
+      <div class="code-head"><span class="file">code/asym_modexp.c</span><span class="lang">C</span></div>
+<pre data-lines data-start="{{EXCSTART asym_modexp.c|/* ---- modular exponentiation|op = run_one(dev, op);}}"><code class="language-c">{{EXC asym_modexp.c|/* ---- modular exponentiation|op = run_one(dev, op);}}</code></pre>
+    </div>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt (section 4)</span></div>
+<pre>{{OUT 4|b\^e mod n|b\^-1 mod n|0x614b|positional|status=5}}</pre>
+    </div>
+    <p class="output-caption">Both results match Python's <code>pow()</code>. The positional-initialiser bug is accepted at session creation (the device cannot know your intent) and fails only on the data path, with status 5 (<code>ERROR</code>). <code>gcc -Wextra</code> warns about it at compile time ("missing initializer for field 'length'"), which is one more reason to build with <code>-Wextra</code>.</p>
+    <div class="callout note"><div class="callout-title">RSA with the 26.11 capability</div><p>For RSA the op also says which padding to use (<code>rte_crypto_rsa_padding</code>: NONE, PKCS1_5, OAEP, PSS) and, for OAEP and PSS, which MGF1 hash. Check them against <code>rsa_capa.pad_types</code> and <code>rsa_capa.mgf1_hash_algos</code> first. On this PMD <code>pss_explicit_salt</code> is false, so a PSS signature always uses a salt the PMD generates; passing your own <code>pss_salt</code> is not supported. Exercise 5 asks you to run an RSA-PSS operation within these limits.</p></div>
+
+    <!-- ===================================================== 8 -->
+    <h2 id="perf"><span class="sec-num">8</span>How fast? test-crypto-perf, the scheduler, and the other data paths</h2>
+    <p><code>dpdk-test-crypto-perf</code> is the standard benchmark. It creates one session, a pool of mbufs and ops, and pushes <code>--total-ops</code> operations per buffer size through one queue pair per worker lcore. The run below sweeps four buffer sizes, five times each; the chart shows the medians with min..max whiskers. These are software numbers from one core of a shared VM, not hardware numbers.</p>
+
+    <div class="widget" id="w-perf">
+      <div class="widget-head"><span class="widget-title">Measured throughput vs buffer size (crypto_openssl, 1 lcore)</span><span class="badge">chart</span></div>
+      <div class="widget-body">
+        <div class="scroll-x"><svg viewBox="0 0 640 260" class="narrow" role="img" aria-label="Bar chart of measured throughput for AES-CBC plus HMAC-SHA1 and AES-GCM at 64, 256, 1024 and 2048 byte buffers"></svg></div>
+      </div>
+      <div class="chip-row">
+        <button class="btn small on" type="button" data-metric="gbps">Gbit/s</button>
+        <button class="btn small" type="button" data-metric="mops">Mops/s</button>
+        <button class="btn small" type="button" data-metric="cycles">cycles/buffer</button>
+      </div>
+      <div class="w-out" id="pf-out"></div>
+    </div>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt (section 5a)</span></div>
+<pre>{{OUT 5a|^AES-128}}</pre>
+    </div>
+    <p class="output-caption">AES-GCM is 4 to 10 times faster than CBC + HMAC-SHA1 here: it is a single pass, and OpenSSL uses the AES-NI and carry-less multiply instructions for both halves. CBC encryption is inherently serial and SHA-1 adds a second pass. Small buffers pay a fixed per-op cost (about 1,900 cycles for CBC+HMAC, 450 for GCM), which is why Mops/s drops only 8 to 22% from 64 to 256 bytes while the bytes per op grow four times.</p>
+
+    <h3 id="scheduler">crypto_scheduler: one device in front of many</h3>
+    <p><code>crypto_scheduler</code> is a virtual cryptodev whose "hardware" is a set of worker cryptodevs. You create sessions and enqueue ops on the scheduler; it creates matching sessions on every worker and distributes the ops. Modes (see <span class="src-path">doc/guides/cryptodevs/scheduler.rst</span>): <code>round-robin</code>; <code>packet-size-distr</code> (ops at or above a power-of-two threshold go to the primary worker, smaller ones to the secondary, for example big ones to hardware, small ones to software); <code>fail-over</code> (secondary only when the primary refuses); <code>multi-core</code> (worker lcores and rings, so software crypto scales across cores). The devarg string sets everything: <code>crypto_scheduler0,worker=crypto_null0,worker=crypto_null1,mode=round-robin</code>, and <code>mode_param=threshold:512</code> for packet-size-distr.</p>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt (section 5b)</span></div>
+<pre>{{OUT 5b|^crypto_scheduler \(|^crypto_null alone|Scheduling mode}}</pre>
+    </div>
+    <p class="output-caption">On the same lcore the scheduler costs about 6 extra cycles per op (15 vs 9) on top of <code>crypto_null</code>: round-robin over two workers that live on the same core gains nothing. The scheduler pays off when the workers are separate hardware queues or, in multi-core mode, separate lcores.</p>
+
+    <h3 id="other-paths">Raw data path, CPU crypto and callbacks</h3>
+    <ul>
+      <li><strong>Raw data path</strong> (<code>rte_cryptodev_get_raw_dp_ctx_size()</code>, <code>rte_cryptodev_configure_raw_dp_ctx()</code>, then <code>rte_cryptodev_raw_enqueue_burst()</code>/<code>raw_dequeue_burst()</code>, feature <code>FF_SYM_RAW_DP</code>): describes buffers with plain vectors (<code>struct rte_crypto_sym_vec</code>) instead of mbufs and ops. <span class="src-path">doc/guides/prog_guide/cryptodev_lib.rst</span> says it is meant for external libraries and applications whose data path does not use DPDK structures such as <code>rte_mbuf</code> and <code>rte_crypto_op</code>; in the DPDK tree only <span class="src-path">app/test</span> uses it. Only some hardware PMDs (QAT, cnxk, dpaa_sec, dpaa2_sec) set the flag. The two <em>setup</em> calls check it and return <code>-ENOTSUP</code>: step 6 of <code>aes_gcm</code> (section 6) shows both returning -95 on <code>crypto_openssl</code>. The enqueue/dequeue calls themselves do no checks; <code>rte_cryptodev_raw_enqueue_burst()</code> just jumps through the function pointers in the context (<span class="src-path">lib/cryptodev/rte_cryptodev.c</span>), so it must only be called with a context that <code>configure_raw_dp_ctx()</code> filled successfully.</li>
+      <li><strong>CPU crypto</strong> (<code>rte_cryptodev_sym_cpu_crypto_process()</code>, <code>FF_SYM_CPU_CRYPTO</code>): synchronous, no queue pair, used by lib/ipsec's <code>RTE_SECURITY_ACTION_TYPE_CPU_CRYPTO</code> sessions. Section 6 showed the <code>ENOTSUP</code> answer from <code>crypto_openssl</code>.</li>
+      <li><strong>Callbacks</strong>: <code>rte_cryptodev_add_enq_callback(dev, qp, fn, arg)</code> (and <code>add_deq_callback</code>) runs your function on every burst, before the PMD sees it, under RCU protection (<code>RTE_CRYPTO_CALLBACKS</code> is on in the default build). Add callbacks after <code>rte_cryptodev_configure()</code>, which resets the list. <code>aes_cbc_hmac.c</code> uses one to count ops: "enq callback counted 3 ops".</li>
+    </ul>
+
+    <!-- ===================================================== 9 -->
+    <h2 id="security"><span class="sec-num">9</span>rte_security: offloading the protocol, not just the math</h2>
+    <p>Cryptodev does the cryptographic arithmetic. A protocol such as IPsec ESP needs much more: headers, sequence numbers, padding, anti-replay checks, tunnel encapsulation. <code>rte_security</code> (<span class="src-path">lib/security/rte_security.h</span>) is the layer that lets a device do some or all of that protocol work too. You get a security context from a device, <code>rte_cryptodev_get_sec_ctx(dev)</code> or <code>rte_eth_dev_get_sec_ctx(port)</code>, check <code>rte_security_capabilities_get(ctx)</code>, and create a session with <code>rte_security_session_create(ctx, &amp;conf, mp)</code>. The <code>conf</code> names a protocol (IPsec, MACsec, PDCP, DOCSIS, TLS record), the protocol parameters (for IPsec: SPI, salt, direction, tunnel or transport, options) and reuses the ordinary <code>rte_crypto_sym_xform</code> chain. The key field is the <span class="key-term">action type</span>: who does what.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x">
+      <svg viewBox="0 0 720 280" role="img" aria-labelledby="f-act-t">
+        <title id="f-act-t">For each rte_security action type, which component does the protocol processing and which does the crypto: application or library, NIC inline, or lookaside accelerator.</title>
+        <text class="svg-label bold small" x="10" y="20">action type</text>
+        <text class="svg-label bold small center" x="330" y="20">app / lib/ipsec (CPU)</text>
+        <text class="svg-label bold small center" x="490" y="20">NIC (inline)</text>
+        <text class="svg-label bold small center" x="640" y="20">crypto device</text>
+        <line class="svg-grid" x1="250" y1="28" x2="250" y2="270"/><line class="svg-grid" x1="410" y1="28" x2="410" y2="270"/><line class="svg-grid" x1="570" y1="28" x2="570" y2="270"/>
+        <text class="svg-label small mono" x="10" y="55">NONE</text>
+        <rect class="svg-box c1" x="260" y="40" width="140" height="26"/><text class="svg-label center small" x="330" y="53">protocol</text>
+        <rect class="svg-box c4" x="580" y="40" width="130" height="26"/><text class="svg-label center small" x="645" y="53">crypto (cryptodev op)</text>
+        <text class="svg-label small mono" x="10" y="105">CPU_CRYPTO</text>
+        <rect class="svg-box c1" x="260" y="90" width="140" height="26"/><text class="svg-label center small" x="330" y="103">protocol + crypto</text>
+        <text class="svg-label small muted" x="420" y="103">synchronous, no qp</text>
+        <text class="svg-label small mono" x="10" y="155">INLINE_CRYPTO</text>
+        <rect class="svg-box c1" x="260" y="140" width="140" height="26"/><text class="svg-label center small" x="330" y="153">protocol</text>
+        <rect class="svg-box c6" x="420" y="140" width="140" height="26"/><text class="svg-label center small" x="490" y="153">crypto on Rx/Tx</text>
+        <text class="svg-label small mono" x="10" y="205">INLINE_PROTOCOL</text>
+        <rect class="svg-box c6" x="420" y="190" width="140" height="26"/><text class="svg-label center small" x="490" y="203">protocol + crypto</text>
+        <text class="svg-label small muted" x="260" y="203">app sees plain packets</text>
+        <text class="svg-label small mono" x="10" y="255">LOOKASIDE_PROTOCOL</text>
+        <rect class="svg-box c1" x="260" y="240" width="140" height="26"/><text class="svg-label center small" x="330" y="253">enqueue / dequeue</text>
+        <rect class="svg-box c4" x="580" y="240" width="130" height="26"/><text class="svg-label center small" x="645" y="253">protocol + crypto</text>
+      </svg>
+      </div>
+      <figcaption><span class="fig-num"></span>The five values of <code>enum rte_security_session_action_type</code>. Moving down the table moves work off the CPU, but needs more capable hardware.</figcaption>
+    </figure>
+    <ul>
+      <li><code>NONE</code>: plain cryptodev. The application, or lib/ipsec, builds ESP itself. This is the only mode that runs on any cryptodev, and it is what section 10 runs.</li>
+      <li><code>CPU_CRYPTO</code>: like NONE, but the crypto is a synchronous call on the lcore (<code>rte_cryptodev_sym_cpu_crypto_process</code>).</li>
+      <li><code>INLINE_CRYPTO</code>: the NIC encrypts on Tx and decrypts on Rx. Ingress traffic is steered to the SA with an <code>rte_flow</code> rule using <code>RTE_FLOW_ACTION_TYPE_SECURITY</code> (ch20); egress packets are marked with <code>rte_security_set_pkt_metadata()</code> and <code>RTE_MBUF_F_TX_SEC_OFFLOAD</code>; received ones carry <code>RTE_MBUF_F_RX_SEC_OFFLOAD</code> (and <code>_FAILED</code>).</li>
+      <li><code>INLINE_PROTOCOL</code>: the NIC also adds and removes the ESP headers, counts sequence numbers and checks replay.</li>
+      <li><code>LOOKASIDE_PROTOCOL</code>: a crypto accelerator does the whole ESP (or PDCP, TLS record) transform on an op: <code>rte_security_attach_session(op, sess)</code>, then the usual enqueue and dequeue.</li>
+    </ul>
+    <div class="callout note"><div class="callout-title">Nothing to run here, and that is the lesson</div><p>No PMD built on this machine has a security context: <code>crypto_caps</code> printed "rte_security context: NULL" for both devices. Inline and lookaside-protocol modes need hardware such as Intel ixgbe/iavf (inline crypto), NVIDIA mlx5, Marvell cnxk or NXP dpaa2. On real hardware, check <code>rte_security_capabilities_get()</code> exactly as you check cryptodev capabilities. <code>crypto_scheduler</code> forwards security sessions to its workers if they have one.</p></div>
+
+    <!-- ===================================================== 10 -->
+    <h2 id="ipsec"><span class="sec-num">10</span>lib/ipsec: building a real ESP tunnel</h2>
+    <p>lib/ipsec (<span class="src-path">lib/ipsec/rte_ipsec.h</span>) implements the ESP protocol on top of any action type. It works on bursts of mbufs and is what <code>examples/ipsec-secgw</code> uses. Its objects:</p>
+    <ul>
+      <li>A <span class="key-term">Security Association</span> (SA), <code>struct rte_ipsec_sa</code>: the state of one direction of one tunnel. You describe it with <code>struct rte_ipsec_sa_prm</code> (an <code>rte_security_ipsec_xform</code> with SPI, salt, direction, mode, replay window, plus the crypto transform and, for tunnel mode, an outer header template), ask <code>rte_ipsec_sa_size(&amp;prm)</code> how big it is (the replay window makes it vary), allocate it, and call <code>rte_ipsec_sa_init()</code>.</li>
+      <li>An <code>struct rte_ipsec_session</code>: SA + action type + the cryptodev (or security) session. <code>rte_ipsec_session_prepare()</code> selects the right prepare/process functions for this SA type and stores a back-pointer in the crypto session's opaque data.</li>
+    </ul>
+    <p>For outbound SAs lib/ipsec insists on the chain <code>CIPHER</code> then <code>AUTH</code>; for inbound, <code>AUTH</code> then <code>CIPHER</code>; or a single AEAD; or a single <code>AUTH</code> transform with <code>RTE_CRYPTO_AUTH_AES_GMAC</code> (ESP with null encryption and GMAC integrity, RFC 4543). Anything else is <code>-EINVAL</code> from <span class="src-path">lib/ipsec/sa.c</span> (try it in the chain builder above). Here is how <code>ipsec_esp.c</code> creates an SA:</p>
+    <div class="code-block">
+      <div class="code-head"><span class="file">code/ipsec_esp.c</span><span class="lang">C</span></div>
+<pre data-lines data-start="{{EXCSTART ipsec_esp.c|memset(&prm, 0, sizeof(prm));|return rte_ipsec_session_prepare(ss);}}"><code class="language-c">{{EXC ipsec_esp.c|memset(&prm, 0, sizeof(prm));|return rte_ipsec_session_prepare(ss);}}</code></pre>
+    </div>
+    <p>The per-burst recipe has four steps. <code>rte_ipsec_pkt_crypto_prepare()</code> grows each mbuf (outer header, ESP header, IV, padding, trailer, ICV room), assigns the sequence number and fills one crypto op per packet. The cryptodev does the AES-GCM. <code>rte_ipsec_pkt_crypto_group()</code> sorts completed ops by session, because one burst may hold packets of many SAs, and marks failed ones. <code>rte_ipsec_pkt_process()</code> finishes each group: for inbound it checks the ICV status, the replay window, the padding, and strips everything.</p>
+    <div class="code-block">
+      <div class="code-head"><span class="file">code/ipsec_esp.c</span><span class="lang">C</span></div>
+<pre data-lines data-start="{{EXCSTART ipsec_esp.c|k = rte_ipsec_pkt_crypto_prepare|return ok;}}"><code class="language-c">{{EXC ipsec_esp.c|k = rte_ipsec_pkt_crypto_prepare|return ok;}}</code></pre>
+    </div>
+
+    <h3 id="esp-growth">How a 60-byte packet becomes 116 bytes</h3>
+    <p>Step through the outbound transformation of packet 0 from the run below. Every byte value shown is from the real output.</p>
+    <div class="widget" id="w-esp">
+      <div class="widget-head"><span class="widget-title">ESP tunnel encapsulation, byte by byte</span><span class="badge">predict, then step</span></div>
+      <div class="widget-body">
+        <div class="scroll-x"><svg viewBox="0 0 640 190" role="img" aria-label="Segments of the packet growing from a 60-byte IPv4 packet to a 116-byte ESP tunnel packet"></svg></div>
+        <div class="hexline" id="esp-hex"></div>
+      </div>
+    </div>
+
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt (section 7)</span></div>
+<pre>{{OUT 7|60 -> 116|identical to the original|accepted 0 of 1|0 packet\(s\)}}</pre>
+    </div>
+    <p class="output-caption">Three packets, sequence numbers 1, 2, 3. The IV is the sequence number (allowed for GCM, whose nonce only has to be unique; lib/ipsec builds the 12-byte nonce from the SA salt and this IV). The outer header has protocol <code>0x32</code> (50, ESP) and total length <code>0x0074</code> (116). lib/ipsec does not compute the outer IPv4 checksum (<code>0x5421</code> here was computed by the program); ipsec-secgw leaves it to the NIC's Tx checksum offload (ch19). Inbound restores the original 60 bytes exactly, and the replayed copy of sequence number 1 is rejected in <code>crypto_prepare</code> by the 64-entry anti-replay window, before any crypto work is spent on it.</p>
+
+    <!-- ===================================================== 11 -->
+    <h2 id="sad"><span class="sec-num">11</span>Finding the SA: the SAD, and how ipsec-secgw fits together</h2>
+    <p>An inbound ESP packet says which SA it belongs to only through its 32-bit <span class="key-term">SPI</span>. The receiver keeps a <span class="key-term">Security Association Database</span> (SAD) that maps the SPI, optionally together with the outer destination and source address, to the SA. RFC 4301 allows all three forms, and lib/ipsec's SAD (<span class="src-path">lib/ipsec/rte_ipsec_sad.h</span>) supports all three as separate hash tables, returning the <strong>most specific</strong> match: SPI+DIP+SIP, then SPI+DIP, then SPI only.</p>
+    <div class="code-block">
+      <div class="code-head"><span class="file">code/ipsec_sad.c</span><span class="lang">C</span></div>
+<pre data-lines data-start="{{EXCSTART ipsec_sad.c|struct rte_ipsec_sad_conf conf = {|printf("added 4 SAs}}"><code class="language-c">{{EXC ipsec_sad.c|struct rte_ipsec_sad_conf conf = {|printf("added 4 SAs}}</code></pre>
+    </div>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt (section 6)</span></div>
+<pre>{{OUT 6|-> D|-> C|after deleting|median}}</pre>
+    </div>
+    <p class="output-caption">The four keys with SPI 200 resolve to B, C, D depending on how many address fields match. SPI 300 has no SA: drop. Deleting D makes the same key fall back to C. A lookup cost a median of 15.5 ns (min 15.5, max 15.7, 5 runs) in bursts of 32 in this capture. On this shared VM the figure moves with the load from other processes, so treat it as an order of magnitude, not a benchmark.</p>
+
+    <p>The prebuilt-from-source benchmark agrees. <code>dpdk-test-sad</code> fills the three tables with random rules (90% SPI-only, 9% SPI+DIP, 1% SPI+DIP+SIP by default) and looks up a million tuples:</p>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt (section 9)</span></div>
+<pre>{{OUT 9|Average lookup cycles|median}}</pre>
+    </div>
+    <p class="output-caption">About 37 cycles per lookup (median of 5 runs), roughly 14 ns at this machine's TSC rate: the same order as <code>ipsec_sad</code>'s measurement. Both are VM numbers on a shared machine. Adding a rule costs about 100 to 150 cycles (the first, cold batch in this capture took about 490).</p>
+
+    <h3 id="secgw">The ipsec-secgw packet path</h3>
+    <p><code>examples/ipsec-secgw</code> is the full IPsec gateway, and it is mostly libraries you already know from earlier chapters, glued together around cryptodev:</p>
+    <figure class="diagram">
+      <div class="scroll-x">
+      <svg viewBox="0 0 720 230" role="img" aria-labelledby="f-gw-t">
+        <title id="f-gw-t">ipsec-secgw outbound path: Rx, SPD lookup with ACL, SA, crypto prepare, cryptodev, process, route with LPM, fragment, Tx. Inbound path: Rx, SAD lookup, crypto, process, SPD check with ACL, route with LPM, Tx.</title>
+        <text class="svg-label bold small" x="10" y="20">outbound (unprotected port -&gt; protected port)</text>
+        <rect class="svg-box c4" x="10" y="32" width="58" height="40"/><text class="svg-label center small" x="39" y="56">Rx</text>
+        <rect class="svg-box c5" x="80" y="32" width="100" height="40"/><text class="svg-label center small" x="130" y="48">SPD: ACL</text><text class="svg-label center small muted" x="130" y="63">ch18</text>
+        <rect class="svg-box c2" x="192" y="32" width="100" height="40"/><text class="svg-label center small" x="242" y="48">SA (by SPD rule)</text><text class="svg-label center small muted" x="242" y="63">lib/ipsec</text>
+        <rect class="svg-box c4" x="304" y="32" width="110" height="40"/><text class="svg-label center small" x="359" y="48">crypto_prepare,</text><text class="svg-label center small" x="359" y="63">cryptodev, process</text>
+        <rect class="svg-box c5" x="426" y="32" width="90" height="40"/><text class="svg-label center small" x="471" y="48">route: LPM</text><text class="svg-label center small muted" x="471" y="63">ch18</text>
+        <rect class="svg-box c3" x="528" y="32" width="100" height="40"/><text class="svg-label center small" x="578" y="48">fragment if</text><text class="svg-label center small muted" x="578" y="63">&gt; MTU (ch19)</text>
+        <rect class="svg-box c4" x="640" y="32" width="70" height="40"/><text class="svg-label center small" x="675" y="56">Tx</text>
+        <path class="svg-arrow" d="M68,52 L77,52"/><path class="svg-arrow" d="M180,52 L189,52"/><path class="svg-arrow" d="M292,52 L301,52"/><path class="svg-arrow" d="M414,52 L423,52"/><path class="svg-arrow" d="M516,52 L525,52"/><path class="svg-arrow" d="M628,52 L637,52"/>
+        <text class="svg-label small muted" x="80" y="88">PROTECT / BYPASS / DISCARD per 5-tuple</text>
+
+        <text class="svg-label bold small" x="10" y="132">inbound (protected port -&gt; unprotected port)</text>
+        <rect class="svg-box c4" x="10" y="144" width="58" height="40"/><text class="svg-label center small" x="39" y="168">Rx</text>
+        <rect class="svg-box c2" x="80" y="144" width="100" height="40"/><text class="svg-label center small" x="130" y="160">SAD: SPI</text><text class="svg-label center small muted" x="130" y="175">(+DIP, SIP)</text>
+        <rect class="svg-box c4" x="192" y="144" width="110" height="40"/><text class="svg-label center small" x="247" y="160">replay check,</text><text class="svg-label center small" x="247" y="175">cryptodev, process</text>
+        <rect class="svg-box c5" x="314" y="144" width="120" height="40"/><text class="svg-label center small" x="374" y="160">SPD check: ACL</text><text class="svg-label center small muted" x="374" y="175">right SA for inner?</text>
+        <rect class="svg-box c5" x="446" y="144" width="90" height="40"/><text class="svg-label center small" x="491" y="160">route: LPM</text><text class="svg-label center small muted" x="491" y="175">ch18</text>
+        <rect class="svg-box c4" x="548" y="144" width="70" height="40"/><text class="svg-label center small" x="583" y="168">Tx</text>
+        <path class="svg-arrow" d="M68,164 L77,164"/><path class="svg-arrow" d="M180,164 L189,164"/><path class="svg-arrow" d="M302,164 L311,164"/><path class="svg-arrow" d="M434,164 L443,164"/><path class="svg-arrow" d="M536,164 L545,164"/>
+        <text class="svg-label small muted" x="80" y="204">SPD = policy (what must be protected); SAD = state (how). Two different tables.</text>
+      </svg>
+      </div>
+      <figcaption><span class="fig-num"></span>The ipsec-secgw path. The Security Policy Database (SPD) is an ACL (ch18) that decides <em>whether</em> a flow is protected; the SAD holds <em>how</em>. ch30's router could add this path between its Rx and route stages.</figcaption>
+    </figure>
+    <p>ipsec-secgw is configured by a file of <code>sp</code>, <code>sa</code> and <code>rt</code> lines and can also run in event mode (ch25). It needs real IPv4 checksum offload on its ports (<code>net_pcap</code> is rejected with "required Rx offloads: 0xe"), so it is not run in this chapter; <span class="src-path">doc/guides/sample_app_ug/ipsec_secgw.rst</span> walks through it. lib/ipsec can also publish SA counters under <code>/ipsec/sa/list</code>, <code>/ipsec/sa/stats</code> and <code>/ipsec/sa/details</code> in telemetry (ch13) once you call <code>rte_ipsec_telemetry_sa_add(sa)</code>.</p>
+
+    <div class="box">
+      <div class="box-title">Validation tools and related protocols</div>
+      <div class="table-wrap">
+        <table class="compact tbl-tight">
+          <thead><tr><th>Tool / library</th><th>Purpose</th><th>Here</th></tr></thead>
+          <tbody>
+            <tr><td><code>dpdk-test-crypto-perf</code></td><td>throughput, latency, verify modes for any cryptodev</td><td>installed, run in section 8</td></tr>
+            <tr><td><code>dpdk-test-sad</code> (<span class="src-path">app/test-sad</span>)</td><td>SAD add/lookup/delete rates</td><td>built by the Makefile, run in section 11</td></tr>
+            <tr><td><code>dpdk-test-security-perf</code></td><td>rte_security session setup rate</td><td>not built (needs a security-capable PMD)</td></tr>
+            <tr><td><code>dpdk-fips_validation</code> (<span class="src-path">app/fips_validation</span>)</td><td>runs NIST CAVP/ACVP request files against a PMD</td><td>not built here</td></tr>
+            <tr><td><code>wycheproof_validation</code> (<span class="src-path">app/wycheproof_validation</span>)</td><td>new: Project Wycheproof edge-case vectors</td><td>not built here</td></tr>
+            <tr><td>lib/pdcp (<span class="src-path">lib/pdcp</span>)</td><td>PDCP (LTE/5G user and control plane) on top of cryptodev, same prepare/process pattern</td><td>reading only</td></tr>
+            <tr><td><span class="src-path">examples/l2fwd-macsec</span></td><td>MACsec via <code>rte_security</code> inline protocol</td><td>needs MACsec-capable NIC</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- ===================================================== 12 -->
+    <h2 id="adapter"><span class="sec-num">12</span>Closing the loop: the event crypto adapter</h2>
+    <p>In an eventdev pipeline (ch25) workers only dequeue events. Polling a cryptodev for completions does not fit. The <span class="key-term">event crypto adapter</span> (<span class="src-path">lib/eventdev/rte_event_crypto_adapter.h</span>) connects the two: completed crypto ops come back as events of type <code>RTE_EVENT_TYPE_CRYPTODEV</code>, scheduled like any other event (atomic, ordered, by flow). Two modes:</p>
+    <figure class="diagram">
+      <div class="scroll-x">
+      <svg viewBox="0 0 720 200" role="img" aria-labelledby="f-cad-t">
+        <title id="f-cad-t">OP_NEW mode: the application enqueues to the cryptodev, the adapter turns completions into new events. OP_FORWARD mode: the application forwards events carrying crypto ops to the adapter, which enqueues them to the cryptodev and returns completions as events.</title>
+        <text class="svg-label bold small" x="10" y="18">OP_NEW</text>
+        <rect class="svg-box c1" x="10" y="28" width="110" height="40"/><text class="svg-label center small" x="65" y="52">app lcore</text>
+        <rect class="svg-box c4" x="200" y="28" width="120" height="40"/><text class="svg-label center small" x="260" y="52">cryptodev qp</text>
+        <rect class="svg-box c6" x="390" y="28" width="130" height="40"/><text class="svg-label center small" x="455" y="44">adapter</text><text class="svg-label center small muted" x="455" y="59">(service or HW)</text>
+        <rect class="svg-box c5" x="580" y="28" width="130" height="40"/><text class="svg-label center small" x="645" y="44">eventdev queue</text><text class="svg-label center small muted" x="645" y="59">-&gt; worker</text>
+        <path class="svg-arrow c3" d="M120,48 L196,48"/><text class="svg-label center small" x="158" y="37">enqueue</text>
+        <path class="svg-arrow c3" d="M320,48 L386,48"/><text class="svg-label small" x="330" y="40">dequeue</text>
+        <path class="svg-arrow c5" d="M520,48 L576,48"/><text class="svg-label small" x="525" y="40">NEW</text>
+
+        <text class="svg-label bold small" x="10" y="112">OP_FORWARD</text>
+        <rect class="svg-box c1" x="10" y="122" width="110" height="40"/><text class="svg-label center small" x="65" y="146">worker</text>
+        <rect class="svg-box c6" x="200" y="122" width="130" height="40"/><text class="svg-label center small" x="265" y="138">adapter port</text><text class="svg-label center small muted" x="265" y="153">or internal port</text>
+        <rect class="svg-box c4" x="400" y="122" width="120" height="40"/><text class="svg-label center small" x="460" y="146">cryptodev qp</text>
+        <rect class="svg-box c5" x="580" y="122" width="130" height="40"/><text class="svg-label center small" x="645" y="146">next stage queue</text>
+        <path class="svg-arrow c5" d="M120,142 L196,142"/><text class="svg-label center small" x="158" y="131">FWD event</text>
+        <path class="svg-arrow c3" d="M330,142 L396,142"/>
+        <path class="svg-arrow c5" d="M520,142 L576,142"/>
+        <text class="svg-label small muted" x="10" y="186">response_info (queue, sched type, flow) comes from session event metadata or the op's private data</text>
+      </svg>
+      </div>
+      <figcaption><span class="fig-num"></span>OP_NEW: the application still enqueues to the cryptodev, only completions go through eventdev. OP_FORWARD: the application never touches the cryptodev; events go to the adapter.</figcaption>
+    </figure>
+    <p>Which one runs in hardware is a capability question: <code>rte_event_crypto_adapter_caps_get(evdev, cdev, &amp;caps)</code>. With <code>INTERNAL_PORT_OP_NEW</code> / <code>_OP_FWD</code> the hardware moves completions itself; without them a <em>service</em> does the polling, and like every software adapter in ch25 it must be mapped to a service lcore. The adapter learns where to send each completion from per-session <span class="key-term">event metadata</span> set with <code>rte_cryptodev_session_event_mdata_set()</code>:</p>
+    <div class="code-block">
+      <div class="code-head"><span class="file">code/crypto_event_adapter.c</span><span class="lang">C</span></div>
+<pre data-lines data-start="{{EXCSTART crypto_event_adapter.c|if (rte_event_crypto_adapter_create(ADAPTER_ID|map_service(ev_sid);}}"><code class="language-c">{{EXC crypto_event_adapter.c|if (rte_event_crypto_adapter_create(ADAPTER_ID|map_service(ev_sid);}}</code></pre>
+    </div>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt (section 8)</span></div>
+<pre>{{OUT 8|caps|user_data_size=0|first event|received 64}}</pre>
+    </div>
+    <p class="output-caption">Caps <code>0x8</code> is only <code>SESSION_PRIVATE_DATA</code>: no internal port, so a service on lcore 2 moves completions. With a session pool whose <code>user_data_size</code> is 0, <code>event_mdata_set</code> fails with <code>-ENOMEM</code>, because the software path keeps the metadata in the session's user data. With room for <code>union rte_event_crypto_metadata</code>, all 64 completions arrive on lcore 1 as <code>CRYPTODEV</code> events on flow 26, atomic, exactly as the metadata asked. lcore 0 never dequeues from the cryptodev. Teardown follows the stopping-order rule from the pitfalls: both services are disabled and taken off lcore 2 before the adapter and the devices stop. The order inside <code>unmap_service()</code> matters: a service lcore clears its "active" bit for a service only when it passes over it while it is disabled, so unmapping first would make <code>rte_service_may_be_active()</code> report 1 forever (<span class="src-path">lib/eal/common/rte_service.c</span>).</p>
+<pre data-lines data-start="{{EXCSTART crypto_event_adapter.c|unmap_service(uint32_t id)|rte_service_map_lcore_set(id, SVC_LCORE, 0);}}"><code class="language-c">{{EXC crypto_event_adapter.c|unmap_service(uint32_t id)|rte_service_map_lcore_set(id, SVC_LCORE, 0);}}</code></pre>
+
+    <!-- ===================================================== PITFALLS -->
+    <h2 id="pitfalls">Common pitfalls</h2>
+    <ul>
+      <li><strong>Session creation returns NULL / -ENOTSUP</strong>: the algorithm, key size or IV size is not supported by this device, or (asym) the PMD's OpenSSL is too old. Check with <code>rte_cryptodev_sym_capability_check_*()</code> or the asym capability first, and print <code>rte_strerror(rte_errno)</code>.</li>
+      <li><strong>Old tutorials do not compile</strong>: <code>rte_cryptodev_sym_session_init()</code> and the two-mempool session model were removed in 22.11. Use <code>rte_cryptodev_sym_session_pool_create()</code> + <code>rte_cryptodev_sym_session_create(dev, xform, pool)</code>.</li>
+      <li><strong>Treating enqueue as done</strong>: <code>enqueue_burst()</code> returns how many ops were <em>accepted</em>. The rest are still yours; retry them, never leak them. Results are only valid after dequeue <em>and</em> <code>op-&gt;status == SUCCESS</code>.</li>
+      <li><strong>Overfilling the queue pair</strong>: on <code>crypto_openssl</code> and other ring-based software PMDs a qp of N descriptors holds N&minus;1 ops (<code>rte_ring</code> capacity; the API does not guarantee any number). With <code>crypto_openssl</code>, a refused in-place op may already have been processed; count in-flight ops and offer only what fits.</li>
+      <li><strong>Wrong IV location</strong>: <code>xform.cipher.iv.offset</code> is measured from the start of the <em>op</em>, and the op pool needs <code>priv_size</code> large enough for the IV (and for lib/ipsec, its nonce). Forgetting to copy a fresh IV into each op reuses an IV: catastrophic for CTR and GCM.</li>
+      <li><strong>Digest without room</strong>: the mbuf must have space for the digest (append it before enqueue), and <code>digest.phys_addr</code> must be a real IOVA for hardware PMDs (<code>rte_pktmbuf_iova_offset()</code>).</li>
+      <li><strong>Trusting data after AUTH_FAILED</strong>: on a failed verify the output buffer may hold decrypted bytes. Verify-then-decrypt is the protocol order, not a promise that the PMD skips decryption: <code>crypto_openssl</code> runs the cipher step of an auth-then-cipher chain even after the verify failed, so a forged packet costs a full decryption and leaves plaintext-looking bytes in <code>m_dst</code>. Drop the packet, and do not count on a verify failure to save CPU.</li>
+      <li><strong>Positional initialisers for <code>rte_crypto_uint</code></strong>: <code>{buf, len}</code> sets <code>iova</code>, not <code>length</code>. Use <code>.data = , .length =</code>.</li>
+      <li><strong>Crypto adapter: nothing arrives</strong>: the adapter service is not mapped to a service lcore, or it was mapped before the devices were started (it then polls unconfigured devices and logs "dequeue burst requested for unconfigured device"), or the session pool has no user data room for the event metadata.</li>
+      <li><strong>Stopping order</strong>: free sessions with the device that created them, stop a device before closing it, and stop adapters and services before the devices they poll.</li>
+    </ul>
+
+    <!-- ===================================================== CHECK -->
+    <h2 id="check">Check your understanding</h2>
+    <div class="quiz" data-quiz>
+      <div class="quiz-head">Five questions</div>
+      <div class="q" data-answer="1" data-explain="enqueue_burst() returns the number accepted. Ops 20..31 were not accepted: keep them and offer them again later, after dequeuing.">
+        <div class="q-text"><code>rte_cryptodev_enqueue_burst(dev, 0, ops, 32)</code> returns 20. What about <code>ops[20..31]</code>?</div>
+        <div class="q-opts">
+          <button class="q-opt">The device will process them later.</button>
+          <button class="q-opt">They were not accepted; the application still owns them and must retry or free them.</button>
+          <button class="q-opt">They were dropped and returned to the op pool.</button>
+        </div>
+      </div>
+      <div class="q" data-answer="2" data-explain="The key and precomputed state (key schedule, HMAC pads) are per flow and live in the session. IV, offsets and mbuf change per packet and live in the op.">
+        <div class="q-text">Which of these belongs in the op rather than in the session?</div>
+        <div class="q-opts">
+          <button class="q-opt">The AES key.</button>
+          <button class="q-opt">The digest length.</button>
+          <button class="q-opt">The IV.</button>
+        </div>
+      </div>
+      <div class="q" data-answer="0" data-explain="Outbound ESP is encrypt-then-MAC: CIPHER(encrypt) first with next pointing at AUTH(generate). lib/ipsec rejects other orders for outbound SAs.">
+        <div class="q-text">For outbound ESP with AES-CBC + HMAC-SHA1, which transform chain is correct?</div>
+        <div class="q-opts">
+          <button class="q-opt">CIPHER encrypt -&gt; AUTH generate</button>
+          <button class="q-opt">AUTH generate -&gt; CIPHER encrypt</button>
+          <button class="q-opt">AUTH verify -&gt; CIPHER decrypt</button>
+        </div>
+      </div>
+      <div class="q" data-answer="1" data-explain="INLINE_PROTOCOL makes the NIC do both the ESP headers and the crypto; LOOKASIDE_PROTOCOL does the same on a crypto accelerator through ops; NONE leaves the protocol to the CPU.">
+        <div class="q-text">Which <code>rte_security</code> action type lets the NIC add the ESP headers, sequence numbers and do the crypto, so the application sees plain packets?</div>
+        <div class="q-opts">
+          <button class="q-opt">INLINE_CRYPTO</button>
+          <button class="q-opt">INLINE_PROTOCOL</button>
+          <button class="q-opt">NONE</button>
+        </div>
+      </div>
+      <div class="q" data-answer="2" data-explain="The SAD returns the most specific match: SPI+DIP+SIP beats SPI+DIP beats SPI only.">
+        <div class="q-text">The SAD has SAs for (SPI 200), (SPI 200, DIP X) and (SPI 200, DIP X, SIP Y). A packet arrives with SPI 200, DIP X, SIP Y. Which SA is returned?</div>
+        <div class="q-opts">
+          <button class="q-opt">SPI 200 only, because it was added first.</button>
+          <button class="q-opt">All three; the application picks.</button>
+          <button class="q-opt">(SPI 200, DIP X, SIP Y), the most specific.</button>
+        </div>
+      </div>
+      <div class="controls"><button class="btn small quiz-reset" type="button">Reset</button></div>
+    </div>
+
+    <!-- ===================================================== EXERCISES -->
+    <h2 id="exercises">Exercises</h2>
+    <div class="exercise">
+      <div class="box-title">Exercise 1 <span class="tag easy">easy</span></div>
+      <p>Check that the device supports AES-CTR with a 16-byte key and a 16-byte counter block, then use it to encrypt the payload of a packet <em>in place</em>, leaving the 28 bytes of IPv4/UDP header untouched. Compare the result with <code>openssl enc -aes-128-ctr</code>.</p>
+      <details><summary>Hint</summary><p>CTR needs no padding, so any length works. <code>cipher.data.offset = 28</code> skips the headers; <code>m_dst = NULL</code> means in place. The full 16-byte initial counter block goes into the IV area.</p></details>
+      <details><summary>Solution</summary><p>See <code>code/solutions/aes_ctr_inplace.c</code>. Real output from <code>run.sh</code> (section 10): the PMD and <code>openssl enc</code> both give <code>fa78af16...4b436c</code> for the 42-byte payload, and header byte 0 is still <code>0x45</code>.</p></details>
+    </div>
+    <div class="exercise">
+      <div class="box-title">Exercise 2 <span class="tag medium">medium</span></div>
+      <p>Change <code>aes_gcm</code> to process 1000 packets in bursts of 32 through a queue pair with only 64 descriptors, handling partial enqueue correctly (no lost, duplicated or double-encrypted packets). Then decrypt them all and check every plaintext.</p>
+      <details><summary>Hint</summary><p>Keep a pending array; after <code>enqueue_burst()</code> returns k, move the refused tail to the front. Track <code>inflight</code> (+k on enqueue, &minus;d on dequeue) and offer at most <code>nb_descriptors - 1 - inflight</code>. Dequeue every iteration.</p></details>
+      <details><summary>Solution</summary><p>See <code>code/solutions/gcm_burst32.c</code>. With dequeue limited to 16 per loop the application held back part of a burst 57 times, the PMD refused nothing, and all 1000 packets decrypted with tags verified and plaintext restored.</p></details>
+    </div>
+    <div class="exercise">
+      <div class="box-title">Exercise 3 <span class="tag medium">medium</span></div>
+      <p>Run <code>dpdk-test-crypto-perf</code> with <code>crypto_scheduler</code> in <code>packet-size-distr</code> mode over two <code>crypto_openssl</code> workers, threshold 512, AES-GCM at 64 and 1024 bytes. Compare with section 8 and explain the result.</p>
+      <details><summary>Hint</summary><p>The devarg is <code>mode=packet-size-distr,mode_param=threshold:512</code> (not <code>threshold=512</code>: that is rejected and the scheduler fails to start with "Scheduler mode is not set").</p></details>
+      <details><summary>Solution</summary><p><code>run.sh</code> section 10 measured 5.88 Mops at 64 B and 4.15 Mops at 1024 B (medians of 5), about the same as one <code>crypto_openssl</code> in section 8 (6.11 and 4.25). With a fixed buffer size every op goes to the same worker anyway, both workers run on the same lcore, and the scheduler adds a little overhead. The mode is meant for mixed traffic over workers that differ (hardware for big, software for small).</p></details>
+    </div>
+    <div class="exercise">
+      <div class="box-title">Exercise 4 <span class="tag medium">medium</span></div>
+      <p>Extend <code>ipsec_sad</code>: add an SPI+DIP+SIP SA for SPI 100 (which so far only has an SPI-only SA) and look up keys that match it fully, match only the SPI, and match the SPI with a different source. Predict each answer before you run it.</p>
+      <details><summary>Hint</summary><p>A fully matching key returns the new SA; any key whose addresses differ falls back to the SPI-only SA A.</p></details>
+    </div>
+    <div class="exercise">
+      <div class="box-title">Exercise 5 <span class="tag stretch">stretch</span></div>
+      <p>Using what <code>crypto_caps</code> printed for <code>rte_crypto_rsa_capa</code>, write an RSA-PSS sign and verify with SHA-256 and MGF1-SHA256 on <code>crypto_openssl</code>. Generate the key with <code>openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048</code> and pass n, e, d in an <code>rte_crypto_rsa_xform</code> (<code>key_type = RTE_RSA_KEY_TYPE_EXP</code>). Then try to pass your own <code>pss_salt</code> and capture what happens.</p>
+      <details><summary>Hint</summary><p>Read <code>struct rte_crypto_rsa_op_param</code> and the PSS comments in <span class="src-path">lib/cryptodev/rte_crypto_asym.h</span>, and the RSA session code in <span class="src-path">drivers/crypto/openssl/rte_openssl_pmd_ops.c</span>. Expect the explicit salt to be rejected or ignored, since <code>pss_explicit_salt</code> is false.</p></details>
+    </div>
+
+    <!-- ===================================================== SUMMARY -->
+    <section class="summary-box">
+      <div class="box-title">Summary</div>
+      <ul>
+        <li>Lookaside crypto follows the ethdev-like pattern: discover, configure, queue pair setup, session, start, then asynchronous enqueue/dequeue bursts. ch27 reuses it for other device classes.</li>
+        <li>Capabilities and feature flags are the contract. In 26.11 RSA limits are data in <code>struct rte_crypto_rsa_capa</code>; asymmetric support also depends on the OpenSSL version the PMD was built with.</li>
+        <li>A session holds per-flow, precomputed state built from a transform chain whose order is the processing order; an op holds per-packet data (mbuf, ranges, IV, digest). AEAD is a single transform.</li>
+        <li>Enqueue returns what was accepted; results are valid only after dequeue with <code>SUCCESS</code>. Count in-flight ops; <code>AUTH_FAILED</code> means drop.</li>
+        <li>rte_security action types move protocol and crypto work from the CPU to the NIC or an accelerator; lib/ipsec implements ESP on any of them, with SA, session, prepare, crypto, group and process.</li>
+        <li>The SAD maps SPI (+DIP, +SIP) to the most specific SA; ipsec-secgw combines SPD (ACL), SAD, cryptodev and LPM.</li>
+        <li>The event crypto adapter turns crypto completions into events; capabilities decide between hardware internal ports and a software service that you map.</li>
+      </ul>
+    </section>
+
+    <section class="references">
+      <h2 id="references">References</h2>
+      <ol>
+        <li>Cryptography Device Library <span class="src-path">doc/guides/prog_guide/cryptodev_lib.rst</span></li>
+        <li>Security Library <span class="src-path">doc/guides/prog_guide/rte_security.rst</span></li>
+        <li>IPsec Packet Processing Library <span class="src-path">doc/guides/prog_guide/ipsec_lib.rst</span></li>
+        <li>PDCP Protocol Processing Library <span class="src-path">doc/guides/prog_guide/pdcp_lib.rst</span></li>
+        <li>Event Crypto Adapter <span class="src-path">doc/guides/prog_guide/eventdev/event_crypto_adapter.rst</span></li>
+        <li>OpenSSL, NULL and Scheduler crypto PMDs <span class="src-path">doc/guides/cryptodevs/openssl.rst</span>, <span class="src-path">doc/guides/cryptodevs/null.rst</span>, <span class="src-path">doc/guides/cryptodevs/scheduler.rst</span></li>
+        <li>Crypto performance test tool <span class="src-path">doc/guides/tools/cryptoperf.rst</span></li>
+        <li>IPsec Security Gateway sample <span class="src-path">doc/guides/sample_app_ug/ipsec_secgw.rst</span>, <span class="src-path">examples/ipsec-secgw/</span></li>
+        <li>Headers: <span class="src-path">lib/cryptodev/rte_cryptodev.h</span>, <span class="src-path">lib/cryptodev/rte_crypto_sym.h</span>, <span class="src-path">lib/cryptodev/rte_crypto_asym.h</span>, <span class="src-path">lib/security/rte_security.h</span>, <span class="src-path">lib/ipsec/rte_ipsec.h</span>, <span class="src-path">lib/ipsec/rte_ipsec_sa.h</span>, <span class="src-path">lib/ipsec/rte_ipsec_sad.h</span>, <span class="src-path">lib/ipsec/rte_ipsec_group.h</span>, <span class="src-path">lib/eventdev/rte_event_crypto_adapter.h</span></li>
+        <li>OpenSSL PMD sources, including the version guards and the enqueue path: <span class="src-path">drivers/crypto/openssl/rte_openssl_pmd_ops.c</span>, <span class="src-path">drivers/crypto/openssl/rte_openssl_pmd.c</span></li>
+        <li>lib/ipsec internals: <span class="src-path">lib/ipsec/sa.c</span>, <span class="src-path">lib/ipsec/esp_outb.c</span>, <span class="src-path">lib/ipsec/esp_inb.c</span>, <span class="src-path">lib/ipsec/ses.c</span></li>
+        <li>Tools: <span class="src-path">app/test-crypto-perf/</span>, <span class="src-path">app/test-sad/main.c</span>, <span class="src-path">app/fips_validation/</span>, <span class="src-path">app/wycheproof_validation/</span></li>
+        <li>Other samples: <span class="src-path">examples/l2fwd-crypto/</span>, <span class="src-path">examples/l2fwd-macsec/</span></li>
+        <li>The chapter's code and captured output: <code>code/</code>, <code>code/expected_output.txt</code>; research notes: <code>research/08-crypto-event-accel.md</code></li>
+      </ol>
+    </section>
+
+    <nav class="chapter-nav" aria-label="Chapter navigation">
+      <a class="prev" href="../25-eventdev-pipelines/index.html"><span class="dir">&larr; Previous</span><span class="ttl">25 &middot; Event-Driven Scheduling</span></a>
+      <a class="index" href="../../index.html">Course index</a>
+      <a class="next" href="../27-other-accelerators/index.html"><span class="dir">Next &rarr;</span><span class="ttl">27 &middot; Other Lookaside Accelerators</span></a>
+    </nav>
+  </main>
+</div>
+<footer class="site-footer">DPDK from Zero to Expert: Building Fast Packet Processing in User Space &middot; DPDK 26.11</footer>
+
+<script src="../../assets/course.js"></script>
+<script>
+  /* measured by code/run.sh, parsed from code/expected_output.txt by build_page.py */
+  window.CH26_PERF = {{PERFJSON}};
+  window.CH26_BYTES = {{BYTESJSON}};
+</script>
+<script src="ch26.js"></script>
+</body>
+</html>

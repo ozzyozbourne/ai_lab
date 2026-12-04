@@ -1,0 +1,997 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>17 Exact-Match Lookup: rte_hash, EFD and Member | DPDK from Zero to Expert</title>
+<meta name="description" content="Fast exact-match tables for flows, ARP, NAT and connection tracking: designing a flow key, the rte_hash cuckoo table and its bulk lookups, extendable buckets, lock-free readers with RCU-safe deletes, the four-byte fbk hash, EFD and the member library, with measured load factors, lookup cycles, memory and false-positive rates.">
+<link rel="stylesheet" href="../../assets/course.css">
+<style>
+  /* ---- chapter 17 specific ---- */
+  .ch17-formula { text-transform: none; font-style: italic; letter-spacing: 0; }
+  .svg-box.ck-full { fill: var(--c4-soft); stroke: var(--c4); stroke-width: 2; }
+  .svg-box.ck-free { fill: var(--c2-soft); stroke: var(--c2); stroke-width: 2.5; }
+  .lf-bucket { fill: var(--surface); stroke: var(--border); stroke-width: 1; }
+  .lf-bucket.ext { stroke: var(--c5); stroke-width: 2.2; }
+  .lf-bucket.last { stroke: var(--accent); stroke-width: 2.2; }
+  .lf-slot { fill: var(--surface-2); stroke: var(--border-strong); stroke-width: .5; }
+  .lf-slot.p { fill: var(--c2); stroke: var(--c2); }
+  .lf-slot.s { fill: var(--c3); stroke: var(--c3); }
+  .lf-curve { fill: none; stroke: var(--c3); stroke-width: 2; }
+  .lf-curve-ext { fill: none; stroke: var(--c5); stroke-width: 2; stroke-dasharray: 4 2; }
+  .lf-failline { stroke: var(--c4); stroke-width: 2; stroke-dasharray: 5 3; }
+  .lf-capline { stroke: var(--text-muted); stroke-width: 1; stroke-dasharray: 2 3; }
+  .lf-cursor { stroke: var(--accent); stroke-width: 2.5; }
+  .bk-h { fill: var(--c1); }
+  .bk-s { fill: var(--c2); }
+  .bk-k { fill: var(--c6); }
+  .bk-w { fill: var(--c4-soft); stroke: var(--c4); stroke-width: .6; }
+  .bk-m { fill: var(--c5); opacity: .75; }
+  .bk-head { stroke: var(--accent); stroke-width: 2; }
+  .bf-bit { fill: var(--surface-2); stroke: var(--border-strong); stroke-width: 1; }
+  .bf-bit.on { fill: var(--c5-soft); stroke: var(--c5); }
+  .bf-bit.last { stroke: var(--c3); stroke-width: 3; }
+  .bf-bit.q { stroke: var(--accent); stroke-width: 3; }
+  .bf-fp { color: var(--c4); font-weight: 700; }
+  .w-msg { font-size: .88rem; padding: .45rem .9rem; border-top: 1px solid var(--border); min-height: 2.4em; }
+  .controls input[type="text"] { width: 11rem; font-family: var(--font-mono); font-size: .82rem; padding: .2rem .4rem; border: 1px solid var(--border-strong); border-radius: 4px; background: var(--surface); color: var(--text); }
+  .controls input[type="range"] { width: 9rem; }
+  .bit-cell { font-family: var(--font-mono); }
+  .cmp-table td:first-child { white-space: nowrap; font-weight: 600; }
+  .legend-inline { display: inline-block; width: .9em; height: .9em; border-radius: 2px; vertical-align: -.1em; margin-right: .2em; }
+</style>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <button class="btn small toc-toggle" type="button" aria-label="Table of contents">&#9776;</button>
+  <a class="brand" href="../../index.html"><span>DPDK</span> Zero to Expert</a>
+  <span class="crumb">Chapter 17 &middot; Exact-Match Lookup</span>
+  <button class="btn small theme-toggle" type="button">Theme</button>
+  <div class="progress-bar"></div>
+</header>
+
+<div class="page">
+  <nav class="sidebar" data-auto-toc aria-label="On this page"></nav>
+
+  <main id="main" class="content">
+    <nav class="chapter-nav" aria-label="Chapter navigation">
+      <a class="prev" href="../16-multi-process-capture/index.html"><span class="dir">&larr; Previous</span><span class="ttl">16 &middot; Multi-Process DPDK and Packet Capture</span></a>
+      <a class="index" href="../../index.html">Course index</a>
+      <a class="next" href="../18-lpm-fib-acl/index.html"><span class="dir">Next &rarr;</span><span class="ttl">18 &middot; Routing and Classification: LPM, RIB, FIB, ACL and l3fwd</span></a>
+    </nav>
+
+    <header class="chapter-header">
+      <div class="chapter-kicker">Chapter 17</div>
+      <h1>Exact-Match Lookup: rte_hash, EFD and Member</h1>
+      <p class="chapter-subtitle">Flow tables, ARP caches, NAT tables and connection trackers all ask the same question millions of times a second: "have I seen exactly this key, and what do I know about it?" This chapter shows how DPDK answers it: with a cuckoo hash table that stays 98% full, bulk lookups that hide memory latency, lock-free readers made safe by RCU, and three compact structures (fbk, EFD, member) for when storing every key costs too much.</p>
+      <ul class="meta-row">
+        <li><span class="badge level-advanced">Advanced</span></li>
+        <li><span class="badge">~100 min</span></li>
+        <li><span class="badge">Prerequisites: ch7, ch10, ch14</span></li>
+        <li><span class="tag api">rte_hash_create</span></li>
+        <li><span class="tag api">rte_hash_lookup_bulk_data</span></li>
+        <li><span class="tag api">rte_hash_rcu_qsbr_add</span></li>
+        <li><span class="tag api">rte_fbk_hash_create</span></li>
+        <li><span class="tag api">rte_efd_create</span></li>
+        <li><span class="tag api">rte_member_create</span></li>
+      </ul>
+    </header>
+
+    <section class="objectives">
+      <div class="box-title">Learning objectives</div>
+      <ul>
+        <li>Choose between exact match, longest-prefix match and ACL classification, and between rte_hash, fbk, EFD and member for an exact-match job.</li>
+        <li>Design a fixed-size, zero-padded flow key and explain why padding and byte order matter for a table that compares raw bytes.</li>
+        <li>Create an <code>rte_hash</code>, add, look up, delete and iterate keys, and use the returned <em>position</em> as an index into your own per-flow array.</li>
+        <li>Explain cuckoo hashing as rte_hash implements it: 8-slot buckets, 16-bit signatures, partial-key alternative buckets, BFS displacement and extendable buckets; predict where an insert goes and when it fails.</li>
+        <li>Measure the load factor and the cost of single, precomputed-hash and bulk lookups, and explain why bulk lookups are about twice as fast.</li>
+        <li>Pick the right concurrency flags, and use <code>rte_hash_rcu_qsbr_add()</code> so lock-free readers never touch freed memory.</li>
+        <li>Trade memory for accuracy with EFD and the member library, and measure their false-positive behaviour.</li>
+      </ul>
+    </section>
+
+    <section class="tools-box">
+      <div class="box-title">Tools for this chapter</div>
+      <ul>
+        <li><code>code/hash_fill</code>: load factor at the first failed insert, and lookup cycles (single, with precomputed hash, bulk, bulk with data, miss) for CRC and jhash.</li>
+        <li><code>code/flow_table</code> + <code>code/mkflows.py</code>: per-flow packet and byte counters for a pcap replayed through <code>net_pcap</code>.</li>
+        <li><code>code/hash_rcu</code>: a lock-free table with one writer and two readers, with RCU (0 errors) and without (use-after-free detected).</li>
+        <li><code>code/efd_member</code>: memory and false positives of rte_hash, fbk, EFD, member HT and member vBF for 100,000 flows.</li>
+        <li><code>code/zero_key</code>: a 26.11 pitfall found while writing this chapter (the all-zero key with a zero CRC seed).</li>
+        <li><code>code/cuckoo_xray</code> (exercise solution): reads the library's private bucket array to count displacement moves.</li>
+        <li><code>code/run.sh</code> builds and runs everything (about 15 s); <code>code/expected_output.txt</code> is its real output on this course's VM.</li>
+      </ul>
+    </section>
+
+    <!-- ===================================================== 1 -->
+    <h2 id="why-exact"><span class="sec-num">1</span>What exact match is for</h2>
+    <p>Many packet-processing decisions depend on a key copied out of the packet headers. A firewall with connection tracking asks "is this 5-tuple an established connection?". A NAT asks "which public port did I give this inside address and port?". An ARP cache asks "which MAC address goes with 10.17.1.1?". A load balancer asks "which backend did this flow go to last time?". In each case the key either matches a stored key <em>byte for byte</em> or it does not. That is <span class="key-term">exact match</span>.</p>
+    <p>Two other kinds of lookup look similar but need different data structures. A router does not know every destination address; it knows prefixes such as 10.17.0.0/16 and must find the <em>longest</em> prefix that matches (<span class="key-term">LPM</span>). A firewall rule such as "drop UDP from 10.17.0.0/24 to ports 5000-6000" matches ranges and wildcards over several fields (<span class="key-term">ACL classification</span>). Those are the topic of <a href="../18-lpm-fib-acl/index.html">ch18</a>. A hash table cannot answer them, because neighbouring addresses hash to unrelated places.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg style="min-width:600px" viewBox="0 0 720 320" role="img" aria-labelledby="f-choose-t">
+        <title id="f-choose-t">Decision diagram for choosing a lookup structure: exact key or not, stored keys needed or not, value or set membership</title>
+        <rect class="svg-box c1" x="230" y="8" width="260" height="40"/>
+        <text class="svg-label center bold" x="360" y="28">Is the answer tied to one exact key?</text>
+        <path class="svg-arrow" d="M300,48 L150,92"/>
+        <text class="svg-label small" x="160" y="68">no</text>
+        <path class="svg-arrow" d="M420,48 L540,92"/>
+        <text class="svg-label small" x="490" y="68">yes</text>
+        <rect class="svg-box c6" x="20" y="94" width="250" height="56"/>
+        <text class="svg-label center" x="145" y="112">longest prefix: LPM / FIB</text>
+        <text class="svg-label center" x="145" y="134">ranges, wildcards: ACL (ch18)</text>
+        <rect class="svg-box c1" x="400" y="94" width="300" height="40"/>
+        <text class="svg-label center bold" x="550" y="114">Must it say "not present" for sure?</text>
+        <path class="svg-arrow" d="M470,134 L330,180"/>
+        <text class="svg-label small" x="372" y="152">yes: keep the keys</text>
+        <path class="svg-arrow" d="M620,134 L620,180"/>
+        <text class="svg-label small" x="628" y="160">no</text>
+        <rect class="svg-box c1" x="200" y="182" width="260" height="40"/>
+        <text class="svg-label center bold" x="330" y="202">4-byte key, 16-bit value?</text>
+        <path class="svg-arrow" d="M260,222 L150,262"/>
+        <text class="svg-label small" x="180" y="240">yes</text>
+        <path class="svg-arrow" d="M400,222 L400,262"/>
+        <text class="svg-label small" x="408" y="244">no</text>
+        <rect class="svg-box c2" x="40" y="264" width="200" height="44"/>
+        <text class="svg-label center bold" x="140" y="280">rte_fbk_hash</text>
+        <text class="svg-label center small" x="140" y="297">tiny, no displacement</text>
+        <rect class="svg-box c2" x="300" y="264" width="200" height="44"/>
+        <text class="svg-label center bold" x="400" y="280">rte_hash</text>
+        <text class="svg-label center small" x="400" y="297">cuckoo, any key size</text>
+        <rect class="svg-box c1" x="520" y="182" width="190" height="40"/>
+        <text class="svg-label center bold" x="615" y="202">value or set id?</text>
+        <path class="svg-arrow" d="M580,222 L580,262"/>
+        <path class="svg-arrow" d="M660,222 L660,262"/>
+        <rect class="svg-box c5" x="512" y="264" width="96" height="44"/>
+        <text class="svg-label center bold" x="560" y="280">EFD</text>
+        <text class="svg-label center small" x="560" y="297">key &#8594; value</text>
+        <rect class="svg-box c5" x="614" y="264" width="100" height="44"/>
+        <text class="svg-label center bold" x="664" y="280">member</text>
+        <text class="svg-label center small" x="664" y="297">in set N?</text>
+      </svg></div>
+      <figcaption><span class="fig-num"></span>Choosing a lookup structure. The two purple ones store no keys in the lookup path: they are smaller, and in exchange they can give a wrong answer for a key that was never inserted. Section 11 measures how often.</figcaption>
+    </figure>
+
+    <div class="callout note"><div class="callout-title">Not this chapter: the NIC's Toeplitz hash</div><p>A NIC also hashes the 5-tuple, with the Toeplitz function, to choose an Rx queue (RSS). That hash, <code>rte_thash</code>, the RETA and symmetric keys are <a href="../15-scale-out-rss-pipelines/index.html">ch15</a>'s topic. It meets this chapter in one place: the NIC writes its hash into <code>mbuf-&gt;hash.rss</code>, and a flow table can reuse it instead of hashing the key again (section 6).</p></div>
+
+    <!-- ===================================================== 2 -->
+    <h2 id="flow-key"><span class="sec-num">2</span>Designing the key</h2>
+    <p>rte_hash treats a key as <code>key_len</code> raw bytes. It hashes those bytes and later compares them with <code>memcmp</code>-like code. It does not know about fields. Three rules follow.</p>
+    <ol>
+      <li><strong>Fixed length.</strong> Every key in one table has the same <code>key_len</code>. IPv4 and IPv6 flows go in two tables, or in one table with the larger key and the unused bytes zeroed.</li>
+      <li><strong>Padding is part of the key.</strong> A C struct of 13 bytes of data is padded to 16. If those 3 padding bytes hold stack garbage, two packets of the same flow produce two different keys. Zero the whole struct (<code>memset</code> or <code>= {0}</code>) before filling fields, and make the padding an explicit, named field so nobody forgets it.</li>
+      <li><strong>Pick one byte order and keep it.</strong> Copy addresses and ports straight from the header (network order); converting costs cycles and gains nothing, because the table never does arithmetic on the key. Convert only when printing.</li>
+    </ol>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg style="min-width:600px" viewBox="0 0 720 150" role="img" aria-labelledby="f-key-t">
+        <title id="f-key-t">Byte layout of the 16-byte flow key: source IP, destination IP, ports, protocol and three zero padding bytes</title>
+        <text class="svg-label small muted" x="692" y="20" text-anchor="end">byte offset</text>
+        <g class="bit-cell">
+        <text class="svg-label small center mono" x="41" y="20">0</text><text class="svg-label small center mono" x="209" y="20">4</text>
+        <text class="svg-label small center mono" x="377" y="20">8</text><text class="svg-label small center mono" x="461" y="20">10</text>
+        <text class="svg-label small center mono" x="545" y="20">12</text><text class="svg-label small center mono" x="587" y="20">13</text>
+        </g>
+        <rect class="svg-box c3" x="20" y="30" width="168" height="44" rx="2"/>
+        <text class="svg-label center" x="104" y="46">src_ip (4)</text>
+        <text class="svg-label center small mono" x="104" y="63">0a 11 00 01</text>
+        <rect class="svg-box c3" x="188" y="30" width="168" height="44" rx="2"/>
+        <text class="svg-label center" x="272" y="46">dst_ip (4)</text>
+        <text class="svg-label center small mono" x="272" y="63">0a 11 01 01</text>
+        <rect class="svg-box c3" x="356" y="30" width="84" height="44" rx="2"/>
+        <text class="svg-label center" x="398" y="46">sport</text>
+        <text class="svg-label center small mono" x="398" y="63">04 00</text>
+        <rect class="svg-box c3" x="440" y="30" width="84" height="44" rx="2"/>
+        <text class="svg-label center" x="482" y="46">dport</text>
+        <text class="svg-label center small mono" x="482" y="63">01 bb</text>
+        <rect class="svg-box c3" x="524" y="30" width="42" height="44" rx="2"/>
+        <text class="svg-label center small" x="545" y="46">proto</text>
+        <text class="svg-label center small mono" x="545" y="63">06</text>
+        <rect class="svg-box c4 dashed" x="566" y="30" width="126" height="44" rx="2"/>
+        <text class="svg-label center" x="629" y="46">pad[3] = 0</text>
+        <text class="svg-label center small mono" x="629" y="63">00 00 00</text>
+        <text class="svg-label small" x="20" y="100">Network byte order, copied straight from the IPv4 and TCP headers: TCP 10.17.0.1:1024 &#8594; 10.17.1.1:443.</text>
+        <text class="svg-label small" x="20" y="120">The hash function and the compare read all 16 bytes, padding included.</text>
+        <text class="svg-label small" x="20" y="140">16 is also a size rte_hash has a specialised compare for (16, 32, 48, 64, 80, 96, 112, 128 bytes).</text>
+      </svg></div>
+      <figcaption><span class="fig-num"></span>The 5-tuple key used in every program of this chapter. Thirteen bytes carry information; the last three are padding that must be zero.</figcaption>
+    </figure>
+
+    <div class="code-block">
+      <div class="code-head"><span class="file">code/flow_table.c (key and parser)</span><span class="lang">C</span></div>
+<pre data-hl="8,10,15"><code class="language-c">/* 5-tuple key: 13 bytes of data, 3 bytes of explicit zero padding. */
+struct flow_key {
+	uint32_t src_ip;	/* big endian, copied from the header */
+	uint32_t dst_ip;
+	uint16_t src_port;
+	uint16_t dst_port;
+	uint8_t  proto;
+	uint8_t  pad[3];
+};
+_Static_assert(sizeof(struct flow_key) == 16, "flow_key must be 16 bytes");
+...
+static int parse(struct rte_mbuf *m, struct flow_key *k)
+{
+	...
+	memset(k, 0, sizeof(*k));	/* zero the padding: keys are memcmp'd */</code></pre>
+    </div>
+    <p>The order of fields matters too: put the 4-byte fields first so that no padding appears <em>between</em> fields. <code>_Static_assert</code> turns a later edit that changes the size into a compile error instead of a silent table mismatch. Do not reach for a packed struct here: the natural layout is already 16 bytes, and packed structs make every field access slower on some CPUs.</p>
+
+    <!-- ===================================================== 3 -->
+    <h2 id="api"><span class="sec-num">3</span>The rte_hash API in one program</h2>
+    <p>A table is created once, from a parameter struct (<code class="src-path">lib/hash/rte_hash.h</code>):</p>
+    <div class="code-block">
+      <div class="code-head"><span class="file">code/flow_table.c (create)</span><span class="lang">C</span></div>
+<pre data-lines data-start="153" data-hl="165,166,167"><code class="language-c">	struct rte_hash_parameters hp = {
+		.name = "flow_table",
+		.entries = MAX_FLOWS,
+		.key_len = sizeof(struct flow_key),
+		.hash_func = rte_hash_crc,	/* CRC32C instruction on x86/Arm */
+		.hash_func_init_val = 0,
+		.socket_id = (int)rte_socket_id(),
+		.extra_flag = RTE_HASH_EXTRA_FLAGS_EXT_TABLE,	/* never -ENOSPC below entries */
+	};
+	struct rte_hash *h = rte_hash_create(&amp;hp);
+	if (h == NULL)
+		rte_exit(EXIT_FAILURE, "rte_hash_create: %s\n", rte_strerror(rte_errno));
+	/* Every position is &lt; rte_hash_max_key_id(h): make sure stats[] covers it. */
+	if (rte_hash_max_key_id(h) &lt; 0 ||
+	    (uint32_t)rte_hash_max_key_id(h) &gt; RTE_DIM(stats))</code></pre>
+    </div>
+    <div class="table-wrap">
+      <table class="compact">
+        <thead><tr><th>Field</th><th>Meaning</th></tr></thead>
+        <tbody>
+          <tr><td><code>name</code></td><td>Unique name (at most <code>RTE_HASH_NAMESIZE</code> = 32 bytes with the terminator). Used by <code>rte_hash_find_existing()</code>, e.g. from a secondary process. Creating a second table with the same name fails with <code>EEXIST</code>.</td></tr>
+          <tr><td><code>entries</code></td><td>How many keys the key store can hold (8 to 2<sup>30</sup>). The bucket array is <code>rte_align32pow2(entries) / 8</code> buckets, so it is rounded up to a power of two; the key store is not.</td></tr>
+          <tr><td><code>key_len</code></td><td>Bytes per key, fixed for the table.</td></tr>
+          <tr><td><code>hash_func</code></td><td><code>rte_hash_crc</code> (CRC32C, one instruction per 8 bytes with SSE4.2 or Armv8 CRC), <code>rte_jhash</code> (portable), or your own <code>uint32_t f(const void *key, uint32_t len, uint32_t init)</code>. NULL picks CRC when the CPU has it, else jhash.</td></tr>
+          <tr><td><code>hash_func_init_val</code></td><td>Seed passed to the hash function. Use a non-zero value with CRC (see <a href="#pitfalls">the zero-key pitfall</a>), and a secret random one if attackers choose your keys.</td></tr>
+          <tr><td><code>socket_id</code></td><td>NUMA node for the memory: the node of the lcores that will look up.</td></tr>
+          <tr><td><code>extra_flag</code></td><td>Bit flags: extendable buckets and the concurrency modes of <a href="#concurrency">section 7</a>.</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3 id="positions">Positions: the table gives you an index</h3>
+    <p>Most calls return a <span class="key-term">position</span>: a non-negative number that is unique to the key while the key is in the table. <code>rte_hash_add_key()</code> returns it, <code>rte_hash_lookup()</code> returns the same number for the same key, and <code>rte_hash_del_key()</code> returns it one last time. You can keep your per-flow data in a plain array indexed by position. How big must that array be? Ask the table: positions are always smaller than <code>rte_hash_max_key_id(h)</code>, so an array of <code>rte_hash_max_key_id(h)</code> elements is always large enough. For a table created without <code>RTE_HASH_EXTRA_FLAGS_MULTI_WRITER_ADD</code> that value is exactly <code>entries</code> and positions are in <code>[0, entries)</code>. With that flag the key store has extra slots for the per-lcore caches (section 7) and <code>rte_hash_add_key()</code> can return positions far above <code>entries</code>; an array of <code>entries</code> elements would then be overrun. (Despite its name, the function returns one more than the largest position: key-store slot 0 is a dummy, and position = slot - 1.) There are also <code>_data</code> variants that store and return a <code>void *</code> per key, when you would rather allocate per-flow objects.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg style="min-width:600px" viewBox="0 0 720 270" role="img" aria-labelledby="f-anat-t">
+        <title id="f-anat-t">rte_hash anatomy: the 32-bit hash is split into bucket index and signature; buckets hold signatures and key indexes; the key store holds keys and data; the position indexes the application's array</title>
+        <rect class="svg-box c1" x="20" y="10" width="300" height="24"/>
+        <rect class="svg-box c3" x="20" y="10" width="150" height="24"/>
+        <text class="svg-label center small mono" x="95" y="23">sig = hash &gt;&gt; 16</text>
+        <text class="svg-label center small" x="245" y="23">low 16 bits</text>
+        <path class="svg-line" d="M320,38 L320,44 L170,44 L170,38"/>
+        <path class="svg-line" d="M170,44 L130,44 L130,38" stroke-dasharray="4 3"/>
+        <text class="svg-label small mono" x="20" y="58">primary = hash &amp; bucket_bitmask</text>
+        <text class="svg-label small" x="330" y="22">32-bit hash = hash_func(key, key_len, init_val)</text>
+        <text class="svg-label small mono" x="330" y="38">alt bucket = (prim ^ sig) &amp; bucket_bitmask</text>
+        <text class="svg-label small" x="330" y="56">index bits = log2(buckets); above 65,536 buckets</text>
+        <text class="svg-label small" x="330" y="70">they reach into the sig bits (dashed)</text>
+        <path class="svg-arrow c1" d="M300,46 L300,66 L232,66 L232,82"/>
+        <text class="svg-label small bold" x="20" y="76">bucket array (64 B lines)</text>
+        <rect class="svg-box c7" x="20" y="84" width="96" height="34" rx="2"/>
+        <text class="svg-label center small" x="68" y="96">sig_current[8]</text><text class="svg-label center small mono" x="68" y="110">16 B</text>
+        <rect class="svg-box c7" x="116" y="84" width="150" height="34" rx="2"/>
+        <text class="svg-label center small" x="191" y="96">key_idx[8]</text><text class="svg-label center small mono" x="191" y="110">32 B</text>
+        <rect class="svg-box c7" x="266" y="84" width="40" height="34" rx="2"/>
+        <text class="svg-label center small" x="286" y="96">flag</text><text class="svg-label center small mono" x="286" y="110">8 B</text>
+        <rect class="svg-box c5" x="306" y="84" width="40" height="34" rx="2"/>
+        <text class="svg-label center small" x="326" y="96">next</text><text class="svg-label center small mono" x="326" y="110">8 B</text>
+        <path class="svg-arrow dashed c5" d="M346,101 L386,101"/>
+        <text class="svg-label small" x="390" y="98">extendable buckets</text>
+        <text class="svg-label small" x="390" y="112">(EXT_TABLE only)</text>
+        <path class="svg-arrow c2" d="M191,118 L191,160"/>
+        <text class="svg-label small" x="198" y="144">key_idx = position + 1</text>
+        <text class="svg-label small bold" x="20" y="156">key store (never moves)</text>
+        <rect class="svg-box c7 dashed" x="20" y="164" width="80" height="40" rx="2"/>
+        <text class="svg-label center small" x="60" y="178">[0] dummy</text>
+        <text class="svg-label center small" x="60" y="194">all zeros</text>
+        <rect class="svg-box c2" x="100" y="164" width="200" height="40" rx="2"/>
+        <text class="svg-label center small" x="150" y="184">pdata (8 B)</text>
+        <text class="svg-label center small" x="245" y="184">key (key_len)</text>
+        <line class="svg-line" x1="200" y1="164" x2="200" y2="204"/>
+        <rect class="svg-box c2" x="300" y="164" width="200" height="40" rx="2"/>
+        <text class="svg-label center small" x="400" y="184">[2] pdata | key</text>
+        <text class="svg-label small" x="510" y="188">&#8230; [entries]</text>
+        <path class="svg-arrow c3" d="M150,204 L150,236"/>
+        <text class="svg-label small bold" x="20" y="252">your array:</text>
+        <rect class="svg-box c3" x="100" y="236" width="180" height="26" rx="2"/>
+        <text class="svg-label center small mono" x="190" y="250">stats[position]</text>
+        <text class="svg-label small" x="300" y="246">no pointer per key, cache friendly,</text>
+        <text class="svg-label small" x="300" y="262">or use the pdata field (_data variants)</text>
+      </svg></div>
+      <figcaption><span class="fig-num"></span>The two tables inside rte_hash (<code class="src-path">lib/hash/rte_cuckoo_hash.h</code>). A bucket fits in one cache line. A signature is a cheap first filter: only when it matches is the key store read and the full key compared. Position = key-store index minus one, because entry 0 is a dummy.</figcaption>
+    </figure>
+
+    <h3 id="flow-table">flow_table.c: per-flow counters from a pcap</h3>
+    <p>The program reads packets from <code>net_pcap</code>. For each burst it parses up to 32 keys, looks them all up with one <code>rte_hash_lookup_bulk()</code> call, adds the misses, and bumps counters by position. At the end <code>rte_hash_iterate()</code> walks the table and the top 10 flows are printed.</p>
+    <div class="code-block">
+      <div class="code-head"><span class="file">code/flow_table.c (the burst loop)</span><span class="lang">C</span></div>
+<pre data-lines data-start="191" data-hl="193,202,209"><code class="language-c">		/* 2. one bulk lookup for the whole burst */
+		if (nk &gt; 0) {
+			rte_hash_lookup_bulk(h, kp, nk, pos);
+			bulk_calls++;
+		}
+		/* 3. + 4. add the misses, then update counters by position */
+		for (uint16_t i = 0; i &lt; nk; i++) {
+			if (pos[i] &lt; 0) {
+				/* A new flow. If the same new flow appears twice in
+				 * this burst, the second add simply returns the
+				 * position of the first: adds are idempotent. */
+				pos[i] = rte_hash_add_key(h, kp[i]);
+				if (pos[i] &lt; 0) {
+					printf("add failed: %d\n", pos[i]);
+					continue;
+				}
+				adds++;
+			}
+			struct flow_stats *s = &amp;stats[pos[i]];</code></pre>
+    </div>
+    <div class="code-block">
+      <div class="code-head"><span class="file">code/flow_table.c (iterate)</span><span class="lang">C</span></div>
+<pre><code class="language-c">	uint32_t next = 0, n = 0;	/* the iterator: start at 0 */
+	const void *k;
+	void *d;
+	int32_t p;
+	while ((p = rte_hash_iterate(h, &amp;k, &amp;d, &amp;next)) &gt;= 0)
+		all[n++] = (struct top){ .pos = p, .key = k };</code></pre>
+    </div>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt (section 2)</span></div>
+<pre><span class="dim">wrote flows.pcap: 3000 packets, 64 flows</span>
+<span class="prompt">$ </span><span class="cmd">./flow_table -l 0 --no-pci --no-huge -m 128 --file-prefix=ch17-flow --vdev=net_pcap0,rx_pcap=flows.pcap,tx_pcap=/dev/null</span>
+<span class="hl">packets 3000, not IPv4 TCP/UDP 30, bulk lookups 94, add calls 92</span>
+<span class="hl">flows in table: rte_hash_count() = 64</span>
+
+top 10 flows (of 64)                       pos   packets     bytes
+  TCP 10.17.0.1:1024 -&gt; 10.17.1.1:443           2      604    217348
+  UDP 10.17.0.2:1025 -&gt; 10.17.1.8:53            3      308    113890
+  UDP 10.17.0.3:1026 -&gt; 10.17.1.15:53           5      223     81962
+  TCP 10.17.0.4:1027 -&gt; 10.17.1.22:443         19      156     59568
+  UDP 10.17.0.5:1028 -&gt; 10.17.1.29:53          17      128     48702
+  UDP 10.17.0.6:1029 -&gt; 10.17.1.36:53           7      116     47120
+  TCP 10.17.0.7:1030 -&gt; 10.17.1.43:443          0       98     39528
+  UDP 10.17.0.9:1032 -&gt; 10.17.1.57:53          23       74     27838
+  UDP 10.17.0.8:1031 -&gt; 10.17.1.50:53          10       72     30346
+  TCP 10.17.0.10:1033 -&gt; 10.17.1.64:443        26       66     22466</pre>
+    </div>
+    <p class="output-caption">3000 packets, 30 ARP frames skipped, 94 bulk lookups (3000 / 32, rounded up). 92 add calls created 64 flows: 28 times a new flow appeared twice in the same burst, both packets missed in the bulk lookup, and the second add returned the existing position. The pcap was built with a Zipf-like mix (flow <em>f</em> has weight 1/(f+1)), and the counts follow it. Positions are handed out in no particular order; they are just indexes.</p>
+
+    <h3 id="api-list">The rest of the API</h3>
+    <div class="table-wrap">
+      <table class="compact">
+        <thead><tr><th>Call</th><th>Returns / does</th></tr></thead>
+        <tbody>
+          <tr><td><code>rte_hash_add_key(h, key)</code></td><td>Position (&gt;= 0), or <code>-EINVAL</code>, <code>-ENOSPC</code>. Adding an existing key returns its position.</td></tr>
+          <tr><td><code>rte_hash_add_key_data(h, key, data)</code></td><td>0 or negative errno. On an existing key it <em>replaces</em> the data pointer.</td></tr>
+          <tr><td><code>rte_hash_lookup(h, key)</code>, <code>rte_hash_lookup_data(h, key, &amp;data)</code></td><td>Position, or <code>-ENOENT</code>. The <code>_data</code> form returns the position too and writes the pointer.</td></tr>
+          <tr><td><code>rte_hash_del_key(h, key)</code></td><td>The position the key had, or <code>-ENOENT</code>.</td></tr>
+          <tr><td><code>rte_hash_hash(h, key)</code></td><td>The 32-bit hash the table would compute (<code>hash_sig_t</code>).</td></tr>
+          <tr><td><code>..._with_hash(h, key, sig)</code></td><td>Add, look up or delete with a hash you already have (from <code>rte_hash_hash()</code>, from the NIC, from another process).</td></tr>
+          <tr><td><code>rte_hash_lookup_bulk(h, keys, n, positions)</code></td><td>Up to <code>RTE_HASH_LOOKUP_BULK_MAX</code> (64) keys; a position or <code>-ENOENT</code> per key.</td></tr>
+          <tr><td><code>rte_hash_lookup_bulk_data(h, keys, n, &amp;hit_mask, data)</code></td><td>Number of hits; bit <em>i</em> of the 64-bit <code>hit_mask</code> is set when key <em>i</em> was found.</td></tr>
+          <tr><td><code>rte_hash_iterate(h, &amp;key, &amp;data, &amp;next)</code></td><td>Next stored key and its position; <code>-ENOENT</code> at the end.</td></tr>
+          <tr><td><code>rte_hash_count(h)</code>, <code>rte_hash_reset(h)</code>, <code>rte_hash_free(h)</code></td><td>Number of keys; empty the table; destroy it (<code>rte_hash_free()</code> does not free your data pointers).</td></tr>
+          <tr><td><code>rte_hash_get_key_with_position(h, pos, &amp;key)</code></td><td>Position back to the stored key, e.g. when your stats array says flow 17 is idle.</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- ===================================================== 4 -->
+    <h2 id="cuckoo"><span class="sec-num">4</span>Inside the table: cuckoo hashing</h2>
+    <p>An ordinary hash table puts a key in one bucket and chains or probes when the bucket is full. Long chains make a lookup cost unpredictable, which is poison for a packet budget of a few hundred cycles. <span class="key-term">Cuckoo hashing</span> gives every key exactly <strong>two</strong> candidate buckets, so a lookup reads at most two buckets (plus, only with <code>EXT_TABLE</code>, any extendable buckets chained to the secondary bucket). When both are full on insert, the table makes room by moving an existing entry to <em>its</em> other bucket, like the cuckoo chick pushing an egg out of the nest.</p>
+    <p>rte_hash uses the "partial-key" variant (from the MemC3 paper). From the 32-bit hash it takes:</p>
+    <ul>
+      <li>the <strong>primary bucket</strong>: <code>hash &amp; bucket_bitmask</code>,</li>
+      <li>the <strong>signature</strong>: <code>hash &gt;&gt; 16</code>, stored in the bucket next to the key index,</li>
+      <li>the <strong>alternative bucket</strong>: <code>(primary ^ sig) &amp; bucket_bitmask</code>.</li>
+    </ul>
+    <p>XOR is its own inverse: <code>(alt ^ sig) &amp; mask</code> gives the primary back. So an entry that sits in either bucket can find its other bucket from the bucket index and the signature alone, without reading or rehashing its key. That is what makes moves cheap: a move copies a 2-byte signature and a 4-byte index inside the bucket array, and the key store never changes (<code>get_alt_bucket_index()</code> in <code class="src-path">lib/hash/rte_cuckoo_hash.c</code>).</p>
+    <p>An insert in 26.11 tries, in this order:</p>
+    <ol>
+      <li>a free slot in the primary bucket;</li>
+      <li>a breadth-first search (BFS) starting at the primary bucket: can one of its entries move to its alternative bucket? If that one is full too, can one of <em>its</em> entries move? The search queue holds at most <code>RTE_HASH_BFS_QUEUE_MAX_LEN</code> = 1000 nodes;</li>
+      <li>the same search starting at the alternative bucket (whose first node is the alternative bucket itself, so a free slot there is used directly);</li>
+      <li>with <code>RTE_HASH_EXTRA_FLAGS_EXT_TABLE</code>: a linked extra bucket hung off the alternative bucket. Without it: <code>-ENOSPC</code>.</li>
+    </ol>
+    <p>Step through one insert. To keep the picture readable this is a toy table whose buckets have 4 slots (the real rte_hash has 8); every slot is drawn, so a bucket shown with four entries really is full. Before the second and fourth step you are asked to predict what happens.</p>
+
+    <div class="widget" id="w-cuckoo">
+      <div class="widget-head"><span class="widget-title">Cuckoo displacement: one insert, step by step</span><span class="badge">predict, then step</span></div>
+      <div class="widget-body">
+        <div class="scroll-x"><svg style="min-width:600px" viewBox="0 0 680 290" role="img" aria-label="A cuckoo hash table of 8 buckets with a key store; inserting key Z moves two entries along a BFS path"></svg></div>
+      </div>
+    </div>
+
+    <p>How long can such a chain get? The exercise 2 solution, <code>code/solutions/cuckoo_xray.c</code>, builds chains on purpose. It finds keys whose primary bucket is <em>c<sub>j</sub></em> and whose alternative is <em>c<sub>j+1</sub></em>, fills buckets <em>c<sub>0</sub></em> to <em>c<sub>L-1</sub></em> with eight of them each, inserts one more key with buckets (<em>c<sub>0</sub></em>, <em>c<sub>1</sub></em>), and counts the entries that changed bucket by reading the library's private bucket array.</p>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt (section 7, first part)</span></div>
+<pre><span class="prompt">$ </span><span class="cmd">./cuckoo_xray -l 0 --no-pci --no-huge -m 128 --file-prefix=ch17-xray</span>
+<span class="hl">== forced displacement chains (1024 entries = 128 buckets of 8) ==</span>
+<span class="hl">  1 full bucket(s) in the chain (8 keys): insert X ok, 1 entry moved, X in bucket 5 (its primary)</span>
+<span class="hl">  2 full bucket(s) in the chain (16 keys): insert X ok, 2 entries moved, X in bucket 5 (its primary)</span>
+<span class="hl">  3 full bucket(s) in the chain (24 keys): insert X ok, 3 entries moved, X in bucket 5 (its primary)</span>
+<span class="hl">  4 full bucket(s) in the chain (32 keys): insert X ok, 3 entries moved, X in bucket 9 (its secondary)</span>
+<span class="hl">  5 full bucket(s) in the chain (40 keys): insert X -&gt; -ENOSPC, table is only 3.9% full</span></pre>
+    </div>
+    <p class="output-caption">Up to three full buckets, the BFS from the primary finds the path and the new key lands in its primary bucket. The BFS queue holds 1000 nodes and every bucket it examines enqueues 8 more; the loop in <code>rte_hash_cuckoo_make_space_mw()</code> stops once fewer than 8 places are left, so only about 124 buckets are ever examined: the root, all 8 at depth 1, all 64 at depth 2 and only the first ~51 of the 512 at depth 3. Paths are therefore capped at three moves, and a three-move path is found only if it lies in that small examined part of level 3 (here it does, because the chain bucket is the first depth-3 node). With four full buckets the search from the primary fails, and the search from the alternative bucket (one level closer to the free bucket) succeeds: three moves, key in its secondary bucket. With five, both fail and the insert returns <code>-ENOSPC</code> while the table is 3.9% full. Random keys almost never build such chains; keys chosen by an attacker can, which is one reason to seed the hash with a secret.</p>
+
+    <!-- ===================================================== 5 -->
+    <h2 id="load-factor"><span class="sec-num">5</span>How full can it get?</h2>
+    <p>The <span class="key-term">load factor</span> is the share of the table in use: keys stored divided by <code>entries</code>. With one hash function and one slot per bucket, a table starts failing early. Two choices per key plus 8 slots per bucket plus displacement push the first failure very close to 100%. The simulator below runs the same insert algorithm as rte_hash (same bucket and signature formulas, same BFS order and queue limit) on a 1024-entry table of 128 buckets. Move the slider to offer more keys.</p>
+
+    <div class="widget" id="w-load">
+      <div class="widget-head"><span class="widget-title">Load factor: fill a 1024-entry table</span><span class="badge">interactive</span></div>
+      <div class="widget-body">
+        <div class="scroll-x"><svg style="min-width:560px" viewBox="0 0 640 345" role="img" aria-label="128 buckets of 8 slots, coloured by whether each entry is in its primary or secondary bucket, with a chart of the secondary share as the table fills"></svg></div>
+        <div class="diagram-legend">
+          <span><span class="sw" style="background:var(--c2)"></span>entry in its primary bucket</span>
+          <span><span class="sw" style="background:var(--c3)"></span>entry in its secondary bucket</span>
+          <span><span class="sw" style="background:var(--surface-2)"></span>free slot</span>
+          <span><span class="sw" style="border:2px solid var(--c5)"></span>bucket with an extendable chain</span>
+          <span><span class="sw" style="border:2px solid var(--accent)"></span>where the last key went</span>
+        </div>
+        <div class="stat-row">
+          <div class="stat"><div class="stat-label">keys stored</div><div class="stat-value" id="lf-stored">0</div></div>
+          <div class="stat"><div class="stat-label">load</div><div class="stat-value"><span id="lf-load">0</span><span class="stat-unit">%</span></div></div>
+          <div class="stat"><div class="stat-label">in primary</div><div class="stat-value"><span id="lf-prim">-</span><span class="stat-unit">%</span></div></div>
+          <div class="stat"><div class="stat-label">in secondary</div><div class="stat-value"><span id="lf-sec">-</span><span class="stat-unit">%</span></div></div>
+          <div class="stat"><div class="stat-label">first -ENOSPC at key</div><div class="stat-value" id="lf-first">-</div></div>
+          <div class="stat"><div class="stat-label">failed adds</div><div class="stat-value" id="lf-fails">0</div></div>
+          <div class="stat"><div class="stat-label">ext buckets</div><div class="stat-value" id="lf-extb">off</div></div>
+          <div class="stat"><div class="stat-label">longest move chain</div><div class="stat-value" id="lf-moves">0</div></div>
+        </div>
+      </div>
+      <div class="controls">
+        <label>keys offered <input type="range" id="lf-n" min="0" max="1100" step="1" value="700"> <output id="lf-nout"></output></label>
+        <label><input type="checkbox" id="lf-ext"> RTE_HASH_EXTRA_FLAGS_EXT_TABLE</label>
+        <button class="btn small" type="button" id="lf-fail">Jump to first failure</button>
+        <button class="btn small" type="button" id="lf-seed">New random keys</button>
+      </div>
+    </div>
+    <p>Things to try: drag slowly from 500 to 900 and watch orange (secondary) entries appear, first in the busiest buckets. Press "Jump to first failure": without extendable buckets the first <code>-ENOSPC</code> comes close to 99% (about 98.5-99.7% depending on the keys, like the 98% of the real 1M table below); after that some adds still succeed and some fail, because each depends on the key's two buckets. Tick EXT_TABLE: overflow keys now go to chained buckets (purple frames) and the only limit left is the key store's 1024 entries.</p>
+
+    <p>The real thing, on a 1,048,576-entry table with random 16-byte keys (<code>code/hash_fill.c</code>, part A):</p>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt (section 1, load factors)</span></div>
+<pre><span class="prompt">$ </span><span class="cmd">./hash_fill -l 0 --no-pci --no-huge -m 256 --file-prefix=ch17-fill</span>
+== A. load factor at the first failed insert: crc table ==
+<span class="hl">  crc          entries=1048576  first failure after  1027289 keys -&gt; load  98.0%  (-ENOSPC, 381 cycles/add)</span>
+  rte_hash_count() = 1027289
+...
+== A. load factor: jhash table ==
+<span class="hl">  jhash        entries=1048576  first failure after  1028347 keys -&gt; load  98.1%  (-ENOSPC, 367 cycles/add)</span>
+...
+== A. load factor: crc table with extendable buckets ==
+<span class="hl">  crc+ext      entries=1048576  first failure after  1048576 keys -&gt; load 100.0%  (-ENOSPC, 430 cycles/add)</span>
+...
+== A. load factor: crc table, non power-of-two size ==
+<span class="hl">  crc 1000000  entries=1000000  first failure after  1000000 keys -&gt; load 100.0%  (-ENOSPC, 263 cycles/add)</span></pre>
+    </div>
+    <p class="output-caption">CRC and jhash both reach about 98% before the first failure; with EXT_TABLE the table takes all 1,048,576 keys. The last line is a sizing lesson: <code>entries = 1000000</code> gets a bucket array for 1,048,576 slots (rounded up to a power of two) but a key store of exactly 1,000,000, so it fills to 100% of <code>entries</code>: the buckets have 4.9% spare room.</p>
+    <p>And the primary/secondary split as the 65,536-entry table in <code>cuckoo_xray</code> fills (the same view as the simulator's chart, measured on the real bucket array):</p>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt (section 7, second part)</span></div>
+<pre>== where do entries live as the table fills? ==
+  % used   in primary   in secondary   (65536 entries, random keys)
+   25.0     100.0%          0.0%
+   50.0      99.2%          0.8%
+   75.0      94.2%          5.8%
+   90.0      87.1%         12.9%
+   95.0      83.1%         16.9%
+<span class="hl">   98.6      78.7%         21.3%</span></pre>
+    </div>
+    <p class="output-caption">Up to half full almost every key is in its primary bucket, so almost every lookup reads one bucket. At 95% one key in six lives in its secondary bucket and a lookup that misses the signature in the primary must read a second cache line. The hash library guide's tables (<code class="src-path">doc/guides/prog_guide/hash_lib.rst</code>) show the same trend. <strong>Sizing rule:</strong> give the table 20-50% headroom over the keys you expect; the table is cheap, and lookups stay one-bucket.</p>
+
+    <!-- ===================================================== 6 -->
+    <h2 id="bulk"><span class="sec-num">6</span>Bulk lookups: hiding memory latency</h2>
+    <p>A table of a million flows is tens of megabytes. Random keys land in random buckets, so most lookups miss the CPU caches twice: once for the bucket, once for the key-store entry. A single lookup must wait for each load before it can continue. <code>rte_hash_lookup_bulk()</code> handles a whole burst in stages: compute all hashes and prefetch all buckets; then compare all signatures and prefetch the matching keys; then compare the keys. While the CPU works on key 0, the loads for keys 1 to 63 are already in flight, so the waits overlap (<span class="key-term">memory-level parallelism</span>). Bulk lookups also compare signatures with SIMD (<code class="src-path">lib/hash/compare_signatures_x86.h</code>).</p>
+
+    <div class="widget" id="w-bulk">
+      <div class="widget-head"><span class="widget-title">Single vs bulk lookup timeline</span><span class="badge">animation</span></div>
+      <div class="widget-body">
+        <div class="scroll-x"><svg style="min-width:560px" viewBox="0 0 640 300" role="img" aria-label="Timeline of hash, signature compare and key compare work and memory waits for single and bulk lookups"></svg></div>
+        <div class="diagram-legend">
+          <span><span class="sw" style="background:var(--c1)"></span>hash (20 cycles)</span>
+          <span><span class="sw" style="background:var(--c2)"></span>signature compare (8)</span>
+          <span><span class="sw" style="background:var(--c6)"></span>key compare (10)</span>
+          <span><span class="sw" style="background:var(--c4-soft);border-color:var(--c4)"></span>CPU stalled on memory</span>
+          <span><span class="sw" style="background:var(--c5)"></span>load in flight</span>
+        </div>
+        <div class="stat-row">
+          <div class="stat"><div class="stat-label">single, per key</div><div class="stat-value"><span id="bk-single">0</span><span class="stat-unit">cycles</span></div></div>
+          <div class="stat"><div class="stat-label">bulk, per key</div><div class="stat-value"><span id="bk-bulk">0</span><span class="stat-unit">cycles</span></div></div>
+          <div class="stat"><div class="stat-label">speed-up</div><div class="stat-value" id="bk-gain">-</div></div>
+        </div>
+      </div>
+      <div class="controls">
+        <label>miss latency <input type="range" id="bk-lat" min="10" max="300" step="10" value="80"> <output id="bk-latout"></output></label>
+        <label>keys in burst <input type="range" id="bk-n" min="1" max="8" step="1" value="6"> <output id="bk-nout"></output></label>
+      </div>
+    </div>
+    <p>The model is simple on purpose (fixed costs, unlimited outstanding loads), but it shows the two facts that matter. With one key there is nothing to overlap and bulk is no faster. With a cache-resident table (latency 10) there is little to hide. Big tables, cold caches and full bursts are where bulk lookups pay.</p>
+    <p>Measured on this VM (<code>code/hash_fill.c</code> part B, all keys of the full tables, one warm-up pass, median of 5 runs, TSC cycles per key):</p>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt (section 1, lookup cost)</span></div>
+<pre><span class="prompt">$ </span><span class="cmd">./hash_fill -l 0 --no-pci --no-huge -m 256 --file-prefix=ch17-fill</span>
+
+== B. lookup cost, crc table (1027289 keys, 5 runs each) ==
+<span class="hl">    single      126.7 cycles/key   (min 126.0, max 134.2)</span>
+    with_hash   104.9 cycles/key   (min 102.1, max 153.7)
+<span class="hl">    bulk(64)     51.1 cycles/key   (min 51.0, max 51.7)</span>
+    bulk_data    50.0 cycles/key   (min 49.7, max 50.6)
+    miss         82.7 cycles/key   (min 81.8, max 96.5)
+...
+== B. lookup cost, jhash table (1028347 keys) ==
+<span class="hl">    single      162.7 cycles/key   (min 162.0, max 167.5)</span>
+    with_hash    98.6 cycles/key   (min 98.5, max 102.9)
+<span class="hl">    bulk(64)     58.2 cycles/key   (min 57.8, max 59.9)</span>
+    bulk_data    57.5 cycles/key   (min 57.1, max 57.7)
+    miss        103.0 cycles/key   (min 102.9, max 103.7)
+</pre>
+    </div>
+    <div class="table-wrap">
+      <table class="compact">
+        <thead><tr><th>Lookup style (crc table, 1,027,289 keys)</th><th class="num">median</th><th class="num">min</th><th class="num">max</th><th>What it shows</th></tr></thead>
+        <tbody>
+          <tr><td><code>rte_hash_lookup()</code></td><td class="num">126.7</td><td class="num">126.0</td><td class="num">134.2</td><td>hash + two dependent cache misses per key</td></tr>
+          <tr><td><code>rte_hash_lookup_with_hash()</code></td><td class="num">104.9</td><td class="num">102.1</td><td class="num">153.7</td><td>hash computed outside the loop: saves the hash, not the misses</td></tr>
+          <tr><td><code>rte_hash_lookup_bulk()</code> 64</td><td class="num">51.1</td><td class="num">51.0</td><td class="num">51.7</td><td>misses overlapped: 2.5x faster than single</td></tr>
+          <tr><td><code>rte_hash_lookup_bulk_data()</code> 64</td><td class="num">50.0</td><td class="num">49.7</td><td class="num">50.6</td><td>same work, returns data pointers and a hit mask</td></tr>
+          <tr><td>miss, <code>rte_hash_lookup()</code></td><td class="num">82.7</td><td class="num">81.8</td><td class="num">96.5</td><td>no key-store read: the signatures already say "absent"</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>jhash makes single lookups slower (162.7 vs 126.7 cycles) because jhash of 16 bytes costs more than two CRC32 instructions; with the hash precomputed, both tables cost about the same (104.9 vs 98.6, within the run-to-run noise: note the crc max of 153.7), which shows the table walk itself is identical. These are VM numbers on a shared 4-core machine: absolute values move by 20-30% between runs; the ratios are stable.</p>
+
+    <h3 id="nic-hash">Reusing the NIC's hash</h3>
+    <p>When the NIC delivers an RSS hash (<code>RTE_MBUF_F_RX_RSS_HASH</code> set in <code>ol_flags</code>), you can pass <code>mbuf-&gt;hash.rss</code> as the signature to <code>rte_hash_lookup_with_hash()</code> and its bulk variant <code>rte_hash_lookup_with_hash_bulk_data()</code>. That saves the hash computation (the 22 cycles between "single" and "with_hash" above). Two conditions: every add for that table must use the same hash (<code>rte_hash_add_key_with_hash()</code> with the same function), and the RSS hash must cover exactly the key's fields. If some packets arrive without an RSS hash, or with an RSS hash over different fields (a different <code>rss_hf</code>, see ch15), you would compute a different hash for the same key and miss. Software-only ports such as <code>net_pcap</code> deliver no RSS hash, which is why <code>flow_table.c</code> lets the table hash.</p>
+
+    <!-- ===================================================== 7 -->
+    <h2 id="concurrency"><span class="sec-num">7</span>Concurrency: who may call what</h2>
+    <p>By default an rte_hash is safe for many concurrent <em>readers</em> and <strong>one writer at a time with no readers</strong>. Anything else must be requested at creation with <code>extra_flag</code> (<a href="../14-concurrency-atomics-rcu/index.html">ch14</a> explains the underlying primitives).</p>
+    <div class="table-wrap">
+      <table class="compact">
+        <thead><tr><th>Flag</th><th>Effect</th><th>Cost / catch</th></tr></thead>
+        <tbody>
+          <tr><td><code>RTE_HASH_EXTRA_FLAGS_MULTI_WRITER_ADD</code> (0x02)</td><td>Several lcores may add and delete concurrently: writers take a lock, and each lcore gets a cache of free key slots.</td><td>The key store grows by <code>(RTE_MAX_LCORE - 1) * (LCORE_CACHE_SIZE - 1)</code> slots for those caches, so positions can reach <code>entries</code> and beyond: size per-position arrays with <code>rte_hash_max_key_id(h)</code>, not <code>entries</code>.</td></tr>
+          <tr><td><code>RTE_HASH_EXTRA_FLAGS_RW_CONCURRENCY</code> (0x04)</td><td>Readers and writers concurrently, with a reader-writer lock.</td><td>Every lookup takes the read lock: readers slow down and stall behind writers.</td></tr>
+          <tr><td><code>RTE_HASH_EXTRA_FLAGS_RW_CONCURRENCY_LF</code> (0x20)</td><td>Lock-free readers. Writers bump a change counter (<code>tbl_chng_cnt</code>) around cuckoo moves; a reader that saw it change retries, so a key being moved is never reported missing.</td><td>Implies <code>NO_FREE_ON_DEL</code>: a delete does not recycle the key slot, because a reader may still be looking at it. Cannot be combined with <code>RW_CONCURRENCY</code>.</td></tr>
+          <tr><td><code>RTE_HASH_EXTRA_FLAGS_TRANS_MEM_SUPPORT</code> (0x01)</td><td>Use Intel TSX (hardware transactional memory) for writer critical sections when the CPU has it.</td><td>TSX is disabled on most current x86 parts; harmless when absent.</td></tr>
+          <tr><td><code>RTE_HASH_EXTRA_FLAGS_NO_FREE_ON_DEL</code> (0x10)</td><td>Delete leaves the slot (and your data) reserved; you call <code>rte_hash_free_key_with_position()</code> later.</td><td>Forget the call and the table fills up with ghosts.</td></tr>
+          <tr><td><code>RTE_HASH_EXTRA_FLAGS_EXT_TABLE</code> (0x08)</td><td>Extendable buckets: no <code>-ENOSPC</code> until the key store is full.</td><td>Keys in chains cost extra cache misses; deletes compact chains.</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3 id="lf-rcu">Why a lock-free delete needs RCU</h3>
+    <p>With <code>RW_CONCURRENCY_LF</code>, <code>rte_hash_lookup_data()</code> can hand a reader a pointer to your flow object at the same moment the writer deletes that flow. If the writer frees the object right away, the reader is now reading freed memory, and if the key slot is recycled, the reader can even see another flow's key. The fix is the one from ch14: free only after a <span class="key-term">grace period</span>, when every reader has passed a quiescent state.</p>
+    <figure class="diagram">
+      <div class="scroll-x"><svg style="min-width:600px" viewBox="0 0 720 210" role="img" aria-labelledby="f-rcu-t">
+        <title id="f-rcu-t">Timeline: a reader holds a pointer while the writer deletes the key; the slot and data wait in the defer queue until both readers report quiescent states</title>
+        <text class="svg-label small bold" x="10" y="38">writer</text>
+        <text class="svg-label small bold" x="10" y="98">reader 1</text>
+        <text class="svg-label small bold" x="10" y="158">reader 2</text>
+        <line class="svg-line" x1="80" y1="34" x2="700" y2="34"/>
+        <line class="svg-line" x1="80" y1="94" x2="700" y2="94"/>
+        <line class="svg-line" x1="80" y1="154" x2="700" y2="154"/>
+        <rect class="svg-box c4" x="220" y="20" width="120" height="28"/>
+        <text class="svg-label center small" x="280" y="34">del_key(K)</text>
+        <rect class="svg-box c5" x="340" y="20" width="250" height="28"/>
+        <text class="svg-label center small" x="465" y="34">slot + data wait in the defer queue</text>
+        <rect class="svg-box c2" x="590" y="20" width="110" height="28"/>
+        <text class="svg-label center small" x="645" y="34">free_key_data_func</text>
+        <rect class="svg-box c3" x="150" y="80" width="300" height="28"/>
+        <text class="svg-label center small" x="300" y="94">lookup(K) &#8594; p; still reading *p</text>
+        <circle class="svg-fill-c1" cx="470" cy="94" r="7"/>
+        <text class="svg-label small" x="480" y="118">quiescent</text>
+        <circle class="svg-fill-c1" cx="250" cy="154" r="7"/>
+        <circle class="svg-fill-c1" cx="420" cy="154" r="7"/>
+        <text class="svg-label small" x="430" y="178">quiescent</text>
+        <path class="svg-line dashed" d="M340,10 L340,195"/>
+        <path class="svg-line dashed" d="M470,10 L470,195"/>
+        <text class="svg-label small" x="344" y="200">token taken</text>
+        <text class="svg-label small" x="474" y="200">all readers passed it: grace period over</text>
+      </svg></div>
+      <figcaption><span class="fig-num"></span>With RCU attached, <code>rte_hash_del_key()</code> unlinks the key from its bucket at once (new lookups miss it), but the key slot and your data go into a defer queue tagged with a QSBR token. They are released only once every registered reader has reported a quiescent state after that token, so reader 1's pointer stays valid until it is done.</figcaption>
+    </figure>
+    <p>rte_hash can drive this for you. Create a QSBR variable, attach it with <code>rte_hash_rcu_qsbr_add()</code>, and pass a <code>free_key_data_func</code>. Readers register and call <code>rte_rcu_qsbr_quiescent()</code> whenever they hold no pointers into the table (typically once per burst).</p>
+    <div class="code-block">
+      <div class="code-head"><span class="file">code/hash_rcu.c (attach RCU)</span><span class="lang">C</span></div>
+<pre data-lines data-hl="6,9,11"><code class="language-c">	size_t sz = rte_rcu_qsbr_get_memsize(RTE_MAX_LCORE);
+	qsv = rte_zmalloc("ch17_qsbr", sz, RTE_CACHE_LINE_SIZE);
+	rte_rcu_qsbr_init(qsv, RTE_MAX_LCORE);
+
+	struct rte_hash_rcu_config rc = {
+		.v = qsv,
+		.mode = RTE_HASH_QSBR_MODE_DQ,	/* defer queue (or _SYNC: block) */
+		.trigger_reclaim_limit = 64,	/* reclaim when 64 wait */
+		.free_key_data_func = free_flow_cb,
+	};
+	rte_hash_rcu_qsbr_add(h, &amp;rc);		/* right after rte_hash_create() */</code></pre>
+    </div>
+    <div class="table-wrap">
+      <table class="compact">
+        <thead><tr><th><code>struct rte_hash_rcu_config</code> field</th><th>Meaning</th></tr></thead>
+        <tbody>
+          <tr><td><code>v</code></td><td>The QSBR variable the readers report to.</td></tr>
+          <tr><td><code>mode</code></td><td><code>RTE_HASH_QSBR_MODE_DQ</code> (0, default): deletes go to a defer queue and are reclaimed later. <code>RTE_HASH_QSBR_MODE_SYNC</code>: every delete blocks in <code>rte_rcu_qsbr_synchronize()</code>.</td></tr>
+          <tr><td><code>dq_size</code></td><td>Defer queue size; 0 means the number of key slots.</td></tr>
+          <tr><td><code>trigger_reclaim_limit</code>, <code>max_reclaim_size</code></td><td>Reclaim automatically once this many entries wait; free at most this many per reclaim (0 = <code>RTE_HASH_RCU_DQ_RECLAIM_MAX</code>).</td></tr>
+          <tr><td><code>free_key_data_func</code>, <code>key_data_ptr</code></td><td>Called as <code>f(key_data_ptr, data)</code> for each reclaimed entry, to free your object. <strong>Since 26.03</strong> it is also called, after a grace period, for the <em>old</em> pointer that <code>rte_hash_add_key_data()</code> replaces on an existing key.</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p><code>hash_rcu.c</code> runs a writer on lcore 0 that adds, updates (replaces the data pointer) and deletes flows as fast as it can, and readers on lcores 1 and 2 that look flows up and then <em>use</em> them: they read a magic word and the flow id inside the object a little later. Freed objects are poisoned first, so a use-after-free is visible. The <code>unsafe</code> mode frees right away and recycles the slot with <code>rte_hash_free_key_with_position()</code>, which is what you would write if you forgot about readers.</p>
+    <div class="code-block">
+      <div class="code-head"><span class="file">code/hash_rcu.c (reader)</span><span class="lang">C</span></div>
+<pre data-lines data-hl="6,17"><code class="language-c">	while (!rte_atomic_load_explicit(&amp;stop, rte_memory_order_relaxed)) {
+		for (int i = 0; i &lt; 32; i++) {
+			uint32_t id = (uint32_t)rte_rand_max(KEYS);
+			struct flow *f;
+			st-&gt;lookups++;
+			if (rte_hash_lookup_data(h, &amp;id, (void **)&amp;f) &lt; 0)
+				continue;
+			st-&gt;hits++;
+			/* Use the data a little while, as real code would. */
+			uint32_t m1 = f-&gt;magic;
+			for (int s = 0; s &lt; 20; s++)
+				rte_pause();
+			if (m1 != MAGIC_LIVE || f-&gt;magic != MAGIC_LIVE || f-&gt;id != id)
+				st-&gt;bad++;
+		}
+		/* No references into the table are held here: tell RCU. */
+		rte_rcu_qsbr_quiescent(qsv, me);
+	}</code></pre>
+    </div>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt (section 3)</span></div>
+<pre><span class="prompt">$ </span><span class="cmd">./hash_rcu -l 0-2 --no-pci --no-huge -m 128 --file-prefix=ch17-rcu</span>
+mode: RCU (rte_hash_rcu_qsbr_add, defer queue)
+writer: 1627763 adds, 1630569 updates, 1627602 deletes, 0 -ENOSPC, 673 keys left
+reader lcore 1: 6288448 lookups, 4190394 hits, 0 saw freed/reused data
+reader lcore 2: 6401632 lookups, 4265575 hits, 0 saw freed/reused data
+<span class="hl">RCU: free_key_data_func ran 3258171 times (final drain freed 64, 0 still pending)</span>
+<span class="ok">result: 0 errors</span>
+
+<span class="prompt">$ </span><span class="cmd">./hash_rcu -l 0-2 --no-pci --no-huge -m 128 --file-prefix=ch17-rcu -- unsafe</span>
+mode: UNSAFE (free immediately, no RCU)
+writer: 2130374 adds, 2124657 updates, 2130203 deletes, 0 -ENOSPC, 683 keys left
+reader lcore 1: 5975360 lookups, 3977108 hits, 3400 saw freed/reused data
+reader lcore 2: 5967328 lookups, 3974335 hits, 3325 saw freed/reused data
+<span class="err">result: USE-AFTER-FREE DETECTED</span></pre>
+    </div>
+    <p class="output-caption">About 5 million writer operations in 2 seconds against 12.7 million reads. With RCU: zero bad reads, and every replaced or deleted object (about 3.3 million) was freed by the library's callback after a grace period; the final drain frees what was still queued once the readers have gone offline. Without RCU: thousands of reads saw a poisoned or reused object. On a real system that is a crash or, worse, wrong data for another flow.</p>
+    <div class="callout warning"><div class="callout-title">Deferred slots count against capacity</div><p>Keys waiting in the defer queue still hold their key slot. In a first version of <code>hash_rcu.c</code> the table had 2048 entries for at most 1024 live keys, and the writer churns millions of keys per second. Whenever the VM descheduled a reader for a moment, the grace period stalled, the slots filled with deleted-but-not-reclaimed keys, and we saw between 980 and 292,130 <code>-ENOSPC</code> adds per run plus <code>RCU: rte_rcu_qsbr_dq_enqueue(): Enqueue failed</code> (the queue was full, so the library fell back to a blocking synchronize). With 16,384 entries it ran clean. Size <code>entries</code> for live keys <em>plus</em> the keys you delete during the longest reader stall you can tolerate, and make readers report quiescent states often.</p></div>
+
+    <!-- ===================================================== 8 -->
+    <h2 id="fbk"><span class="sec-num">8</span>rte_fbk_hash: the four-byte key table</h2>
+    <p><code>rte_fbk_hash</code> (<code class="src-path">lib/hash/rte_fbk_hash.h</code>) is a much simpler structure for keys of exactly 4 bytes (an IPv4 address, a VLAN plus port) with a 16-bit value. Each entry is one 8-byte word (<code>is_entry</code>, <code>value</code>, <code>key</code>), each key has one bucket of <code>entries_per_bucket</code> entries, and add, lookup and delete are <code>static inline</code> functions that scan that bucket. There is no second bucket and no displacement: a full bucket means a failed add.</p>
+    <div class="code-block">
+      <div class="code-head"><span class="file">code/efd_member.c (fbk)</span><span class="lang">C</span></div>
+<pre><code class="language-c">		struct rte_fbk_hash_params fp_params = {
+			.name = name, .entries = 1 &lt;&lt; 18,	/* power of two */
+			.entries_per_bucket = per_bucket[b],	/* power of two, &lt;= 256 */
+			.socket_id = (int)socket,
+			.hash_func = NULL,	/* default: CRC32C of the 4 bytes */
+			.init_val = 0,
+		};
+		struct rte_fbk_hash_table *fbk = rte_fbk_hash_create(&amp;fp_params);
+		...
+		rte_fbk_hash_add_key(fbk, in[i].src_ip, target[i]);	/* key, uint16_t value */
+		int v = rte_fbk_hash_lookup(fbk, in[i].src_ip);		/* value or -ENOENT */</code></pre>
+    </div>
+    <p>Section 11 shows the consequence: with 4 entries per bucket, 1,774 of 100,000 adds failed at a load of only 0.37; with 16 per bucket, 8 failed. Use fbk for small, fixed tables where an occasional failure is handled (or impossible because the key set is known), and rte_hash for anything that must fill up.</p>
+
+    <!-- ===================================================== 9 -->
+    <h2 id="efd"><span class="sec-num">9</span>EFD: a value per key, without storing keys</h2>
+    <p>Picture a load balancer in front of 4 servers with 100 million flows. It needs "flow &#8594; server" (2 bits of answer) for every packet, but a hash table must store every 16-byte key to give that answer. The <span class="key-term">Elastic Flow Distributor</span> (<code class="src-path">lib/efd/rte_efd.h</code>, based on the ScaleBricks paper) stores no keys in its lookup table. It splits the keys into small groups (about 22 keys each) and, for each group and each bit of the value, searches for a hash-function index such that that function, applied to every key in the group, produces exactly the right bits. The lookup table stores only those indexes and a 16-bit lookup word per value bit: a perfect hash for the value, not for the key.</p>
+    <figure class="diagram">
+      <div class="scroll-x"><svg style="min-width:600px" viewBox="0 0 720 220" role="img" aria-labelledby="f-efd-t">
+        <title id="f-efd-t">EFD lookup: key hashed to a chunk and bin, bin chooses one of 64 groups; the group stores a hash function index and lookup bits per value bit; the value is computed; offline table keeps the keys for updates</title>
+        <rect class="svg-box c3" x="10" y="20" width="90" height="34"/>
+        <text class="svg-label center" x="55" y="37">key</text>
+        <path class="svg-arrow" d="M100,37 L140,37"/>
+        <rect class="svg-box c1" x="140" y="10" width="160" height="54"/>
+        <text class="svg-label center small" x="220" y="26">jhash &#8594; chunk, bin (256)</text>
+        <text class="svg-label center small" x="220" y="44">bin_choice (2 bits) &#8594;</text>
+        <text class="svg-label center small" x="220" y="58">group (64 per chunk)</text>
+        <path class="svg-arrow" d="M300,37 L340,37"/>
+        <rect class="svg-box c5" x="340" y="10" width="190" height="54"/>
+        <text class="svg-label center small" x="435" y="26">group: per value bit i</text>
+        <text class="svg-label center small mono" x="435" y="44">hash_idx[i] (16 bit)</text>
+        <text class="svg-label center small mono" x="435" y="58">lookup_table[i] (16 bit)</text>
+        <path class="svg-arrow" d="M530,37 L570,37"/>
+        <rect class="svg-box c2" x="570" y="10" width="140" height="54"/>
+        <text class="svg-label center small" x="640" y="26">bit i = lookup_table[i]</text>
+        <text class="svg-label center small" x="640" y="42">&gt;&gt; ((A + B*hash_idx[i])</text>
+        <text class="svg-label center small" x="640" y="58">&gt;&gt; shift) &amp; 1</text>
+        <text class="svg-label small" x="340" y="84">A, B = two CRC hashes of the key</text>
+        <rect class="svg-box c2 dashed" x="10" y="110" width="330" height="96"/>
+        <text class="svg-label small bold" x="20" y="130">online table (per socket, used by lookups)</text>
+        <text class="svg-label small" x="20" y="150">128 chunks x (64 B bin choices + 64 groups x 32 B)</text>
+        <text class="svg-label small" x="20" y="168">= 270,592 bytes for 100k keys: 2.7 B per key</text>
+        <text class="svg-label small" x="20" y="190">no keys: an unknown key still yields some value</text>
+        <rect class="svg-box c7 dashed" x="370" y="110" width="340" height="96"/>
+        <text class="svg-label small bold" x="380" y="130">offline table (one socket, used by updates)</text>
+        <text class="svg-label small" x="380" y="150">keys + values per group, so a later update can</text>
+        <text class="svg-label small" x="380" y="168">re-run the brute-force search for its group</text>
+        <text class="svg-label small" x="380" y="190">key array + rules: about 5 MB here</text>
+      </svg></div>
+      <figcaption><span class="fig-num"></span>EFD's two tables (<code class="src-path">lib/efd/rte_efd.c</code>). Lookups touch only the small online table; the big offline table can live on another NUMA node, or even another machine in the ScaleBricks design. The value width is the build-time constant <code>RTE_EFD_VALUE_NUM_BITS</code> (8 by default).</figcaption>
+    </figure>
+    <div class="code-block">
+      <div class="code-head"><span class="file">code/efd_member.c (EFD)</span><span class="lang">C</span></div>
+<pre><code class="language-c">	struct rte_efd_table *efd = rte_efd_create("em_efd", NFLOWS,
+			sizeof(struct flow_key), 1ULL &lt;&lt; socket,	/* online table(s) */
+			(uint8_t)socket);				/* offline table */
+	int r = rte_efd_update(efd, socket, &amp;in[i], target[i]);
+	/* 0, RTE_EFD_UPDATE_WARN_GROUP_FULL, RTE_EFD_UPDATE_NO_CHANGE
+	 * or RTE_EFD_UPDATE_FAILED (fatal: table now inconsistent) */
+	efd_value_t v = rte_efd_lookup(efd, socket, &amp;in[i]);	/* always "succeeds" */</code></pre>
+    </div>
+    <p>The catch is in the header comment of <code>rte_efd_lookup()</code>: lookups <em>always</em> succeed. A key that was never inserted gets a pseudo-random value, and EFD cannot tell you it is unknown. Use it where every key that reaches the lookup is known to be valid (for example, after another stage has accepted the flow), or pair it with a member filter. <code>rte_efd_lookup_bulk()</code> handles up to <code>RTE_EFD_BURST_MAX</code> (32) keys. The shipped <code class="src-path">examples/server_node_efd</code> sample uses EFD in a multi-process load balancer.</p>
+
+    <!-- ===================================================== 10 -->
+    <h2 id="member"><span class="sec-num">10</span>The member library: set summaries</h2>
+    <p>The <span class="key-term">member</span> library (<code class="src-path">lib/member/rte_member.h</code>) answers "is this key in set <em>N</em>?" without storing keys. Three types:</p>
+    <ul>
+      <li><strong>HT</strong> (<code>RTE_MEMBER_TYPE_HT</code>): a cuckoo-like table of 16-bit signatures and set ids, 16 entries per bucket. Many sets (ids 1 to 0x7FFF). In cache mode (<code>is_cache = 1</code>) new keys may evict old ones, so false negatives are possible; in non-cache mode they are not. False positives happen when another key has the same bucket and signature.</li>
+      <li><strong>vBF</strong> (<code>RTE_MEMBER_TYPE_VBF</code>): a vector of Bloom filters, one per set, at most 32 sets (<code>num_set</code> 1, 2, 4, 8, 16 or 32). Never a false negative. You give <code>num_keys</code> and <code>false_positive_rate</code>; the library sizes the bit arrays and picks the number of hash functions.</li>
+      <li><strong>Sketch</strong> (<code>RTE_MEMBER_TYPE_SKETCH</code>): a count-min sketch for "roughly how many packets or bytes did this key send?" and top-k heavy hitters (<code>rte_member_query_count()</code>, <code>rte_member_report_heavyhitter()</code>). Mentioned for completeness; not used here.</li>
+    </ul>
+    <p>Set ids start at 1, because <code>RTE_MEMBER_NO_MATCH</code> is 0. <code>rte_member_lookup()</code> returns 1 and writes the set id, or returns 0.</p>
+    <p>A <span class="key-term">Bloom filter</span> is a bit array of <em>m</em> bits and <em>k</em> hash functions. Adding a key sets its <em>k</em> bits. A query checks the <em>k</em> bits: if any is 0, the key was certainly never added; if all are 1, it was <em>probably</em> added, unless other keys happened to set exactly those bits. Try it: the filter below starts with 8 flow keys; press "Find a false positive", then change <em>m</em> and <em>k</em>.</p>
+
+    <div class="widget" id="w-bloom">
+      <div class="widget-head"><span class="widget-title">Bloom filter: k bits per key, and a false positive</span><span class="badge">interactive</span></div>
+      <div class="widget-body">
+        <div class="scroll-x"><svg style="min-width:560px" viewBox="0 0 640 200" role="img" aria-label="A Bloom filter bit array with arrows from the current key to its k bits"></svg></div>
+        <div class="stat-row">
+          <div class="stat"><div class="stat-label">keys added (n)</div><div class="stat-value" id="bf-n">0</div></div>
+          <div class="stat"><div class="stat-label">bits set</div><div class="stat-value" id="bf-set">0</div></div>
+          <div class="stat"><div class="stat-label">theory <span class="ch17-formula">(1-e<sup>-kn/m</sup>)<sup>k</sup></span></div><div class="stat-value" id="bf-th">0%</div></div>
+          <div class="stat"><div class="stat-label">measured, 2000 non-members</div><div class="stat-value" id="bf-me">0%</div></div>
+        </div>
+      </div>
+      <div class="controls">
+        <label>m <input type="range" id="bf-m" min="16" max="96" step="16" value="48"> <output id="bf-mout"></output></label>
+        <label>k <input type="range" id="bf-k" min="1" max="6" step="1" value="3"> <output id="bf-kout"></output></label>
+        <input type="text" id="bf-key" value="10.17.0.1:1024" aria-label="key">
+        <button class="btn small" type="button" id="bf-add">Add</button>
+        <button class="btn small primary" type="button" id="bf-query">Query</button>
+        <button class="btn small" type="button" id="bf-sample">Add 8 sample keys</button>
+        <button class="btn small" type="button" id="bf-find">Find a false positive</button>
+        <button class="btn small" type="button" id="bf-clear">Clear</button>
+      </div>
+      <div class="w-msg" id="bf-msg" aria-live="polite">8 sample flow keys are already in the filter. Query a key you did not add, or press "Find a false positive".</div>
+    </div>
+    <p>Things to try: with 8 keys, move <em>k</em> from 1 to 6 and watch the measured rate fall and then rise again (too many bits per key fills the array); the best <em>k</em> is about (m/n)&middot;ln 2. Double <em>m</em> and the rate drops sharply. The vBF in DPDK does exactly this per set, with two hash seeds combined into <em>k</em> positions.</p>
+
+    <!-- ===================================================== 11 -->
+    <h2 id="compare"><span class="sec-num">11</span>Measured: memory versus correctness for 100,000 flows</h2>
+    <p><code>code/efd_member.c</code> puts the same 100,000 random 16-byte keys (values 0 to 3) into each structure, measures the DPDK heap growth across the <code>*_create()</code> call (<code>rte_malloc_get_socket_stats()</code>), checks every inserted key, and looks up 100,000 keys that were never inserted. The EFD and member libraries print their internal sizes when their log types are at debug level.</p>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt (section 4)</span></div>
+<pre><span class="prompt">$ </span><span class="cmd">./efd_member -l 0 --no-pci --no-huge -m 256 --file-prefix=ch17-efd --log-level=lib.efd:debug --log-level=lib.member:debug</span>
+100000 flows, 16-byte keys, values 0..3
+
+  structure    memory      per key   keys?    wrong(known)  false pos  notes
+<span class="hl">  rte_hash          5.68 MiB    59.6 B/key  yes           0        0.000%   exact: misses say -ENOENT</span>
+  fbk 4/bkt         2.00 MiB    21.0 B/key  yes        1775        0.002%   4-byte key; 1774 adds failed (bucket full), load 0.37
+  fbk 16/bkt        2.00 MiB    21.0 B/key  yes           9        0.002%   4-byte key; 8 adds failed (bucket full), load 0.38
+<span class="dim">EFD: Allocated EFD table management structure on socket 0</span>
+<span class="dim">EFD: Creating an EFD table with 128 chunks, which potentially supports 229376 entries</span>
+<span class="dim">EFD: Allocated EFD online table of size 270592 bytes (0.26 MB) on socket 0</span>
+<span class="dim">EFD: Allocated EFD offline table of size 1409536 bytes  (1.34 MB) on socket 0</span>
+  EFD (all)         7.10 MiB    74.5 B/key  offline       0      100.000%   unknown keys -&gt; 0:48206 1:20777 2:20431 3:10586 other:0
+<span class="dim">MEMBER: rte_member_create_ht(): Hash table based filter created, the table has 131072 entries, 8192 buckets</span>
+<span class="dim">MEMBER: rte_member_create(): Creating a setsummary table with mode 0</span>
+<span class="hl">  member HT         0.50 MiB     5.2 B/key  sigs         12        0.034%   16-bit signatures, 16/bucket</span>
+<span class="dim">MEMBER: rte_member_create_vbf(): vector bloom filter created, each bloom filter expects 25000 keys, needs 262144 bits, 3 hashes, with false positive rate set as 0.02600, The new calculated vBF false positive rate is 0.06021</span>
+<span class="dim">MEMBER: rte_member_create(): Creating a setsummary table with mode 1</span>
+  vBF fp=0.1        0.13 MiB     1.3 B/key  no         2295        5.843%   262144 bits x 4 sets, 3 hashes
+<span class="dim">MEMBER: rte_member_create_vbf(): vector bloom filter created, each bloom filter expects 25000 keys, needs 524288 bits, 3 hashes, with false positive rate set as 0.00251, The new calculated vBF false positive rate is 0.00944</span>
+<span class="dim">MEMBER: rte_member_create(): Creating a setsummary table with mode 1</span>
+<span class="hl">  vBF fp=0.01       0.25 MiB     2.6 B/key  no          355        0.935%   524288 bits x 4 sets, 3 hashes</span>
+<span class="dim">MEMBER: rte_member_create_vbf(): vector bloom filter created, each bloom filter expects 25000 keys, needs 524288 bits, 6 hashes, with false positive rate set as 0.00025, The new calculated vBF false positive rate is 0.00095</span>
+<span class="dim">MEMBER: rte_member_create(): Creating a setsummary table with mode 1</span>
+  vBF fp=0.001      0.25 MiB     2.6 B/key  no           36        0.089%   524288 bits x 4 sets, 6 hashes
+
+wrong(known): inserted keys that came back with a wrong or no answer.
+false pos: never-inserted keys that came back as present (EFD always answers).</pre>
+    </div>
+    <div class="table-wrap">
+      <table class="compact cmp-table">
+        <thead><tr><th>Structure</th><th class="num">B/key</th><th>Wrong answers for inserted keys</th><th>Never-inserted keys reported present</th></tr></thead>
+        <tbody>
+          <tr><td>rte_hash</td><td class="num">59.6</td><td>0</td><td>0</td></tr>
+          <tr><td>fbk, 16/bucket</td><td class="num">21.0</td><td>9 (8 failed adds, 1 source IP appearing twice)</td><td>0.002% (same source IP: the key is only 4 bytes)</td></tr>
+          <tr><td>EFD, online table only</td><td class="num">2.7</td><td>0</td><td>all of them: it always answers (values skew to 0)</td></tr>
+          <tr><td>member HT</td><td class="num">5.2</td><td>12 (a colliding signature of another set matched first)</td><td>0.034%</td></tr>
+          <tr><td>member vBF, fp=0.01</td><td class="num">2.6</td><td>355 (another set's filter said yes first)</td><td>0.935%</td></tr>
+          <tr><td>member vBF, fp=0.001</td><td class="num">2.6</td><td>36</td><td>0.089%</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>Notes on the numbers. rte_hash's 5.68 MiB is buckets for 131,072 slots, as many extendable buckets, the key store (16-byte key + 8-byte data per entry) and the free-slot rings. EFD's 7.10 MiB total is mostly the offline side (key array and rules); its online table, the part a lookup touches and the part you replicate per NUMA node, is 270,592 bytes. A vBF's <code>false_positive_rate</code> is the target for the whole vector; the library rounds each filter up to a power-of-two size, so <code>fp=0.01</code> and <code>fp=0.001</code> both got 524,288 bits per set (only <em>k</em> differs), and the measured rates (0.935%, 0.089%) land just under the targets. The "wrong for inserted keys" column for member is a reminder that a lookup returns the <em>first</em> set that matches.</p>
+
+    <!-- ===================================================== 12 -->
+    <h2 id="multiprocess"><span class="sec-num">12</span>Hash tables shared between processes</h2>
+    <p>rte_hash lives in DPDK memory, so a secondary process (<a href="../16-multi-process-capture/index.html">ch16</a>) can find the primary's table with <code>rte_hash_find_existing("flow_table")</code> and look up in it. One part of the table is not shareable: <code>struct rte_hash</code> stores the <em>address</em> of the hash function (<code>h-&gt;hash_func</code>), and <code>rte_hash_set_cmp_func()</code> stores the address of a custom compare function. A function address is only valid in the process that wrote it; another executable, or the same PIE executable loaded at a different address, has its code somewhere else. The hash library guide says only <code>rte_hash_set_cmp_func()</code> is unsupported in multi-process mode, but the safe pattern is stronger: in a secondary, compute the hash yourself with the same function and seed, and call the <code>*_with_hash()</code> variants, which never call <code>h-&gt;hash_func</code>. Exercise 4 asks you to demonstrate this.</p>
+
+    <!-- ===================================================== PITFALLS -->
+    <h2 id="pitfalls">Common pitfalls</h2>
+    <ul>
+      <li><strong>Same flow, two entries</strong>: uninitialised padding in the key struct. Zero the struct before filling it; name the padding.</li>
+      <li><strong><code>-ENOSPC</code> long before <code>entries</code></strong>: no EXT_TABLE and a table run close to full, or keys chosen to collide (section 4). Leave headroom, use EXT_TABLE when failure is not an option, seed the hash with a secret.</li>
+      <li><strong>A lock-free table that slowly fills up</strong>: with <code>RW_CONCURRENCY_LF</code> or <code>NO_FREE_ON_DEL</code> and no RCU attached, deleted keys keep their slots until you call <code>rte_hash_free_key_with_position()</code>.</li>
+      <li><strong>Random crashes in readers after deletes</strong>: freeing the data right after <code>rte_hash_del_key()</code> (or after replacing it with <code>rte_hash_add_key_data()</code>) while readers run. Attach RCU with a <code>free_key_data_func</code>; readers must call <code>rte_rcu_qsbr_quiescent()</code>.</li>
+      <li><strong>Per-position array sized with <code>entries</code></strong>: correct only without <code>MULTI_WRITER_ADD</code>. With that flag positions can exceed <code>entries</code>; size the array with <code>rte_hash_max_key_id(h)</code>.</li>
+      <li><strong>Positions used as stable flow ids</strong>: a position is reused after the key is deleted. Clear your per-position state on delete (the aging solution does).</li>
+      <li><strong>Deleting while iterating</strong>: with extendable buckets a delete moves the last chained entry into the freed slot, so <code>rte_hash_iterate()</code> may skip or repeat an entry. Collect keys first, delete after.</li>
+      <li><strong>EFD returns a value for garbage keys</strong>: by design. Check membership elsewhere.</li>
+      <li><strong>Calling the table's hash function pointer from another process</strong>: use <code>*_with_hash()</code> in secondaries (section 12).</li>
+    </ul>
+
+    <h3 id="zero-key">A 26.11 trap: the all-zero key with a zero seed</h3>
+    <p>While writing <code>hash_rcu.c</code>, the RCU-protected run kept reporting use-after-free reads, always for flow id 0. The cause is in the library. Key-store slot 0 is a dummy entry full of zeros, and an empty bucket slot has signature 0 and key index 0. When <code>rte_hash_add_key*()</code> checks whether a key already exists (<code>search_and_update()</code> in <code class="src-path">lib/hash/rte_cuckoo_hash.c</code>), it compares the signature and then the key at <code>key_idx</code> <em>without</em> first checking that the slot is occupied; lookups and deletes do check. A key that is all zeros and whose signature is 0 therefore "matches" every empty slot. With <code>rte_hash_crc</code> and <code>hash_func_init_val = 0</code>, the CRC of an all-zero key is exactly 0, so key 0 is such a key. If an empty slot comes before the real entry in its bucket, an update is not recognised: a second copy of the key is inserted, and the new data pointer is also written into the dummy slot, where a later update overwrites it, which is where the RCU callback ended up freeing a live object.</p>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt (section 5)</span></div>
+<pre><span class="prompt">$ </span><span class="cmd">./zero_key -l 0 --no-pci --no-huge -m 64 --file-prefix=ch17-zero</span>
+seed0: hash_func_init_val=0x00000000  hash(key 0)=0x00000000  signature=0x0000
+  after add(other), add(0), del(other):   count=1
+<span class="err">  add_key_data(0, 0x222) returned 0:        count=2 &lt;-- key 0 is now stored twice</span>
+    iterate: key 0  position 2  data 0x222
+    iterate: key 0  position 1  data 0x111
+
+seed_nz: hash_func_init_val=0x9e3779b9  hash(key 0)=0x888097dd  signature=0x8880
+  after add(other), add(0), del(other):   count=1
+<span class="ok">  add_key_data(0, 0x222) returned 0:        count=1 (correct)</span>
+    iterate: key 0  position 1  data 0x222</pre>
+    </div>
+    <p class="output-caption">With seed 0, updating key 0 after its bucket gained an empty slot in front of it leaves the key stored twice (positions 1 and 2). With any non-zero seed the hash of the zero key is not 0, and the update works. <code>hash_rcu.c</code>, <code>efd_member.c</code> and <code>cuckoo_xray.c</code> use a non-zero <code>hash_func_init_val</code>. <code>flow_table.c</code> keeps the common default of 0: its keys always carry protocol 6 or 17, so they are never all zero. Use a non-zero seed anyway.</p>
+
+    <!-- ===================================================== CHECK -->
+    <h2 id="check">Check your understanding</h2>
+    <div class="quiz" data-quiz>
+      <div class="quiz-head">Five questions</div>
+      <div class="q" data-answer="1" data-explain="The alternative bucket is (current bucket XOR signature) &amp; mask, and both values are in the bucket array. The key store is never read or written during a move; only the 6-byte (signature, index) pair is copied.">
+        <div class="q-text">During a cuckoo move, how does rte_hash find the entry's other bucket?</div>
+        <div class="q-opts">
+          <button class="q-opt">It reads the key from the key store and hashes it again</button>
+          <button class="q-opt">It XORs the current bucket index with the stored 16-bit signature</button>
+          <button class="q-opt">Each slot stores both bucket indexes</button>
+        </div>
+      </div>
+      <div class="q" data-answer="2" data-explain="The first step after a full primary bucket is a BFS from the primary that tries to move one of its entries out; only when that fails does the search start from the secondary bucket.">
+        <div class="q-text">Key X's primary bucket is full and its secondary bucket has free slots. In 26.11, rte_hash_add_key() first...</div>
+        <div class="q-opts">
+          <button class="q-opt">stores X in the secondary bucket</button>
+          <button class="q-opt">returns -ENOSPC unless EXT_TABLE is set</button>
+          <button class="q-opt">searches for a chain of moves that frees a slot in the primary bucket</button>
+        </div>
+      </div>
+      <div class="q" data-answer="0" data-explain="The bulk call computes all hashes and issues all bucket prefetches before using any of them, then all key prefetches, so the cache misses of 64 keys overlap instead of being paid one after another.">
+        <div class="q-text">Why is rte_hash_lookup_bulk() about twice as fast per key on a big table?</div>
+        <div class="q-opts">
+          <button class="q-opt">It overlaps the cache misses of many keys by prefetching in stages</button>
+          <button class="q-opt">It skips the full key comparison</button>
+          <button class="q-opt">It uses a cheaper hash function</button>
+        </div>
+      </div>
+      <div class="q" data-answer="1" data-explain="RW_CONCURRENCY_LF implies NO_FREE_ON_DEL. With an RCU QSBR variable attached by rte_hash_rcu_qsbr_add(), the slot and the data are put on a defer queue and freed (via free_key_data_func) after a grace period.">
+        <div class="q-text">A table has RTE_HASH_EXTRA_FLAGS_RW_CONCURRENCY_LF and integrated RCU. What happens to a deleted key's slot and data pointer?</div>
+        <div class="q-opts">
+          <button class="q-opt">Both are freed immediately inside rte_hash_del_key()</button>
+          <button class="q-opt">They wait in a defer queue until every reader has reported a quiescent state</button>
+          <button class="q-opt">They are never freed; you must call rte_hash_free_key_with_position()</button>
+        </div>
+      </div>
+      <div class="q" data-answer="2" data-explain="EFD stores no keys in its online table, so a never-inserted key still produces some value. The measured run returned values 0-3 for all 100,000 unknown keys.">
+        <div class="q-text">You look up a key that was never inserted into an EFD table. You get...</div>
+        <div class="q-opts">
+          <button class="q-opt">-ENOENT</button>
+          <button class="q-opt">RTE_MEMBER_NO_MATCH</button>
+          <button class="q-opt">some value, with no way to tell it is wrong</button>
+        </div>
+      </div>
+      <div class="controls"><button class="btn small quiz-reset" type="button">Reset</button></div>
+    </div>
+
+    <!-- ===================================================== EXERCISES -->
+    <h2 id="exercises">Exercises</h2>
+    <div class="exercise">
+      <div class="box-title">Exercise 1: flow aging <span class="tag easy">easy</span></div>
+      <p>Extend <code>flow_table.c</code> so that flows idle for longer than a limit are removed. Store a "last seen" time in the per-flow data, scan the table periodically with <code>rte_hash_iterate()</code>, delete expired flows and clear their stats slot.</p>
+      <details><summary>Hint</summary><p>A replayed pcap has no meaningful wall-clock time, so use the burst number as a clock. Do not delete inside the iterate loop: collect the expired keys in an array first.</p></details>
+      <details><summary>Solution</summary><p><code>code/solutions/flow_aging.c</code> (built as <code>code/flow_aging</code>). With a scan every 8 bursts and a limit of 12 bursts, 35 flows age out, mice come back later and are re-added, and the elephants keep their positions:</p>
+<div class="terminal" data-copy>
+  <div class="term-bar"><span class="title">code/expected_output.txt (section 6)</span></div>
+<pre><span class="prompt">$ </span><span class="cmd">./flow_aging -l 0 --no-pci --no-huge -m 128 --file-prefix=ch17-age --vdev=net_pcap0,rx_pcap=flows.pcap,tx_pcap=/dev/null</span>
+<span class="hl">burst  16: aged out 1 flow(s), 56 left</span>
+<span class="hl">burst  32: aged out 6 flow(s), 58 left</span>
+<span class="hl">burst  40: aged out 9 flow(s), 53 left</span>
+<span class="hl">burst  48: aged out 4 flow(s), 56 left</span>
+packets 3000, not IPv4 TCP/UDP 30, bulk lookups 94, add calls 129
+<span class="hl">aged out 35 flows in total; still active: rte_hash_count() = 62</span>
+
+top 10 active flows (of 62)                pos   packets     bytes
+  TCP 10.17.0.1:1024 -&gt; 10.17.1.1:443           2      604    217348
+  UDP 10.17.0.2:1025 -&gt; 10.17.1.8:53            3      308    113890
+  UDP 10.17.0.3:1026 -&gt; 10.17.1.15:53           5      223     81962
+  TCP 10.17.0.4:1027 -&gt; 10.17.1.22:443         19      156     59568
+  UDP 10.17.0.5:1028 -&gt; 10.17.1.29:53          17      128     48702
+  UDP 10.17.0.6:1029 -&gt; 10.17.1.36:53           7      116     47120
+  TCP 10.17.0.7:1030 -&gt; 10.17.1.43:443          0       98     39528
+  UDP 10.17.0.9:1032 -&gt; 10.17.1.57:53          23       74     27838
+  UDP 10.17.0.8:1031 -&gt; 10.17.1.50:53          10       72     30346
+  TCP 10.17.0.10:1033 -&gt; 10.17.1.64:443        26       66     22466</pre>
+</div></details>
+    </div>
+    <div class="exercise">
+      <div class="box-title">Exercise 2: force a displacement chain <span class="tag medium">medium</span></div>
+      <p>Find a key set that forces a cuckoo displacement chain and print its length. Then find the longest chain the library will follow.</p>
+      <details><summary>Hint</summary><p>Use <code>rte_hash_hash()</code> to compute, for candidate keys, <code>prim = hash &amp; mask</code> and <code>alt = (prim ^ (hash &gt;&gt; 16)) &amp; mask</code> with <code>mask = buckets - 1</code>. To <em>see</em> the moves you need the bucket array: include the private <code>rte_cuckoo_hash.h</code> with <code>-I$DPDK_SRC/lib/hash</code> (learning only), snapshot <code>key_idx</code> per bucket before and after the insert, and count changes.</p></details>
+      <details><summary>Solution</summary><p><code>code/solutions/cuckoo_xray.c</code>; the output is in section 4 above. The longest chain is 3 moves, set by the 1000-node BFS queue: about 124 buckets are examined (levels 0-2 completely, only ~51 of the 512 at level 3), so a 3-move path is found only when it lies in that examined part of level 3.</p></details>
+    </div>
+    <div class="exercise">
+      <div class="box-title">Exercise 3: batch size <span class="tag stretch">stretch</span></div>
+      <p>Measure how <code>rte_hash_lookup_bulk()</code> cost per key changes with batch sizes 1, 4, 8, 16, 32 and 64 on the full 1M table, and on a 4096-entry table that fits in cache. Report medians of 5 runs with min and max. Where does the curve flatten, and why is the small table different?</p>
+      <details><summary>Hint</summary><p>Copy <code>time_lookups()</code> from <code>hash_fill.c</code> and make <code>BURST</code> a parameter. Relate the knee to the number of outstanding cache misses one core can have (line fill buffers, ch22).</p></details>
+    </div>
+    <div class="exercise">
+      <div class="box-title">Exercise 4: a table in two processes <span class="tag stretch">stretch</span></div>
+      <p>Create a table in a primary process, fill it, and look keys up from a secondary (ch16) with <code>rte_hash_find_existing()</code>. Use <code>rte_hash_lookup_with_hash()</code> with a hash computed by the secondary itself. Explain why calling <code>rte_hash_lookup()</code> there is unsafe when the two executables differ.</p>
+      <details><summary>Hint</summary><p>The primary needs hugepages (<code>-m 64</code>, no <code>--no-huge</code>) for a secondary to attach. Compute the hash in the secondary with <code>rte_hash_crc(key, len, seed)</code> using the same seed as the primary. Print <code>(void *)rte_hash_crc</code> in both processes to see that the function addresses differ.</p></details>
+    </div>
+
+    <!-- ===================================================== SUMMARY -->
+    <section class="summary-box">
+      <div class="box-title">Summary</div>
+      <ul>
+        <li>Exact match needs a fixed-length, zero-padded key; LPM and ACL problems belong to ch18.</li>
+        <li>rte_hash is a cuckoo table: 8-slot buckets in one cache line, 16-bit signatures, an alternative bucket computed as <code>prim ^ sig</code>, a key store that never moves, and positions you can use as array indexes.</li>
+        <li>Inserts prefer the primary bucket, displacing entries along a BFS path of at most three moves (the 1000-node queue examines levels 0-2 fully and only part of level 3); random keys fill a table to about 98%, EXT_TABLE to 100%. Leave headroom so lookups stay one-bucket.</li>
+        <li>Bulk lookups overlap cache misses and cost about half of single lookups on a large table (51 vs 127 cycles here); precomputed or NIC hashes save the hash computation.</li>
+        <li>Lock-free readers need deferred reclamation: attach RCU with <code>rte_hash_rcu_qsbr_add()</code> and a <code>free_key_data_func</code>, size the table for keys in the defer queue, and report quiescent states often.</li>
+        <li>fbk is a tiny 4-byte-key table without displacement; EFD maps keys to small values in 2.7 B/key but answers for unknown keys too; member HT and vBF answer set membership in 2.6-5.2 B/key with measurable false positives.</li>
+        <li>Use a non-zero <code>hash_func_init_val</code>, and <code>*_with_hash()</code> calls in secondary processes.</li>
+      </ul>
+    </section>
+
+    <section class="references">
+      <h2 id="references">References</h2>
+      <ol>
+        <li>Hash Library guide <span class="src-path">doc/guides/prog_guide/hash_lib.rst</span></li>
+        <li>EFD Library guide <span class="src-path">doc/guides/prog_guide/efd_lib.rst</span></li>
+        <li>Membership Library guide <span class="src-path">doc/guides/prog_guide/member_lib.rst</span></li>
+        <li>API and flags <span class="src-path">lib/hash/rte_hash.h</span>; implementation <span class="src-path">lib/hash/rte_cuckoo_hash.c</span>, <span class="src-path">lib/hash/rte_cuckoo_hash.h</span></li>
+        <li>Hash functions <span class="src-path">lib/hash/rte_hash_crc.h</span>, <span class="src-path">lib/hash/rte_jhash.h</span>; four-byte key table <span class="src-path">lib/hash/rte_fbk_hash.h</span></li>
+        <li>Signature compare and key compare <span class="src-path">lib/hash/compare_signatures_x86.h</span>, <span class="src-path">lib/hash/rte_cmp_x86.h</span></li>
+        <li>EFD <span class="src-path">lib/efd/rte_efd.h</span>, <span class="src-path">lib/efd/rte_efd.c</span>; member <span class="src-path">lib/member/rte_member.h</span>, <span class="src-path">lib/member/rte_member_vbf.c</span></li>
+        <li>RCU <span class="src-path">lib/rcu/rte_rcu_qsbr.h</span> (ch14)</li>
+        <li>Samples: exact-match forwarding <span class="src-path">examples/l3fwd/l3fwd_em.c</span>; EFD load balancer <span class="src-path">examples/server_node_efd/</span></li>
+        <li>B. Fan, D. G. Andersen, M. Kaminsky, "MemC3: Compact and Concurrent MemCache with Dumber Caching and Smarter Hashing", NSDI 2013 (partial-key cuckoo hashing). D. Zhou et al., "Scalable, High Performance Ethernet Forwarding with CuckooSwitch", CoNEXT 2013. D. Zhou et al., "ScaleBricks", SIGCOMM 2015 (EFD's design).</li>
+        <li>Course plan section 17 <span class="src-path">PLAN.md</span></li>
+      </ol>
+    </section>
+
+    <nav class="chapter-nav" aria-label="Chapter navigation">
+      <a class="prev" href="../16-multi-process-capture/index.html"><span class="dir">&larr; Previous</span><span class="ttl">16 &middot; Multi-Process DPDK and Packet Capture</span></a>
+      <a class="index" href="../../index.html">Course index</a>
+      <a class="next" href="../18-lpm-fib-acl/index.html"><span class="dir">Next &rarr;</span><span class="ttl">18 &middot; Routing and Classification: LPM, RIB, FIB, ACL and l3fwd</span></a>
+    </nav>
+  </main>
+</div>
+<footer class="site-footer">DPDK from Zero to Expert: Building Fast Packet Processing in User Space &middot; DPDK 26.11</footer>
+
+<script src="../../assets/course.js"></script>
+<script src="chapter17.js"></script>
+</body>
+</html>

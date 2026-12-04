@@ -1,0 +1,438 @@
+=== 1. flow_validate: default masks (rte_flow_conv) and validate errors on tap ===
+$ ./flow_validate -l 0 --no-pci --no-huge -m 128 --file-prefix=ch20-val --vdev=net_tap0,iface=ch20tap1
+== Part A: rte_flow_conv(ITEM_NAME_PTR / ITEM_SIZE / ITEM_DEFAULT_MASK_PTR) ==
+  ETH        size  20  default mask: ffffffffffffffffffffffff................
+  VLAN       size   8  default mask: 0fff............
+  IPV4       size  20  default mask: ........................ffffffffffffffff
+  IPV6       size  44  default mask: ................ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff...
+  UDP        size   8  default mask: ffffffff........
+  TCP        size  20  default mask: ffffffff................................
+  VXLAN      size   8  default mask: ........ffffff..
+  MARK       size   4  default mask: ffffffff
+  REPRESENTED_PORT size   2  default mask: ffff
+  VOID       size   0  default mask: (none)
+  type 9999  ITEM_SIZE failed: unknown item type to retrieve the size of
+
+== Part B: rte_flow_validate() on port 0 (net_tap), 2 Rx queues ==
+rule 1 eth/ipv4/udp dst 5001 -> queue 0 (the rule we want)    OK
+rule 2 eth/ipv4/udp/vxlan -> queue 0 (item tap cannot parse)  FAIL ret=-95 (Operation not supported)
+      error.type=13 ITEM, cause=pattern[3], message="item not supported"
+rule 3 ... -> queue 7 (only 2 Rx queues exist)                FAIL ret=-34 (Numerical result out of range)
+      error.type=16 ACTION, cause=actions[0], message="queue index out of range"
+rule 4 ... -> mark 5 + queue 0 (MARK unsupported by tap)      FAIL ret=-95 (Operation not supported)
+      error.type=16 ACTION, cause=actions[0], message="action not supported"
+rule 5 eth/ipv4/udp -> rss level 2 over queues 0,1            FAIL ret=-95 (Operation not supported)
+      error.type=16 ACTION, cause=actions[0], message="action not supported"
+rule 6 udp dst 6000..6009 using spec+last (a range)           FAIL ret=-95 (Operation not supported)
+      error.type=13 ITEM, cause=pattern[2], message="item not supported"
+rule 7 ipv4 mask without a spec                               FAIL ret=-95 (Operation not supported)
+      error.type=13 ITEM, cause=pattern[1], message="item not supported"
+rule 8 ipv4 ttl == 64 (a field tap's mask cannot cover)       FAIL ret=-95 (Operation not supported)
+      error.type=13 ITEM, cause=pattern[1], message="item not supported"
+rule 9 pattern that starts at IPV4 (no ETH)                   FAIL ret=-95 (Operation not supported)
+      error.type=13 ITEM, cause=pattern[0], message="item not supported"
+rule 10 group 1: eth -> jump group 2                          FAIL ret=-95 (Operation not supported)
+      error.type=16 ACTION, cause=actions[0], message="action not supported"
+rule 11 group 16 (tap allows 0..15)                           FAIL ret=-22 (Invalid argument)
+      error.type=3 ATTR_GROUP, cause=-, message="group value too big: cannot exceed 15"
+rule 12 transfer=1 (e-switch rule)                            FAIL ret=-95 (Operation not supported)
+      error.type=7 ATTR_TRANSFER, cause=-, message="transfer is not supported"
+rule 13 transfer=1 + ingress=1 (rejected by ethdev itself)    FAIL ret=-22 (Invalid argument)
+      error.type=8 ATTR, cause=other object, message="cannot use attr ingress/egress with attr transfer"
+rule 14 egress eth -> drop                                    OK
+
+2 of 14 rules validated on net_tap
+
+=== 2. flow_steer_sw: create fails on tap -> software matcher on a pcap ===
+wrote 37 packets
+$ ./flow_steer_sw -l 0 --no-pci --no-huge -m 128 --file-prefix=ch20-flow --vdev=net_tap0,iface=ch20tap0 --vdev=net_pcap0,rx_pcap=flows.pcap,tx_pcap=/dev/null
+== Step 1: real rte_flow on port 0 (net_tap, 4 Rx queues) ==
+rule udp dst 5001 -> queue 0
+  rte_flow_validate: OK
+TAP: tap_nl_dump_ext_ack(): Specified qdisc kind is unknown
+TAP: qdisc_create_multiq(): Could not add multiq qdisc (2): No such file or directory
+TAP: tap_flow_init(): ch20tap0: failed to create multiq qdisc.
+  rte_flow_create:   FAIL ret=-95 (Operation not supported)
+      error.type=2 HANDLE, cause=-, message="can't create rule, qdisc not initialized"
+rule udp dst 5002 -> queue 1
+  rte_flow_validate: OK
+TAP: tap_nl_dump_ext_ack(): Specified qdisc kind is unknown
+TAP: qdisc_create_multiq(): Could not add multiq qdisc (2): No such file or directory
+TAP: tap_flow_init(): ch20tap0: failed to create multiq qdisc.
+  rte_flow_create:   FAIL ret=-95 (Operation not supported)
+      error.type=2 HANDLE, cause=-, message="can't create rule, qdisc not initialized"
+TAP: tap_nl_dump_ext_ack(): Parent Qdisc doesn't exists
+TAP: tap_flow_implicit_create(): Kernel refused TC filter rule creation (22): Invalid argument
+rte_flow_isolate(port 0, 1): FAIL ret=-95 (Operation not supported)
+      error.type=1 UNSPECIFIED, cause=-, message="TC rule creation failed"
+rule udp dst 4789 -> mark 4789 / queue 3 (no COUNT)
+  rte_flow_validate: FAIL ret=-95 (Operation not supported)
+      error.type=16 ACTION, cause=actions[0], message="action not supported"
+TAP: tap_nl_dump_ext_ack(): Specified qdisc kind is unknown
+TAP: qdisc_create_multiq(): Could not add multiq qdisc (2): No such file or directory
+TAP: tap_flow_init(): ch20tap0: failed to create multiq qdisc.
+  rte_flow_create:   FAIL ret=-95 (Operation not supported)
+      error.type=2 HANDLE, cause=-, message="can't create rule, qdisc not initialized"
+
+The software rule table, checked by tap's validate():
+  src-only-no-mask   g0 p0  tap: action not supported at actions[0]=COUNT
+  block-10.20.0.66   g0 p0  tap: action not supported at actions[0]=COUNT
+  udp-5001           g0 p1  tap: action not supported at actions[0]=COUNT
+  udp-5002           g0 p1  tap: action not supported at actions[0]=COUNT
+  udp-6000..6009     g0 p1  tap: item not supported   at pattern[2]=UDP
+  vxlan-4789-mark    g0 p1  tap: action not supported at actions[0]=COUNT
+  tcp-jump-g1        g0 p2  tap: action not supported at actions[0]=COUNT
+  g1:http-mark       g1 p0  tap: action not supported at actions[0]=COUNT
+  g1:catch-all       g1 p1  tap: action not supported at actions[0]=COUNT
+
+== Step 2: software matcher, same rte_flow arrays ==
+37 packets read from pcap
+
+queue 0: 14 packets
+    udp 40000>5001   -
+    udp 40001>5001   -
+    udp 40002>5001   -
+    udp 40003>5001   -
+    udp 40004>5001   -
+    udp 40005>5001   -
+    tcp 45000>22     -
+    tcp 45001>22     -
+    tcp 45002>22     -
+    udp 47001>7000   -
+    udp 47003>7000   -
+    udp 47005>7000   -
+    arp              -
+    arp              -
+queue 1: 9 packets
+    udp 41000>5002   -
+    udp 41001>5002   -
+    udp 41002>5002   -
+    udp 41003>5002   -
+    udp 41004>5002   -
+    udp 42100>6010   -
+    udp 47000>7000   -
+    udp 47002>7000   -
+    udp 47004>7000   -
+queue 2: 5 packets
+    udp 42001>6003   -
+    tcp 44000>80     -
+    tcp 44001>80     -
+    tcp 44002>80     -
+    tcp 44003>80     -
+queue 3: 6 packets
+    udp 42000>6000   -
+    udp 42002>6006   -
+    udp 42003>6009   -
+    udp 43000>4789   -
+    udp 43001>4789   -
+    udp 43002>4789   -
+
+per-rule COUNT (what rte_flow_query(COUNT) would return):
+  src-only-no-mask   g0 p0  hits=0   bytes=0
+  block-10.20.0.66   g0 p0  hits=3   bytes=180
+  udp-5001           g0 p1  hits=6   bytes=360
+  udp-5002           g0 p1  hits=5   bytes=300
+  udp-6000..6009     g0 p1  hits=4   bytes=240
+  vxlan-4789-mark    g0 p1  hits=3   bytes=330
+  tcp-jump-g1        g0 p2  hits=7   bytes=378
+  g1:http-mark       g1 p0  hits=4   bytes=216
+  g1:catch-all       g1 p1  hits=3   bytes=162
+dropped by rule: 3, misses sent to port RSS: 9, misses dropped (isolate): 0
+MARK actions requested but not applied: 7 (exercise 2: implement sw_mark)
+
+=== 2b. the same in isolate mode (misses are dropped, not RSS'ed) ===
+$ ./flow_steer_sw -l 0 --no-pci --no-huge -m 128 --file-prefix=ch20-flow --vdev=net_tap0,iface=ch20tap0 --vdev=net_pcap0,rx_pcap=flows.pcap,tx_pcap=/dev/null -- isolate
+
+== Step 2: software matcher, same rte_flow arrays, ISOLATE mode ==
+37 packets read from pcap
+
+queue 0: 9 packets
+    udp 40000>5001   -
+    udp 40001>5001   -
+    udp 40002>5001   -
+    udp 40003>5001   -
+    udp 40004>5001   -
+    udp 40005>5001   -
+    tcp 45000>22     -
+    tcp 45001>22     -
+    tcp 45002>22     -
+queue 1: 5 packets
+    udp 41000>5002   -
+    udp 41001>5002   -
+    udp 41002>5002   -
+    udp 41003>5002   -
+    udp 41004>5002   -
+queue 2: 5 packets
+    udp 42001>6003   -
+    tcp 44000>80     -
+    tcp 44001>80     -
+    tcp 44002>80     -
+    tcp 44003>80     -
+queue 3: 6 packets
+    udp 42000>6000   -
+    udp 42002>6006   -
+    udp 42003>6009   -
+    udp 43000>4789   -
+    udp 43001>4789   -
+    udp 43002>4789   -
+
+per-rule COUNT (what rte_flow_query(COUNT) would return):
+  src-only-no-mask   g0 p0  hits=0   bytes=0
+  block-10.20.0.66   g0 p0  hits=3   bytes=180
+  udp-5001           g0 p1  hits=6   bytes=360
+  udp-5002           g0 p1  hits=5   bytes=300
+  udp-6000..6009     g0 p1  hits=4   bytes=240
+  vxlan-4789-mark    g0 p1  hits=3   bytes=330
+  tcp-jump-g1        g0 p2  hits=7   bytes=378
+  g1:http-mark       g1 p0  hits=4   bytes=216
+  g1:catch-all       g1 p1  hits=3   bytes=162
+dropped by rule: 3, misses sent to port RSS: 0, misses dropped (isolate): 9
+MARK actions requested but not applied: 7 (exercise 2: implement sw_mark)
+
+=== 3. testpmd flow commands on net_tap, 2 queues ===
+$ dpdk-testpmd -l 0-1 --no-pci --no-huge -m 256 --file-prefix=ch20-tp --vdev=net_tap0,iface=ch20tap2 -- -i --rxq=2 --txq=2 --total-num-mbufs=8192 < flow_cmds.txt
+testpmd> show port 0 flow transfer proxy
+
+Transfer proxy port ID: 0
+
+testpmd> flow validate 0 ingress pattern eth / ipv4 / udp dst is 5001 / end actions queue index 0 / end
+Flow rule validated
+testpmd> flow validate 0 ingress pattern eth / ipv4 / udp dst is 5002 / end actions queue index 1 / end
+Flow rule validated
+testpmd> flow validate 0 ingress pattern eth / ipv4 / udp / vxlan / end actions queue index 0 / end
+port_flow_complain(): Caught PMD error type 13 (specific pattern item): cause: 0x7ffc758908f8, item not supported: Operation not supported
+testpmd> flow validate 0 ingress pattern eth / ipv4 / udp dst is 5001 / end actions queue index 7 / end
+port_flow_complain(): Caught PMD error type 16 (specific action): cause: 0x7ffc75890918, queue index out of range: Numerical result out of range
+testpmd> flow validate 0 ingress pattern eth / ipv4 / udp dst is 4789 / end actions mark id 5 / queue index 1 / end
+port_flow_complain(): Caught PMD error type 16 (specific action): cause: 0x7ffc75890918, action not supported: Operation not supported
+testpmd> flow validate 0 ingress pattern eth / ipv4 / udp / end actions rss level 2 queues 0 1 end / end
+port_flow_complain(): Caught PMD error type 16 (specific action): cause: 0x7ffc75890918, action not supported: Operation not supported
+testpmd> flow validate 0 ingress pattern eth / ipv4 / udp dst spec 6000 dst last 6009 / end actions queue index 1 / end
+port_flow_complain(): Caught PMD error type 13 (specific pattern item): cause: 0x7ffc758908d8, item not supported: Operation not supported
+testpmd> flow validate 0 transfer pattern eth / end actions drop / end
+port_flow_complain(): Caught PMD error type 7 (transfer field): transfer is not supported: Operation not supported
+The status suggests the use of "transfer" as the possible cause of the failure. Make sure that the flow in question and its indirect components (if any) are managed via "transfer" proxy port. Use command "show port (port_id) flow transfer proxy" to figure out the proxy port ID
+testpmd> flow validate 0 ingress priority 1 pattern eth / ipv4 / tcp / end actions queue index 1 / end
+Flow rule validated
+testpmd> flow validate 0 ingress priority 1 pattern eth / ipv4 / tcp dst is 80 / end actions queue index 0 / end
+Flow rule validated
+testpmd> flow create 0 ingress pattern eth / ipv4 / udp dst is 5001 / end actions queue index 0 / end
+TAP: tap_nl_dump_ext_ack(): Specified qdisc kind is unknown
+TAP: qdisc_create_multiq(): Could not add multiq qdisc (2): No such file or directory
+TAP: tap_flow_init(): ch20tap2: failed to create multiq qdisc.
+port_flow_complain(): Caught PMD error type 2 (flow rule (handle)): can't create rule, qdisc not initialized: Operation not supported
+testpmd> flow list 0
+testpmd> flow isolate 0 true
+TAP: tap_nl_dump_ext_ack(): Parent Qdisc doesn't exists
+TAP: tap_flow_implicit_create(): Kernel refused TC filter rule creation (22): Invalid argument
+port_flow_complain(): Caught PMD error type 1 (cause unspecified): TC rule creation failed: Operation not supported
+testpmd> flow indirect_action 0 create action_id 1 ingress action count / end
+Indirect action #1 destroyed
+port_flow_complain(): Caught PMD error type 1 (cause unspecified): Function not implemented: Function not implemented
+testpmd> flow info 0
+port_flow_complain(): Caught PMD error type 1 (cause unspecified): Operation not supported: Operation not supported
+testpmd> flow configure 0 queues_number 1 queues_size 64
+ETHDEV: Device with port_id=0 already started.
+port_flow_complain(): Caught PMD error type 1 (cause unspecified): Invalid argument: Invalid argument
+testpmd> flow flush 0
+testpmd> quit
+
+
+=== 3b. testpmd on net_null, 4 queues: RETA works, rte_flow does not ===
+    (run.sh keeps only RETA entries 0-3 of 128)
+$ dpdk-testpmd -l 0-1 --no-pci --no-huge -m 256 --file-prefix=ch20-tpn --vdev=net_null0 -- -i --rxq=4 --txq=4 --total-num-mbufs=8192 < reta_cmds.txt
+testpmd> show port 0 rss-hash
+RSS functions:
+  ip  ipv4  ipv4-frag  ipv4-other  ipv6  ipv6-frag  ipv6-other
+  ipv6-ex
+testpmd> show port 0 rss reta 128 (0xffffffffffffffff,0xffffffffffffffff)
+RSS RETA configuration: hash index=0, queue=0
+RSS RETA configuration: hash index=1, queue=0
+RSS RETA configuration: hash index=2, queue=0
+RSS RETA configuration: hash index=3, queue=0
+testpmd> port config 0 rss reta (0,3),(1,2),(2,1),(3,0)
+The reta size of port 0 is 128
+testpmd> show port 0 rss reta 128 (0xffffffffffffffff,0xffffffffffffffff)
+RSS RETA configuration: hash index=0, queue=3
+RSS RETA configuration: hash index=1, queue=2
+RSS RETA configuration: hash index=2, queue=1
+RSS RETA configuration: hash index=3, queue=0
+testpmd> flow validate 0 ingress pattern eth / end actions queue index 1 / end
+port_flow_complain(): Caught PMD error type 1 (cause unspecified): Function not implemented: Function not implemented
+testpmd> quit
+
+
+=== 4. switch_probe: e-switch / representor capability probe ===
+$ ./switch_probe -l 0 --no-pci --no-huge -m 128 --file-prefix=ch20-sw --vdev=net_null0 --vdev=net_tap0,iface=ch20tap3 --log-level=pmd.net.null:debug
+ETH_NULL: rte_pmd_null_probe(): Initializing pmd_null for net_null0
+ETH_NULL: rte_pmd_null_probe(): Configure pmd_null: packet size is 64, packet copy is disabled
+ETH_NULL: eth_dev_null_create(): Creating null ethdev on numa socket 0
+2 ports. RTE_ETH_DEV_SWITCH_DOMAIN_ID_INVALID = 65535
+
+-- port 0 (net_null) --
+  switch_info: name=(null) domain_id=INVALID (no switch domain) switch_port=0
+  is a representor: no
+  dev_capa: FLOW_RULE_KEEP=no FLOW_SHARED_OBJECT_KEEP=no
+  rte_eth_representor_info_get: -95 Operation not supported
+  rte_flow_pick_transfer_proxy: -38 (Function not implemented) "Function not implemented"
+  validate transfer REPRESENTED_PORT(1) -> REPRESENTED_PORT(0): FAIL ret=-38 (Function not implemented)
+      error.type=1 UNSPECIFIED, cause=-, message="Function not implemented"
+  validate transfer REPRESENTED_PORT(1) -> PORT_REPRESENTOR(0): FAIL ret=-38 (Function not implemented)
+      error.type=1 UNSPECIFIED, cause=-, message="Function not implemented"
+
+-- port 1 (net_tap) --
+  switch_info: name=(null) domain_id=INVALID (no switch domain) switch_port=0
+  is a representor: no
+  dev_capa: FLOW_RULE_KEEP=no FLOW_SHARED_OBJECT_KEEP=no
+  rte_eth_representor_info_get: -95 Operation not supported
+  rte_flow_pick_transfer_proxy: OK, proxy port = 1 (itself: the PMD has no pick_transfer_proxy op)
+  validate transfer REPRESENTED_PORT(0) -> REPRESENTED_PORT(1): FAIL ret=-95 (Operation not supported)
+      error.type=7 ATTR_TRANSFER, cause=-, message="transfer is not supported"
+  validate transfer REPRESENTED_PORT(0) -> PORT_REPRESENTOR(1): FAIL ret=-95 (Operation not supported)
+      error.type=7 ATTR_TRANSFER, cause=-, message="transfer is not supported"
+
+rte_dev_probe("net_null9,representor=[0-3]"): ETH_NULL: rte_pmd_null_probe(): Initializing pmd_null for net_null9
+EAL: Driver cannot attach the device (net_null9)
+EAL: Failed to attach device on primary process
+ret=-1
+ETH_NULL: eth_dev_close(): Closing null ethdev on NUMA socket 0
+
+=== 5. flow_caps: metadata, DCB/VMDq (26.11 rules), templates, indirect ===
+$ ./flow_caps -l 0 --no-pci --no-huge -m 128 --file-prefix=ch20-caps --vdev=net_tap0,iface=ch20tap5 --vdev=net_null0
+
+-- port 0 (net_tap): max_vmdq_pools=0 flow_type_rss_offloads=0x3afbc reta_size=0 --
+  1 rx_metadata_negotiate(FLAG|MARK|TUNNEL_ID) -95 Operation not supported
+ETHDEV: Ethdev port_id=0 does not support DCB rx mode
+  2 configure mq_mode=DCB (4 TCs)              -22 Invalid argument
+ETHDEV: Ethdev port_id=0 does not support VMDq rx mode
+  3 configure mq_mode=VMDQ_ONLY (8 pools)      -22 Invalid argument
+  4 configure mq_mode=RSS, 2 queues            OK (0)
+  5 configure mq_mode=NONE, 2 queues           OK (0)
+    rte_eth_dev_get_dcb_info                   -95 Operation not supported
+  6 rte_flow_info_get                          -95 Operation not supported | type=UNSPECIFIED "Operation not supported"
+    rte_flow_configure(1 flow queue x 64)      -95 Operation not supported | type=UNSPECIFIED "Operation not supported"
+  7 rte_flow_action_handle_create(COUNT)       -38 Function not implemented | type=UNSPECIFIED "Function not implemented"
+  8 rte_flow_get_aged_flows                    -95 Operation not supported | type=UNSPECIFIED "Operation not supported"
+  9 rte_flow_dev_dump(all)                     -38 Function not implemented | type=UNSPECIFIED "Function not implemented"
+  10 rte_flow_flush                            OK (0)
+
+-- port 1 (net_null): max_vmdq_pools=0 flow_type_rss_offloads=0x2003ffffc reta_size=128 --
+  1 rx_metadata_negotiate(FLAG|MARK|TUNNEL_ID) -95 Operation not supported
+ETHDEV: Ethdev port_id=1 does not support DCB rx mode
+  2 configure mq_mode=DCB (4 TCs)              -22 Invalid argument
+ETHDEV: Ethdev port_id=1 does not support VMDq rx mode
+  3 configure mq_mode=VMDQ_ONLY (8 pools)      -22 Invalid argument
+  4 configure mq_mode=RSS, 2 queues            OK (0)
+  5 configure mq_mode=NONE, 2 queues           OK (0)
+    rte_eth_dev_get_dcb_info                   -95 Operation not supported
+  6 rte_flow_info_get                          -38 Function not implemented | type=UNSPECIFIED "Function not implemented"
+    rte_flow_configure(1 flow queue x 64)      -38 Function not implemented | type=UNSPECIFIED "Function not implemented"
+  7 rte_flow_action_handle_create(COUNT)       -38 Function not implemented | type=UNSPECIFIED "Function not implemented"
+  8 rte_flow_get_aged_flows                    -38 Function not implemented | type=UNSPECIFIED "Function not implemented"
+  9 rte_flow_dev_dump(all)                     -38 Function not implemented | type=UNSPECIFIED "Function not implemented"
+  10 rte_flow_flush                            -38 Function not implemented | type=UNSPECIFIED "Function not implemented"
+
+=== 6. dpdk-test-flow-perf on tap (insertion-rate tool) ===
+$ dpdk-test-flow-perf -l 0-1 --no-pci --no-huge -m 256 --file-prefix=ch20-fp --vdev=net_tap0,iface=ch20tap4 -- --rules-count=100 --rules-batch=10 --ingress --ether --ipv4 --udp --queue
+:: Flow -> ingress / ether / ipv4 / udp / queue / end_flow
+:: initializing port: 0
+:: initializing port: 0 done
+:: Flows Count per port: 100
+
+:: lcore 1 mapped with index 1
+:: lcore 0 mapped with index 0
+:: Rules Count per port: 100
+
+TAP: tap_nl_dump_ext_ack(): Specified qdisc kind is unknown
+TAP: qdisc_create_multiq(): Could not add multiq qdisc (2): No such file or directory
+TAP: tap_flow_init(): ch20tap4: failed to create multiq qdisc.
+:: First Flow Latency :: Port 0 :: First flow installed in 0.062251 milliseconds
+Flow can't be created 2 message: can't create rule, qdisc not initialized
+EAL: Error - exiting with code: 1
+Error in creating flow
+[exit status 1]
+
+=== 7. usertools/dpdk-rss-flows.py: flows that land on each of 4 queues ===
+$ python3 -I $DPDK_SRC/usertools/dpdk-rss-flows.py -i -s 40000-40100 -d 5001 4 10.20.0.0/30 10.20.1.1
+RSS key:     6d5a56da255b0ec24167253d43a38fb0d0ca2bcbae7b30b477cb2da38030f20c6a42b73bbeac01fa
+RETA size:   128
+
+SRC_IP       SPORT    DST_IP       DPORT    QUEUE
+10.20.0.1    40000    10.20.1.1    5001     0
+10.20.0.1    40001    10.20.1.1    5001     1
+10.20.0.1    40008    10.20.1.1    5001     2
+10.20.0.1    40009    10.20.1.1    5001     3
+
+=== 8. solution ex1: tap_items ===
+$ ./tap_items -l 0 --no-pci --no-huge -m 128 --file-prefix=ch20-items --vdev=net_tap0,iface=ch20tap7
+item           pattern                tap verdict / default mask
+ETH            ETH                    ACCEPTED  ffffffffffffffffffffffff................
+VLAN           ETH/VLAN               ACCEPTED  0fff............
+IPV4           ETH/IPV4               ACCEPTED  ........................ffffffffffffffff
+IPV6           ETH/IPV6               ACCEPTED  ................ffffffffffffffffffffffffffffffff...
+ARP_ETH_IPV4   ETH/ARP_ETH_IPV4       rejected  ................ffffffffffffffffffffffffffffffff...
+MPLS           ETH/MPLS               rejected  fffff0..
+UDP            ETH/IPV4/UDP           ACCEPTED  ffffffff........
+TCP            ETH/IPV4/TCP           ACCEPTED  ffffffff................................
+SCTP           ETH/IPV4/SCTP          rejected  ffffffff................
+ICMP           ETH/IPV4/ICMP          rejected  ffff............
+GRE            ETH/IPV4/GRE           rejected  ....ffff
+ESP            ETH/IPV4/ESP           rejected  ffffffff........
+VXLAN          ETH/IPV4/UDP/VXLAN     rejected  ........ffffff..
+GENEVE         ETH/IPV4/UDP/GENEVE    rejected  ........ffffff..
+GTPU           ETH/IPV4/UDP/GTPU      rejected  ........ffffffff
+MARK           MARK                   rejected  ffffffff
+
+=== 9. solution ex2: flow_steer_mark (MARK implemented) ===
+$ ./flow_steer_mark -l 0 --no-pci --no-huge -m 128 --file-prefix=ch20-mark --vdev=net_tap0,iface=ch20tap0 --vdev=net_pcap0,rx_pcap=flows.pcap,tx_pcap=/dev/null -- isolate
+
+== Step 2: software matcher, same rte_flow arrays, ISOLATE mode ==
+37 packets read from pcap
+
+queue 0: 9 packets
+    udp 40000>5001   -
+    udp 40001>5001   -
+    udp 40002>5001   -
+    udp 40003>5001   -
+    udp 40004>5001   -
+    udp 40005>5001   -
+    tcp 45000>22     -
+    tcp 45001>22     -
+    tcp 45002>22     -
+queue 1: 5 packets
+    udp 41000>5002   -
+    udp 41001>5002   -
+    udp 41002>5002   -
+    udp 41003>5002   -
+    udp 41004>5002   -
+queue 2: 5 packets
+    udp 42001>6003   -
+    tcp 44000>80     mark=80
+    tcp 44001>80     mark=80
+    tcp 44002>80     mark=80
+    tcp 44003>80     mark=80
+queue 3: 6 packets
+    udp 42000>6000   -
+    udp 42002>6006   -
+    udp 42003>6009   -
+    udp 43000>4789   mark=4789
+    udp 43001>4789   mark=4789
+    udp 43002>4789   mark=4789
+
+per-rule COUNT (what rte_flow_query(COUNT) would return):
+  src-only-no-mask   g0 p0  hits=0   bytes=0
+  block-10.20.0.66   g0 p0  hits=3   bytes=180
+  udp-5001           g0 p1  hits=6   bytes=360
+  udp-5002           g0 p1  hits=5   bytes=300
+  udp-6000..6009     g0 p1  hits=4   bytes=240
+  vxlan-4789-mark    g0 p1  hits=3   bytes=330
+  tcp-jump-g1        g0 p2  hits=7   bytes=378
+  g1:http-mark       g1 p0  hits=4   bytes=216
+  g1:catch-all       g1 p1  hits=3   bytes=162
+dropped by rule: 3, misses sent to port RSS: 0, misses dropped (isolate): 9
+
+=== 10. solution ex4: template_sketch (template/async API) ===
+$ ./template_sketch -l 0 --no-pci --no-huge -m 128 --file-prefix=ch20-tmpl --vdev=net_tap0,iface=ch20tap6
+template API on port 0, goal: 1048576 rules
+  rte_flow_info_get                        -95 Operation not supported "Operation not supported"
+      -> stopping here; on a template-capable NIC the code continues.

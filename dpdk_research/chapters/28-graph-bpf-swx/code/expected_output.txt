@@ -1,0 +1,634 @@
+########## 0. input pcaps
+wrote in.pcap: 1000 packets
+wrote bpf_in.pcap: 1000 packets
+
+########## 1. graph_mini: custom nodes, topological walk, stats, dot, pcap
+
+$ ./graph_mini -l 0 --no-pci --no-huge -m 128 --file-prefix=ch28-graph --vdev=net_null0
+registered nodes: gen(id 0) classify(id 1) decap(id 2) ip4(id 3) sink(id 4) 
+total registered in this binary (incl. lib/node): 21
+graph 'mini' id=0, worker model=RTC
+after 1 walk : generated=32 decapped=8 ip4=32 sunk=32
+after 1000 walks: generated=32000 decapped=8000 ip4=32000 sunk=32000
+cycles per walk (32 pkts, stats on, pcap off): 5980
+mbufs in use after the run: 0 (expect 0: sink freed all)
+cluster stats (one row per node):
++-------------------------------+---------------+---------------+---------------+---------------+---------------+-----------+
+|Node                           |calls          |objs           |realloc_count  |objs/call      |objs/sec(10E6) |cycles/call|   
++-------------------------------+---------------+---------------+---------------+---------------+---------------+-----------+
+|gen                            |1000           |32000          |2              |32.000         |0.000001       |4351.0000  |
+|classify                       |1000           |32000          |1              |32.000         |0.000001       |495.0000   |
+|decap                          |1000           |8000           |1              |8.000          |0.000000       |48.0000    |
+|ip4                            |1000           |32000          |1              |32.000         |0.000001       |585.0000   |
+|sink                           |1000           |32000          |1              |32.000         |0.000001       |279.0000   |
++-------------------------------+---------------+---------------+---------------+---------------+---------------+-----------+
+wrote graph_mini.dot
+
+$ cat graph_mini.dot
+digraph "mini" {
+	rankdir=LR;
+	node [margin=0.02 fontsize=11 fontname=sans];
+	"gen" [color=blue style=bold];
+	"gen" -> "classify" [color=blue style=bold];
+	"classify";
+	"classify" -> "decap";
+	"classify" -> "ip4";
+	"decap";
+	"decap" -> "ip4";
+	"ip4";
+	"ip4" -> "sink" [color=darkorange];
+	"sink" [fontcolor=darkorange shape=plain];
+}
+
+$ ./graph_mini -l 0 --no-pci --no-huge -m 128 --file-prefix=ch28-graph --vdev=net_null0 -- -p
+registered nodes: gen(id 0) classify(id 1) decap(id 2) ip4(id 3) sink(id 4) 
+total registered in this binary (incl. lib/node): 21
+GRAPH: graph_pcap_file_open():107 pcap filename: graph_mini_trace_Gk07I1.pcapng
+graph 'mini' id=0, worker model=RTC
+after 1 walk : generated=32 decapped=8 ip4=32 sunk=32
+after 1000 walks: generated=32000 decapped=8000 ip4=32000 sunk=32000
+cycles per walk (32 pkts, stats on, pcap on): 6144
+mbufs in use after the run: 0 (expect 0: sink freed all)
+cluster stats (one row per node):
++-------------------------------+---------------+---------------+---------------+---------------+---------------+-----------+
+|Node                           |calls          |objs           |realloc_count  |objs/call      |objs/sec(10E6) |cycles/call|   
++-------------------------------+---------------+---------------+---------------+---------------+---------------+-----------+
+|gen                            |1000           |32000          |2              |32.000         |0.000001       |4445.0000  |
+|classify                       |1000           |32000          |1              |32.000         |0.000001       |432.0000   |
+|decap                          |1000           |8000           |1              |8.000          |0.000000       |54.0000    |
+|ip4                            |1000           |32000          |1              |32.000         |0.000001       |717.0000   |
+|sink                           |1000           |32000          |1              |32.000         |0.000001       |292.0000   |
++-------------------------------+---------------+---------------+---------------+---------------+---------------+-----------+
+wrote graph_mini.dot
+
+$ python3 pcapng_comments.py graph_mini_trace_*.pcapng
+pkt  1 if=0 len=60 ttl=64 udp.dport= 2000  comment="mini: classify"
+pkt  2 if=0 len=60 ttl=64 udp.dport= 2000  comment="mini: classify"
+pkt  3 if=0 len=60 ttl=64 udp.dport= 2000  comment="mini: classify"
+pkt  4 if=0 len=60 ttl=64 udp.dport= 4789  comment="mini: classify"
+pkt  5 if=0 len=60 ttl=64 udp.dport= 2000  comment="mini: classify"
+pkt  6 if=0 len=60 ttl=64 udp.dport= 2000  comment="mini: classify"
+pkt  7 if=0 len=60 ttl=64 udp.dport= 2000  comment="mini: classify"
+pkt  8 if=0 len=60 ttl=64 udp.dport= 4789  comment="mini: classify"
+pkt  9 if=0 len=60 ttl=64 udp.dport= 2000  comment="mini: classify"
+pkt 10 if=0 len=60 ttl=64 udp.dport= 2000  comment="mini: classify"
+pkt 11 if=0 len=60 ttl=64 udp.dport= 2000  comment="mini: classify"
+pkt 12 if=0 len=60 ttl=64 udp.dport= 4789  comment="mini: classify"
+12 packets, 1 interface block(s)
+
+########## 2. graph_dispatch: mcore dispatch model on lcores 1 and 2
+
+$ ./graph_dispatch -l 0-2 --no-pci --no-huge -m 128 --file-prefix=ch28-disp
+clone disp-lc1   id=1 bound to lcore 1 (ret=0) model=mcore-dispatch
+clone disp-lc2   id=2 bound to lcore 2 (ret=0) model=mcore-dispatch
+lcore 1 walked graph disp-lc1 7673 times
+lcore 2 walked graph disp-lc2 81988 times
+produced=64000 consumed=64000
+node d_gen  on lcore 1:  64000 objs
+node d_gen  on lcore 2:      0 objs
+node d_work on lcore 1:   5760 objs
+node d_work on lcore 2:  58240 objs
+node d_sink on lcore 1:   5760 objs
+node d_sink on lcore 2:  58240 objs
++-------------------------------+---------------+---------------+---------------+---------------+---------------+---------------+---------------+-----------+
+|Node                           |calls          |objs           |sched objs     |sched fail     |realloc_count  |objs/call      |objs/sec(10E6) |cycles/call|   
++-------------------------------+---------------+---------------+---------------+---------------+---------------+---------------+---------------+-----------+
+|d_gen                          |7673           |64000          |0              |0              |6              |8.000          |0.000002       |57.0000    |
+|d_work                         |2000           |64000          |58240          |5760           |3              |32.000         |0.000002       |617.0000   |
+|d_sink                         |739            |64000          |0              |5760           |7              |86.000         |0.000002       |733.0000   |
++-------------------------------+---------------+---------------+---------------+---------------+---------------+---------------+---------------+-----------+
+
+########## 3. dpdk-l3fwd-graph (prebuilt) on two pcap ports
+$ $DPDK_SRC/build/examples/dpdk-l3fwd-graph -l 0,1 --no-pci --no-huge -m 640 --file-prefix=ch28-l3g --vdev=net_pcap0,rx_pcap=in.pcap,tx_pcap=o0.pcap,tx_pcap=o0b.pcap --vdev=net_pcap1,rx_pcap=in.pcap,tx_pcap=o1.pcap,tx_pcap=o1b.pcap -- -p 0x3 --config='(0,0,1),(1,0,1)'
+Initializing port 0 ... Creating queues: nb_rxq=1 nb_txq=2... Port 0 modified RSS hash function based on hardware support,requested:0xa38c configured:0
+ Address:02:70:63:61:70:00, Destination:02:00:00:00:00:00, Allocated mbuf pool on socket 0
+txq=0,0,0 txq=1,1,0 
+Initializing port 1 ... Creating queues: nb_rxq=1 nb_txq=2... Port 1 modified RSS hash function based on hardware support,requested:0xa38c configured:0
+ Address:02:70:63:61:70:01, Destination:02:00:00:00:00:01, txq=0,0,0 txq=1,1,0 
+Initializing rx queues on lcore 0 ... 
+Initializing rx queues on lcore 1 ... rxq=0,0,0 rxq=1,0,0 
+Checking link statusDone
+Port 0 Link up at 10 Gbps FDX Fixed None
+Port 1 Link up at 10 Gbps FDX Fixed None
+NODE: ip4_rewrite: ip4_rewrite_node_init():505 Feature arc "rte_ip4_output_arc" not found
+NODE: ethdev_rx: ethdev_ptype_setup():162 Enabling ptype callback for required ptypes on port 0
+NODE: ethdev_rx: ethdev_ptype_setup():162 Enabling ptype callback for required ptypes on port 1
+L3FWD_GRAPH: Added route 198.18.0.0 / 24 (0), next_hop 0
+L3FWD_GRAPH: Added route 198.18.1.0 / 24 (1), next_hop 1
+L3FWD_GRAPH: Added route 2001:db08:1234:: / 48 (0), next_hop 0
+L3FWD_GRAPH: Added route 2001:db08:1234::1 / 48 (1), next_hop 1
+L3FWD_GRAPH: Entering main loop on lcore 1, graph worker_1(0x126695b40)
+(first non-empty one of 6 stats tables printed once a second; objs/call and cycles/call are per interval)
++-------------------------------+---------------+---------------+---------------+---------------+---------------+-----------+
+|Node                           |calls          |objs           |realloc_count  |objs/call      |objs/sec(10E6) |cycles/call|   
++-------------------------------+---------------+---------------+---------------+---------------+---------------+-----------+
+|ip4_lookup                     |4              |2000           |2              |500.000        |0.002000       |26969.0000 |
+|	ip4_lookup_error        |               |1000           |               |               |               |           |
+|ip4_rewrite                    |4              |1000           |2              |250.000        |0.001000       |10894.0000 |
+|ethdev_tx-0                    |4              |500            |1              |125.000        |0.000500       |56432.0000 |
+|ethdev_tx-1                    |4              |500            |1              |125.000        |0.000500       |44375.0000 |
+|pkt_drop                       |4              |1000           |2              |250.000        |0.001000       |14350.0000 |
+|ethdev_rx-0-0                  |6373992        |1000           |2              |0.000          |0.001000       |171.0000   |
+|ethdev_rx-1-0                  |6373997        |1000           |2              |0.000          |0.001000       |171.0000   |
+|pkt_cls                        |4              |2000           |2              |500.000        |0.002000       |19270.0000 |
++-------------------------------+---------------+---------------+---------------+---------------+---------------+-----------+
+Closing port 0... Done
+Closing port 1... Done
+Bye...
+[stopped by SIGINT from timeout after 6s]
+$ python3 mkpcap.py sum o0.pcap o0b.pcap o1.pcap o1b.pcap
+o0.pcap 500 pkts
+    02:00:00:00:00:00 198.18.0.x ttl=63 500
+o0b.pcap 0 pkts
+o1.pcap 500 pkts
+    02:00:00:00:00:01 198.18.1.x ttl=63 500
+o1b.pcap 0 pkts
+
+--- same binary asked for the dispatch model:
+Use new worker model: dispatch
+Warning: model mismatch, will use the RTE_GRAPH_MODEL_SELECT model
+
+########## 4. bpf_filter: raw eBPF, verifier, interpreter vs JIT, cBPF, Rx callback
+
+$ ./bpf_filter -l 0 --no-pci --no-huge -m 128 --file-prefix=ch28-bpf --vdev=net_pcap0,rx_pcap=bpf_in.pcap,tx_pcap=/dev/null --vdev=net_pcap1,rx_pcap=bpf_in.pcap,tx_pcap=/dev/null
+read 1000 packets from port 0 (bpf_in.pcap)
+
+== Part A: hand-written eBPF (14 instructions)
+ L0:	mov r0, #0x1
+ L1:	ldxh r2, [r1 + 12]
+ L2:	jne r2, #0x8, L13
+ L3:	ldxb r2, [r1 + 23]
+ L4:	jne r2, #0x11, L13
+ L5:	ldxb r2, [r1 + 14]
+ L6:	add r1, #0xe
+ L7:	lsh r2, #0x2
+ L8:	and r2, #0x3c
+ L9:	add r1, r2
+ L10:	ldxh r1, [r1 + 2]
+ L11:	jne r1, #0xd107, L13
+ L12:	mov r0, #0x0
+ L13:	exit
+load with prog_arg size 64 (a lie: the program may read up to byte 77, i.e. needs 78 bytes):
+BPF: evaluate(): memory boundary violation at pc: 10
+BPF: rte_bpf_load_ex(): failed, error code: 22
+  -> REJECTED by the verifier (rte_errno=22: Invalid argument)
+load with prog_arg size 128: accepted, JIT code 67 bytes at 0x7f7865e60000
+interpreter: keep 881 drop 119 | JIT: keep 881 drop 119 | mismatches 0
+rte_bpf_exec(pkt 1) = 0, jit.func1(pkt 1) = 0
+  interpreter  cycles/packet: median 79.6  (min 79.0, max 80.3, 5 runs x 200 x 1000 pkts)
+  JIT          cycles/packet: median 15.9  (min 15.8, max 16.3, 5 runs x 200 x 1000 pkts)
+
+== Part B: cBPF "udp dst port 2001" -> eBPF
+pcap_compile: 16 cBPF instructions
+rte_bpf_convert: 27 eBPF instructions, arg type PTR_MBUF
+rte_bpf_load: ok, rte_bpf_load_ex(ORIGIN_CBPF): ok
+cBPF matches (pcap semantics: non-zero = match): convert 119, load_ex+JIT 119
+so 'udp dst port 2001' matches exactly what Part A drops: yes
+
+== Part C: rte_bpf_eth_rx_install(port 1, queue 0, JIT)
+install: 0
+port 1: driver received 1000, rte_eth_rx_burst returned 881 (filter dropped 119)
+
+########## 5. examples/bpf/t1.c: clang -> dpdk-validate-bpf -> testpmd bpf-load
+$ clang -O2 -target bpf -c $DPDK_SRC/examples/bpf/t1.c -o t1_plain.o   # without the multiarch flags
+In file included from $DPDK_SRC/examples/bpf/t1.c:30:
+In file included from /usr/lib/llvm-18/lib/clang/18/include/stdint.h:52:
+/usr/include/stdint.h:26:10: fatal error: 'bits/libc-header-start.h' file not found
+   26 | #include <bits/libc-header-start.h>
+$ clang -O2 -target bpf -D__x86_64__ -I/usr/include/x86_64-linux-gnu -c $DPDK_SRC/examples/bpf/t1.c -o t1.o   # (done by make)
+$ llvm-objdump -d --no-show-raw-insn t1.o
+0000000000000000 <entry>:
+       0:	r2 = *(u8 *)(r1 + 0xc)
+       1:	r3 = *(u8 *)(r1 + 0xd)
+       2:	r3 <<= 0x8
+       3:	r3 |= r2
+       4:	r0 = 0x0
+       5:	if r3 != 0x8 goto +0xf <LBB0_6>
+       6:	r2 = *(u8 *)(r1 + 0x17)
+       7:	if r2 != 0x11 goto +0xd <LBB0_6>
+       8:	r2 = *(u16 *)(r1 + 0x14)
+       9:	if r2 != 0x0 goto +0xb <LBB0_6>
+      10:	r2 = *(u32 *)(r1 + 0x1e)
+      11:	if r2 != 0x4030201 goto +0x9 <LBB0_6>
+      12:	r1 += 0xe
+      13:	r2 = *(u8 *)(r1 + 0x0)
+      14:	r2 <<= 0x2
+      15:	r2 &= 0x3c
+      16:	r1 += r2
+      17:	r1 = *(u16 *)(r1 + 0x2)
+      18:	r0 = 0x1
+      19:	if r1 == 0x8813 goto +0x1 <LBB0_6>
+      20:	r0 = 0x0
+
+00000000000000a8 <LBB0_6>:
+      21:	exit
+
+$ ./tools/dpdk-validate-bpf t1.o
+BPF: evaluate(): mbuf access with variable offset at pc: 17
+BPF: rte_bpf_load_ex(): failed, error code: 22
+Error 22 loading BPF: Invalid argument
+[exit status 1]
+
+$ ./tools/dpdk-validate-bpf '--prog-arg=struct udp_headers *' t1.o
+Validation succeeded.
+
+--- why the default fails: the validator's debugger, stopped at pc 17
+$ printf 'break 17\ncontinue\ninfo r1\nquit\n' | ./tools/dpdk-validate-bpf --debug t1.o
+(validate) break 17
+=>          0: 	71 12 0c 00 00 00 00 00 	ldxb r2, [r1 + 12]
+           (validate) continue
+Breakpoint 0 at 17.
+           (validate) info r1
+Breakpoint 0 at 17.
+=>         17: 	69 11 02 00 00 00 00 00 	ldxh r1, [r1 + 2]
+           (validate) quit
+   r1: 	%mbuf<128, 2176> + 14..77
+           BPF: rte_bpf_load_ex(): failed, error code: 125
+Error 125 loading BPF: Operation canceled
+Quitting...
+$ printf 'break 17\ncontinue\ninfo r1\ncontinue\nquit\n' | ./tools/dpdk-validate-bpf --debug --prog-arg='struct udp_headers *' t1.o
+(validate) break 17
+=>          0: 	71 12 0c 00 00 00 00 00 	ldxb r2, [r1 + 12]
+           (validate) continue
+Breakpoint 0 at 17.
+           (validate) info r1
+Breakpoint 0 at 17.
+=>         17: 	69 11 02 00 00 00 00 00 	ldxh r1, [r1 + 2]
+           (validate) continue
+   r1: 	%buffer<82> + 14..77
+           (validate) quit
+Validation succeeded.
+           Validation succeeded.
+Quitting...
+
+$ cat bpf.cmd
+bpf-load rx 0 0 J ./t1.o
+
+$ dpdk-testpmd -l 0-1 --no-pci --no-huge -m 256 --file-prefix=ch28-tp --vdev=net_pcap0,rx_pcap=bpf_in.pcap,tx_pcap=tp_out.pcap -- --total-num-mbufs=8192 --no-flush-rx --cmdline-file=bpf.cmd --stats-period 2 --forward-mode=io
+CLI commands to be read from bpf.cmd
+Set io packet forwarding mode
+Warning: NUMA should be configured manually by using --port-numa-config and --ring-numa-config parameters along with --numa.
+testpmd: create a new mbuf pool <mb_pool_0>: n=8192, size=2176, socket=0
+testpmd: preferred mempool ops selected: ring_mp_mc
+
+Warning! port-topology=paired and odd forward ports number, the last port will pair with itself.
+
+Configuring Port 0 (socket 0)
+Port 0: 02:70:63:61:70:00
+Checking link statuses...
+Done
+[bpf.cmd] bpf-load rx 0 0 J ./t1.o
+0:Success
+[bpf.cmd] <End-Of-File>
+No commandline core given, start packet forwarding
+io packet forwarding - ports=1 - cores=1 - streams=1 - NUMA support enabled, MP allocation mode: native
+Logical Core 1 (socket 0) forwards packets on 1 streams:
+  RX P=0/Q=0 (socket 0) -> TX P=0/Q=0 (socket 0) peer=02:00:00:00:00:00
+
+  io packet forwarding packets/burst=32
+  nb forwarding cores=1 - nb forwarding ports=1
+  port 0: RX queue number: 1 Tx queue number: 1
+    Rx offloads=0x0 Tx offloads=0x0
+    RX queue: 0
+      RX desc=0 - RX free threshold=0
+      RX threshold registers: pthresh=0 hthresh=0  wthresh=0
+      RX Offloads=0x0
+    TX queue: 0
+      TX desc=0 - TX free threshold=0
+      TX threshold registers: pthresh=0 hthresh=0  wthresh=0
+      TX offloads=0x0 - TX RS bit threshold=0
+
+Port statistics ====================================
+  ######################## NIC statistics for port 0  ########################
+  RX-packets: 32         RX-missed: 0          RX-bytes:  1920
+  RX-errors: 0
+  RX-nombuf:  0         
+  TX-packets: 0          TX-errors: 0          TX-bytes:  0
+
+  Throughput (since last show)
+  Rx-pps:            0          Rx-bps:            0
+  Tx-pps:            0          Tx-bps:            0
+  ############################################################################
+
+Port statistics ====================================
+  ######################## NIC statistics for port 0  ########################
+  RX-packets: 1000       RX-missed: 0          RX-bytes:  60000
+  RX-errors: 0
+  RX-nombuf:  0         
+  TX-packets: 92         TX-errors: 0          TX-bytes:  5520
+
+  Throughput (since last show)
+  Rx-pps:          483          Rx-bps:       232288
+  Tx-pps:           45          Tx-bps:        22072
+  ############################################################################
+
+Port statistics ====================================
+  ######################## NIC statistics for port 0  ########################
+  RX-packets: 1000       RX-missed: 0          RX-bytes:  60000
+  RX-errors: 0
+  RX-nombuf:  0         
+  TX-packets: 92         TX-errors: 0          TX-bytes:  5520
+
+  Throughput (since last show)
+  Rx-pps:            0          Rx-bps:            0
+  Tx-pps:            0          Tx-bps:            0
+  ############################################################################
+Telling cores to stop...
+Waiting for lcores to finish...
+
+  ---------------------- Forward statistics for port 0  ----------------------
+  RX-packets: 1000           RX-dropped: 0             RX-total: 1000
+  TX-packets: 92             TX-dropped: 0             TX-total: 92
+  ----------------------------------------------------------------------------
+
+  +++++++++++++++ Accumulated forward statistics for all ports+++++++++++++++
+  RX-packets: 1000           RX-dropped: 0             RX-total: 1000
+  TX-packets: 92             TX-dropped: 0             TX-total: 92
+  ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+
+Done.
+
+Stopping port 0...
+Stopping ports...
+Done
+
+Shutting down port 0...
+Closing ports...
+Port 0 is closed
+Done
+
+Bye...
+[stopped by SIGINT from timeout after 6s]
+$ python3 mkpcap.py sum tp_out.pcap
+tp_out.pcap 92 pkts
+    02:00:00:00:00:01 1.2.3.x ttl=64 92
+
+--- the same object with flag M (argument = struct rte_mbuf *): refused
+CLI commands to be read from bpf_m.cmd
+[bpf_m.cmd] bpf-load rx 0 0 JM ./t1.o
+BPF: evaluate(): mbuf access with variable offset at pc: 17
+BPF: rte_bpf_load_ex(): failed, error code: 22
+-22:Invalid argument
+[bpf_m.cmd] <End-Of-File>
+
+########## 6. SWX pipeline
+--- 6a. dpdk-pipeline runs swx/l2fwd.spec (codegen -> libbuild -> build lib -> thread)
+$ RTE_INSTALL_DIR=$DPDK_SRC $DPDK_SRC/build/examples/dpdk-pipeline -l 0,1 --no-pci --no-huge -m 256 --file-prefix=ch28-swx -- -p 18628 -s swx/l2fwd_pcap.cli &
+$ python3 swx_cli.py 18628 'pipeline PIPELINE0 stats'     # the CLI telnet would give you
+pipeline> pipeline PIPELINE0 stats
+Input ports:
+	Port 0: packets 1000 bytes 60000 empty 0
+	Port 1: packets 1000 bytes 60000 empty 0
+
+Output ports:
+	Port 0: packets 0 bytes 0 packets dropped 1000 bytes dropped 60000 clone 0 clonerr 0
+	Port 1: packets 0 bytes 0 packets dropped 1000 bytes dropped 60000 clone 0 clonerr 0
+	DROP: packets 0 bytes 0 packets dropped 0 bytes dropped 0 clone 0 clonerr 0
+
+Tables:
+
+Learner tables:
+pipeline codegen ./swx/l2fwd.spec ./swx/gen/l2fwd.c
+pipeline libbuild ./swx/gen/l2fwd.c ./swx/gen/l2fwd.so
+Using DPDK source code from "$DPDK_SRC".
+mempool MEMPOOL0 meta 0 pkt 2176 pool 8K cache 256 numa 0
+pipeline PIPELINE0 build lib ./swx/gen/l2fwd.so io ./swx/pcap2.io numa 0
+pipeline PIPELINE0 enable thread 1
+$ ls swx/gen
+l2fwd.c
+l2fwd.log
+l2fwd.o
+l2fwd.so
+$ python3 mkpcap.py sum swx_out0.pcap swx_out1.pcap
+swx_out0.pcap 1000 pkts
+    02:00:00:00:00:01 198.18.0.x ttl=64 250
+    02:00:00:00:00:01 198.18.1.x ttl=64 250
+    02:00:00:00:00:01 198.18.2.x ttl=64 250
+    02:00:00:00:00:01 198.18.3.x ttl=64 250
+swx_out1.pcap 1000 pkts
+    02:00:00:00:00:01 198.18.0.x ttl=64 250
+    02:00:00:00:00:01 198.18.1.x ttl=64 250
+    02:00:00:00:00:01 198.18.2.x ttl=64 250
+    02:00:00:00:00:01 198.18.3.x ttl=64 250
+
+--- 6b. swx_run: the same flow by hand, for swx/route.spec
+(first without RTE_INSTALL_DIR: the generated C needs an uninstalled header)
+
+$ ./swx_run -l 0 --no-pci --no-huge -m 256 --file-prefix=ch28-swxrun
+1. codegen  swx/route.spec -> swx/gen/route.c
+2. compile  swx/gen/route.c -> swx/gen/route.so
+  (RTE_INSTALL_DIR not set: using installed headers only)
+  $ gcc -c -O3 -fpic -Wno-deprecated-declarations -o swx/gen/route.o swx/gen/route.c $(pkg-config --cflags libdpdk) && gcc -shared swx/gen/route.o -o swx/gen/route.so
+swx/gen/route.c:1:10: fatal error: rte_swx_pipeline_internal.h: No such file or directory
+    1 | #include "rte_swx_pipeline_internal.h"
+      |          ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+compilation terminated.
+EAL: Error - exiting with code: 1
+compile failed
+[exit status 1]
+
+(now with RTE_INSTALL_DIR=$DPDK_SRC)
+
+$ ./swx_run -l 0 --no-pci --no-huge -m 256 --file-prefix=ch28-swxrun
+1. codegen  swx/route.spec -> swx/gen/route.c
+2. compile  swx/gen/route.c -> swx/gen/route.so
+  $ gcc -c -O3 -fpic -Wno-deprecated-declarations -o swx/gen/route.o swx/gen/route.c -I $DPDK_SRC/lib/pipeline $(pkg-config --cflags libdpdk) && gcc -shared swx/gen/route.o -o swx/gen/route.so
+   compile took 0.18 s
+3. build_from_lib swx/gen/route.so + swx/route.io
+   pipeline ROUTE: 1 in ports, 3 out ports (incl. drop port), 2 actions, 1 tables
+4. control plane: stage entries from swx/route_table.txt, then commit
+   staged 3 entries, commit -> 0
+# Table route: key size 4 bytes, key offset 16, key mask [ffffffff], action data size 10 bytes
+match c6120000/ffffff00 priority 8 action fwd 000a0000000200000000
+match c6120100/ffffff00 priority 8 action fwd 010a0000000201000000
+match c6120200/ffffff00 priority 8 action fwd 020a0000000201000000
+# Table route currently has 3 entries.
+5. data plane: rte_swx_pipeline_run() x 2000 iterations of 16 instructions
+6. statistics
+   in  port 0: 1000 pkts, 60000 bytes, 0 empty polls
+   out port 0: n_pkts 0, n_pkts_drop 250
+   out port 1: n_pkts 0, n_pkts_drop 500
+   out port 2 (drop port): n_pkts 0, n_pkts_drop 250
+   table route: hit 750, miss 250, fwd 750, drop 250
+$ python3 mkpcap.py sum route_out0.pcap route_out1.pcap
+route_out0.pcap 250 pkts
+    02:00:00:00:0a:00 198.18.0.x ttl=63 250
+route_out1.pcap 500 pkts
+    02:00:00:00:0a:01 198.18.1.x ttl=63 250
+    02:00:00:00:0a:02 198.18.2.x ttl=63 250
+$ grep -c INSTR_ swx/gen/route.c; grep -o 'INSTR_HDR_EMIT[0-9]*_TX' swx/gen/route.c
+14
+INSTR_HDR_EMIT2_TX
+
+########## 7. dpdk-graph (app/graph): from err=-22 to a working run
+--- 7a. shipped examples/l2fwd_pcap.cli (only pcap_file moved), one tx_pcap per port
+
+$ dpdk-graph -l 0-1 --no-pci --no-huge -m 640 --file-prefix=ch28-dg --vdev=net_pcap0,rx_pcap=in.pcap,tx_pcap=dg0.pcap --vdev=net_pcap1,rx_pcap=in.pcap,tx_pcap=dg1.pcap -- -s $TMP/a.cli
+Command "graph" failed.
+EAL: Error - exiting with code: 1
+coremask is Invalid
+[exit status 1]
+--- 7b. coremask 0xff -> 0x3
+
+$ dpdk-graph -l 0-1 --no-pci --no-huge -m 640 --file-prefix=ch28-dg --vdev=net_pcap0,rx_pcap=in.pcap,tx_pcap=dg0.pcap --vdev=net_pcap1,rx_pcap=in.pcap,tx_pcap=dg1.pcap -- -s $TMP/b.cli
+ETHDEV: Ethdev port_id=0 nb_tx_queues=8 > 1
+Command "ethdev" failed.
+ETHDEV: Ethdev port_id=1 nb_tx_queues=8 > 1
+Command "ethdev" failed.
+Command "ethdev" failed.
+
+Skipping disabled port 0
+
+Skipping disabled port 1
+
+Initializing rx queues on lcore 0 ... 
+Initializing rx queues on lcore 1 ... 
+
+Checking link status...Done
+EAL: Error - exiting with code: 1
+rte_node_eth_config: err=-22
+[exit status 1]
+--- 7c. txq 8 -> 2 and two tx_pcap= per port
+
+$ dpdk-graph -l 0-1 --no-pci --no-huge -m 640 --file-prefix=ch28-dg --vdev=net_pcap0,rx_pcap=in.pcap,tx_pcap=dg0.pcap,tx_pcap=dg0b.pcap --vdev=net_pcap1,rx_pcap=in.pcap,tx_pcap=dg1.pcap,tx_pcap=dg1b.pcap -- -s $TMP/c.cli
+Port_id = 0 srcmac = 2:70:63:61:70:0
+ETH_PCAP: eth_rx_queue_setup(): Rx scatter is disabled and RxQ mbuf pool object size is too small (buf_size=8064, max_rx_pkt_len=8996)
+Command "ethdev" failed.
+Port_id = 1 srcmac = 2:70:63:61:70:1
+ETH_PCAP: eth_rx_queue_setup(): Rx scatter is disabled and RxQ mbuf pool object size is too small (buf_size=8064, max_rx_pkt_len=8996)
+Command "ethdev" failed.
+Command "ethdev" failed.
+
+Skipping disabled port 0
+
+Skipping disabled port 1
+
+Initializing rx queues on lcore 0 ... 
+Initializing rx queues on lcore 1 ... 
+
+Checking link status...Done
+EAL: Error - exiting with code: 1
+rte_node_eth_config: err=-22
+[exit status 1]
+--- 7d. dgraph/l2fwd_pcap_fixed.cli (also: mempool buffers 8192 -> 10240 bytes)
+$ dpdk-graph -l 0-1 --no-pci --no-huge -m 640 --file-prefix=ch28-dg --vdev=net_pcap0,rx_pcap=in.pcap,tx_pcap=dg0.pcap,tx_pcap=dg0b.pcap --vdev=net_pcap1,rx_pcap=in.pcap,tx_pcap=dg1.pcap,tx_pcap=dg1b.pcap -- -s dgraph/l2fwd_pcap_fixed.cli
+Port_id = 0 srcmac = 2:70:63:61:70:0
+Port_id = 1 srcmac = 2:70:63:61:70:1
+Initializing rx queues on lcore 0 ... 
+Initializing rx queues on lcore 1 ... 
+Checking link status...Done
+Port 0 Link up at 10 Gbps FDX Fixed None
+Port 1 Link up at 10 Gbps FDX Fixed None
+GRAPH: graph_pcap_file_open():107 pcap filename: ./dg_trace_Y65kTP.pcapng
+NODE: ethdev_rx: ethdev_ptype_setup():162 Enabling ptype callback for required ptypes on port 0
+NODE: ip4_rewrite: ip4_rewrite_node_init():505 Feature arc "rte_ip4_output_arc" not found
+APP_GRAPH: Entering main loop on lcore 1, graph worker_1(0x126eae080)
+Press enter to exit
+Closing port 0... Done
+Closing port 1... Done
+Bye...
+[stopped by SIGINT from timeout after 6s]
+$ python3 mkpcap.py sum dg0.pcap dg1.pcap
+dg0.pcap 0 pkts
+dg1.pcap 1000 pkts
+    02:00:00:00:00:01 198.18.0.x ttl=64 250
+    02:00:00:00:00:01 198.18.1.x ttl=64 250
+    02:00:00:00:00:01 198.18.2.x ttl=64 250
+    02:00:00:00:00:01 198.18.3.x ttl=64 250
+$ python3 pcapng_comments.py dg_trace_*.pcapng | tail -2
+pkt 1000 if=0 len=60 ttl=64 udp.dport= 2005  comment="worker_1: ethdev_tx-1"
+1000 packets, 2 interface block(s)
+
+########## 8. exercise solutions
+--- Exercise 1: per-class counter node (ctx counters; -x also bumps the xstats)
+
+$ ./graph_classcount -l 0 --no-pci --no-huge -m 128 --file-prefix=ch28-ex1 --vdev=net_null0
+registered nodes: gen(id 0) classify(id 1) decap(id 2) ip4(id 3) count(id 4) sink(id 5) 
+total registered in this binary (incl. lib/node): 22
+graph 'mini' id=0, worker model=RTC
+after 1 walk : generated=32 decapped=8 ip4=32 sunk=32
+after 1000 walks: generated=32000 decapped=8000 ip4=32000 sunk=32000
+cycles per walk (32 pkts, stats on, pcap off): 4751
+mbufs in use after the run: 0 (expect 0: sink freed all)
+cluster stats (one row per node):
++-------------------------------+---------------+---------------+---------------+---------------+---------------+-----------+
+|Node                           |calls          |objs           |realloc_count  |objs/call      |objs/sec(10E6) |cycles/call|   
++-------------------------------+---------------+---------------+---------------+---------------+---------------+-----------+
+|gen                            |1000           |32000          |2              |32.000         |0.000001       |2953.0000  |
+|classify                       |1000           |32000          |1              |32.000         |0.000001       |338.0000   |
+|decap                          |1000           |8000           |1              |8.000          |0.000000       |46.0000    |
+|ip4                            |1000           |32000          |1              |32.000         |0.000001       |561.0000   |
+|count                          |1000           |32000          |1              |32.000         |0.000001       |270.0000   |
+|	class_tunnel_4789       |               |16045690981402826360|               |               |               |           |
+|	class_plain             |               |21474839616    |               |               |               |           |
+|sink                           |1000           |32000          |1              |32.000         |0.000001       |272.0000   |
++-------------------------------+---------------+---------------+---------------+---------------+---------------+-----------+
+count node ctx counters: tunnel(4789)=8000 plain=24000
+wrote graph_classcount.dot
+
+$ ./graph_classcount -l 0 --no-pci --no-huge -m 128 --file-prefix=ch28-ex1 --vdev=net_null0 -- -x
+registered nodes: gen(id 0) classify(id 1) decap(id 2) ip4(id 3) count(id 4) sink(id 5) 
+total registered in this binary (incl. lib/node): 22
+graph memory layout (offsets from the rte_graph header):
+  node gen       at +512   .. +903
+  node classify  at +960   .. +1359
+  node decap     at +1408  .. +1799
+  node ip4       at +1856  .. +2247
+  node count     at +2304  .. +2695
+  node sink      at +2752  .. +3135
+  xstats area should start after the last node: +3136
+  count->xstat_off=448 -> counters at +2752
+graph 'mini' id=0, worker model=RTC
+after 1 walk : generated=32 decapped=8 ip4=32 sunk=32
+after 1000 walks: generated=32000 decapped=8000 ip4=32000 sunk=32000
+cycles per walk (32 pkts, stats on, pcap off): 4708
+mbufs in use after the run: 0 (expect 0: sink freed all)
+cluster stats (one row per node):
++-------------------------------+---------------+---------------+---------------+---------------+---------------+-----------+
+|Node                           |calls          |objs           |realloc_count  |objs/call      |objs/sec(10E6) |cycles/call|   
++-------------------------------+---------------+---------------+---------------+---------------+---------------+-----------+
+|gen                            |1000           |32000          |2              |32.000         |0.000001       |2879.0000  |
+|classify                       |1000           |32000          |1              |32.000         |0.000001       |346.0000   |
+|decap                          |1000           |8000           |1              |8.000          |0.000000       |47.0000    |
+|ip4                            |1000           |32000          |1              |32.000         |0.000001       |569.0000   |
+|count                          |1000           |32000          |1              |32.000         |0.000001       |172.0000   |
+|	class_tunnel_4789       |               |16045690981402834360|               |               |               |           |
+|	class_plain             |               |21474863616    |               |               |               |           |
+|sink                           |1000           |32000          |1              |32.000         |0.000001       |278.0000   |
++-------------------------------+---------------+---------------+---------------+---------------+---------------+-----------+
+count node ctx counters: tunnel(4789)=8000 plain=24000
+wrote graph_classcount.dot
+--- Exercise 2: TTL < 5 eBPF filter
+
+$ ./solutions/bpf_ttl -l 0 --no-pci --no-huge -m 128 --file-prefix=ch28-ex2 --vdev=net_pcap0,rx_pcap=bpf_in.pcap,tx_pcap=/dev/null
+ L0:	mov r0, #0x1
+ L1:	ldxh r2, [r1 + 12]
+ L2:	jne r2, #0x8, L6
+ L3:	ldxb r2, [r1 + 22]
+ L4:	jge r2, #0x5, L6
+ L5:	mov r0, #0x0
+ L6:	exit
+1000 packets: TTL<5 drops: C reference 158, interpreter 158, JIT 158 -> PASS
+--- Exercise 3: SWX exact-match table rewriting the destination MAC per input port
+$ python3 swx_cli.py 18629 'pipeline PIPELINE0 stats'
+Tables:
+	Table port_mac:
+		Hit (packets): 2000
+		Miss (packets): 0
+		Action set_dmac (packets): 2000
+		Action keep (packets): 0
+
+Learner tables:
+$ python3 mkpcap.py sum macport_out0.pcap macport_out1.pcap
+macport_out0.pcap 1000 pkts
+    02:00:00:00:bb:01 198.18.0.x ttl=64 250
+    02:00:00:00:bb:01 198.18.1.x ttl=64 250
+    02:00:00:00:bb:01 198.18.2.x ttl=64 250
+    02:00:00:00:bb:01 198.18.3.x ttl=64 250
+macport_out1.pcap 1000 pkts
+    02:00:00:00:aa:00 198.18.0.x ttl=64 250
+    02:00:00:00:aa:00 198.18.1.x ttl=64 250
+    02:00:00:00:aa:00 198.18.2.x ttl=64 250
+    02:00:00:00:aa:00 198.18.3.x ttl=64 250
+
+########## done

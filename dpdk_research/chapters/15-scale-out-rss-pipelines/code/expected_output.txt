@@ -1,0 +1,301 @@
+=== 1. rss_lab: Toeplitz, symmetric RSS, RETA, adjust_tuple, port capabilities ===
+$ ./rss_lab -l 0 --no-pci --no-huge -m 128 --file-prefix=ch15-rss --vdev=net_null0
+== Part A: rte_softrss() vs the RSS verification suite ==
+  vector 0: ip-only 0x323e8fc2 (ok)  ip+ports 0x51ccc178 (ok)  softrss_be 0x51ccc178
+  vector 1: ip-only 0xd718262a (ok)  ip+ports 0xc626b0ea (ok)  softrss_be 0xc626b0ea
+  vector 2: ip-only 0xd2d0a5de (ok)  ip+ports 0x5c2b394a (ok)  softrss_be 0x5c2b394a
+  CPU has GFNI: yes, EAL max SIMD bitwidth: 256 -> rte_thash_gfni_supported(): no
+
+== Part B: both directions of one TCP connection ==
+  flow 10.15.0.1:40000 -> 10.15.0.2:80 and its reply
+  default key     fwd 0xe827b12a  rev 0x9861b017  -> queues 2 / 3
+  0x6d5a key      fwd 0x07f307f3  rev 0x07f307f3  -> queues 3 / 3
+  sort model      fwd 0xb370af17  rev 0xb370af17  (default key, fields sorted first)
+
+== Part C: 10000 random flows -> RETA[hash & 127] -> queue ==
+  default key : q0 2497  q1 2554  q2 2401  q3 2548
+  0x6d5a key  : q0 2545  q1 2499  q2 2483  q3 2473
+
+== Part D: rte_thash_adjust_tuple(): pick a source port per queue ==
+  key bytes 8..13 after add_helper: e2 86 08 1f d5 33 (Microsoft key: 41 67 25 3d 43 a3)
+  want queue 0: sport 30000 -> 30047  hash 0x842e3b80  RETA idx   0 -> queue 0
+  want queue 1: sport 30000 -> 30076  hash 0x1a065b01  RETA idx   1 -> queue 1
+  want queue 2: sport 30000 -> 29996  hash 0x26569a02  RETA idx   2 -> queue 2
+  want queue 3: sport 30000 -> 29967  hash 0xb87efa83  RETA idx   3 -> queue 3
+
+== Part E: RSS on a real ethdev port (net_null0) ==
+  driver net_null: max_rx_queues 1024, reta_size 128, hash_key_size 40
+  flow_type_rss_offloads 0x2003ffffc
+  rss_algo_capa 0x1: default
+  rte_eth_find_rss_algo("symmetric_toeplitz_sort") = 4
+ETHDEV: Ethdev port_id=0 configured RSS hash algorithm (3)is not in the algorithm capability (0x1)
+  configure(algorithm=symmetric_toeplitz) -> -22 (Invalid argument)
+ETHDEV: Ethdev port_id=0 invalid RSS key len: 52, valid value: 40
+  configure(rss_key_len=52) -> -22 (Invalid argument)
+  configure(4 rxq, RSS, 40-byte 0x6d5a key, rss_hf 0x3afbc) -> 0
+  rss_hash_conf_get: rss_hf 0x3afbc, key 6d5a56da..., algorithm default
+  rss_hash_update(0x6d5a key) -> 0; conf_get now: key 6d5a6d5a...
+ETHDEV: Ethdev port_id=0 invalid rss_hf: 0x800000000a38c, valid value: 0x2003ffffc
+  rss_hash_update(rss_hf = IP | RTE_ETH_RSS_LEVEL_INNERMOST) -> -22 (Invalid argument)
+  RETA at start  entries per queue: q0 128  q1 0  q2 0  q3 0   first 16: 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+  reta_update(i % 4) -> 0
+  RETA i % 4     entries per queue: q0 32  q1 32  q2 32  q3 32   first 16: 0 1 2 3 0 1 2 3 0 1 2 3 0 1 2 3
+  reta_update(move q3 entries to q0..q2, masked) -> 0
+  RETA no q3     entries per queue: q0 43  q1 43  q2 42  q3 0   first 16: 0 1 2 0 0 1 2 1 0 1 2 2 0 1 2 0
+  reta_update(reta_size=64 on a 128-entry port) -> -22 (Invalid argument)
+  per-queue xstats: rx_q0_packets=320 rx_q1_packets=320 rx_q2_packets=320 rx_q3_packets=320
+  -> equal counts although q3 has no RETA entries: net_null is poll-driven
+--- the GFNI line again, with the EAL SIMD limit raised to 512 bits ---
+$ ./rss_lab -l 0 --no-pci --no-huge -m 128 --file-prefix=ch15-rss --force-max-simd-bitwidth=512 --vdev=net_null0 | grep GFNI
+  CPU has GFNI: yes, EAL max SIMD bitwidth: 512 -> rte_thash_gfni_supported(): yes
+
+=== 2. rss_fanout.sh: real steering with af_packet fanout_mode=hash ===
+=== 40 flows x 10 packets: the kernel flow hash spreads flows ===
+$ dpdk-testpmd -l 0-2 --no-pci --no-huge -m 256 --file-prefix=ch15-fan \
+    --vdev=net_af_packet0,iface=ch15va,qpairs=2,fanout_mode=hash -- -i \
+    --rxq=2 --txq=2 --nb-cores=2 --forward-mode=rxonly --total-num-mbufs=8192
+  (sending 40 flows x 10 packets into ch15vb while forwarding is started)
+flows.py: sent 400 packets (40 flows x 10) on ch15vb
+  rx_q0_packets: 200
+  rx_q1_packets: 200
+  ------- Forward Stats for RX Port= 0/Queue= 0 -> TX Port= 0/Queue= 0 -------
+  RX-packets: 200            TX-packets: 0              TX-dropped: 0             
+  ------- Forward Stats for RX Port= 0/Queue= 1 -> TX Port= 0/Queue= 1 -------
+  RX-packets: 200            TX-packets: 0              TX-dropped: 0             
+  RX-packets: 400            RX-dropped: 0             RX-total: 400
+  RX-packets: 400            RX-dropped: 0             RX-total: 400
+
+=== 1 flow x 400 packets: one flow always lands on one queue ===
+$ dpdk-testpmd -l 0-2 --no-pci --no-huge -m 256 --file-prefix=ch15-fan \
+    --vdev=net_af_packet0,iface=ch15va,qpairs=2,fanout_mode=hash -- -i \
+    --rxq=2 --txq=2 --nb-cores=2 --forward-mode=rxonly --total-num-mbufs=8192
+  (sending 1 flows x 400 packets into ch15vb while forwarding is started)
+flows.py: sent 400 packets (1 flows x 400) on ch15vb
+  rx_q0_packets: 400
+  ------- Forward Stats for RX Port= 0/Queue= 0 -> TX Port= 0/Queue= 0 -------
+  RX-packets: 400            TX-packets: 0              TX-dropped: 0             
+  RX-packets: 400            RX-dropped: 0             RX-total: 400
+  RX-packets: 400            RX-dropped: 0             RX-total: 400
+
+=== 3. rtc_multiqueue: one queue per lcore on af_packet fanout ===
+$ ./rtc_multiqueue -l 0-2 --no-pci --no-huge -m 256 --file-prefix=ch15-rtc --vdev=net_af_packet0,iface=ch15va,qpairs=2,fanout_mode=hash -- --seconds 4
+flows.py: sent 1000 packets (40 flows x 25) on ch15vb
+port 0 (net_af_packet): 2 RX/TX queue pairs, mq_mode NONE (device spreads)
+ready: 2 workers polling for 4 s
+lcore 1 queue 0: rx 500 (test frames 500) tx 500 flows 20 out-of-order 0
+lcore 2 queue 1: rx 500 (test frames 500) tx 500 flows 20 out-of-order 0
+flows seen on more than one lcore: 0
+
+--- the same program as a load test on net_null (poll-driven, CPU-bound) ---
+$ ./rtc_multiqueue -l 0-2 --no-pci --no-huge -m 256 --file-prefix=ch15-rtcn --vdev=net_null0,size=64 -- --null --seconds 2 --work 200
+port 0 (net_null): 2 RX/TX queue pairs, mq_mode RSS
+ready: 2 workers polling for 2 s
+lcore 1 queue 0: rx 17749280 (8.87 Mpps)  busy 94%
+lcore 2 queue 1: rx 18064224 (9.03 Mpps)  busy 94%
+RESULT model=rtc work=200 mpps=17.907
+
+=== 4. pipeline_rings: RX -> 2 workers -> TX with per-stage accounting ===
+--- 4a. balanced: work 200 cycles/packet in each worker ---
+$ ./pipeline_rings -l 0-3 --no-pci --no-huge -m 256 --file-prefix=ch15-pipe --vdev=net_null0,size=64 -- --work 200
+pipeline: RX(lcore 0) -> 2 workers -> TX, work 200 cyc/pkt, slow-worker +0, policy drop, ring 1024 x 8-byte pointer
+  rx         149089216 pkts  74.54 Mpps  busy  92.3%    33.4 cyc/pkt  in-ring fill      -  full  3579286  drops 114535447
+  worker0     17594566 pkts   8.80 Mpps  busy  98.1%   301.1 cyc/pkt  in-ring fill  96.4%  full    20679  drops    660176
+  worker1     16957157 pkts   8.48 Mpps  busy  98.1%   312.5 cyc/pkt  in-ring fill  96.4%  full    19884  drops    634890
+  tx          33256625 pkts  16.63 Mpps  busy  43.7%    70.9 cyc/pkt  in-ring fill   0.3%  full        0  drops         0
+bottleneck (busiest stage after RX): worker1 (busy 98.1%)
+RESULT model=pipeline work=200 compress=0 mpps=16.628
+--- 4b. worker0 is slow (+600 cycles), policy drop ---
+$ ./pipeline_rings -l 0-3 --no-pci --no-huge -m 256 --file-prefix=ch15-pipe --vdev=net_null0,size=64 -- --work 200 --slow-worker 600
+pipeline: RX(lcore 0) -> 2 workers -> TX, work 200 cyc/pkt, slow-worker +600, policy drop, ring 1024 x 8-byte pointer
+  rx         163390400 pkts  81.70 Mpps  busy  91.2%    30.1 cyc/pkt  in-ring fill      -  full  4332951  drops 138653037
+  worker0      6014076 pkts   3.01 Mpps  busy  99.7%   895.3 cyc/pkt  in-ring fill  96.6%  full       48  drops      1474
+  worker1     18721273 pkts   9.36 Mpps  busy  99.3%   286.5 cyc/pkt  in-ring fill  96.4%  full      139  drops      4324
+  tx          24729487 pkts  12.36 Mpps  busy  35.3%    77.1 cyc/pkt  in-ring fill   0.2%  full        0  drops         0
+bottleneck (busiest stage after RX): worker0 (busy 99.7%)
+RESULT model=pipeline work=200 compress=0 mpps=12.365
+--- 4c. worker0 is slow, policy wait (back-pressure reaches RX) ---
+$ ./pipeline_rings -l 0-3 --no-pci --no-huge -m 256 --file-prefix=ch15-pipe --vdev=net_null0,size=64 -- --work 200 --slow-worker 600 --policy wait
+pipeline: RX(lcore 0) -> 2 workers -> TX, work 200 cyc/pkt, slow-worker +600, policy wait, ring 1024 x 8-byte pointer
+  rx          11928096 pkts   5.96 Mpps  busy  99.1%   448.7 cyc/pkt  in-ring fill      -  full   185499  drops         0
+  worker0      5963072 pkts   2.98 Mpps  busy  99.8%   903.9 cyc/pkt  in-ring fill  96.7%  full        2  drops         0
+  worker1      5964032 pkts   2.98 Mpps  busy  32.7%   295.9 cyc/pkt  in-ring fill   0.1%  full        2  drops         0
+  tx          11927072 pkts   5.96 Mpps  busy  19.9%    90.1 cyc/pkt  in-ring fill   0.0%  full        0  drops         0
+bottleneck (busiest stage after RX): worker0 (busy 99.8%)
+RESULT model=pipeline work=200 compress=0 mpps=5.964
+--- 4d. compressed pointers on every ring ---
+$ ./pipeline_rings -l 0-3 --no-pci --no-huge -m 256 --file-prefix=ch15-pipe --vdev=net_null0,size=64 -- --work 200 --compress
+compress: pool memory 67105408 bytes -> 26 offset bits, objects aligned to 64 bytes -> shift 6, fits in 32 bits: yes
+pipeline: RX(lcore 0) -> 2 workers -> TX, work 200 cyc/pkt, slow-worker +0, policy drop, ring 1024 x 4-byte compressed
+  rx         132342720 pkts  66.17 Mpps  busy  95.5%    38.9 cyc/pkt  in-ring fill      -  full  2977729  drops  95284662
+  worker0     18533174 pkts   9.27 Mpps  busy  99.3%   289.5 cyc/pkt  in-ring fill  96.3%  full      169  drops      5346
+  worker1     18522838 pkts   9.26 Mpps  busy  99.4%   289.7 cyc/pkt  in-ring fill  96.3%  full      169  drops      5284
+  tx          37045318 pkts  18.52 Mpps  busy  45.2%    65.9 cyc/pkt  in-ring fill   0.1%  full        0  drops         0
+bottleneck (busiest stage after RX): worker1 (busy 99.4%)
+RESULT model=pipeline work=200 compress=1 mpps=18.523
+
+=== 5. distributor_reorder: reorder script, then distributor + reorder ===
+$ ./distributor_reorder -l 0-2 --no-pci --no-huge -m 128 --file-prefix=ch15-dist
+reorder seqn dynfield at mbuf offset 92
+== Part 1: rte_reorder, window size 8 ==
+  without min_seqn_set, insert: 1:ok 0:ERANGE
+  drain -> 1 packets: 1
+  min_seqn_set(0), insert: 1:ok 0:ok 3:ok 2:ok 5:ok 4:ok 20:ERANGE 6:ok
+  drain -> 7 packets: 0 1 2 3 4 5 6
+  insert: 12:ok 16:ok 7:ERANGE
+  drain -> 0 packets:
+  insert: 9:ok 10:ok 11:ok
+  drain -> 4 packets: 9 10 11 12
+  insert: 13:ok 14:ok 15:ok
+  drain -> 4 packets: 13 14 15 16
+
+== Part 2: distributor -> 2 workers -> rte_reorder (200000 packets, 64 flows) ==
+  returned out of order (before reorder): 7304 of 200000
+  drained out of order  (after reorder) : 0 of 200000
+  worker 0: 100000 packets, 32 distinct flows, tag conflicts 0
+  worker 1: 100000 packets, 32 distinct flows, tag conflicts 0
+  flows that ran on more than one worker over the run: 0 of 64
+  (affinity holds only while a tag is in flight; idle flows may move)
+  9.08 Mpps through distributor + reorder
+
+=== 6. exercise solutions ===
+$ ./reta_rebalance -l 0 --no-pci --no-huge -m 128 --file-prefix=ch15-ex1 --vdev=net_null0
+reta_update -> 0
+reta_query: q0 11  q1 96  q2 11  q3 10 (of 128)
+one burst per queue: ipackets 128 (= 4 x 32, the RETA is not consulted)
+$ ./adjust4 -l 0 --no-pci --no-huge -m 64 --file-prefix=ch15-ex2
+conn 0, queue 0: source port 39947  hash 0x707ef680  -> RETA[  0] = queue 0  (1 attempt)
+conn 1, queue 1: source port 39976  hash 0xee569601  -> RETA[  1] = queue 1  (1 attempt)
+conn 2, queue 2: source port 40056  hash 0xd2065702  -> RETA[  2] = queue 2  (1 attempt)
+conn 3, queue 3: source port 40027  hash 0x4c2e3783  -> RETA[  3] = queue 3  (1 attempt)
+    callback: port 39947 already handed out -> refuse
+conn 4, queue 0: source port 40072  hash 0x707ef680  -> RETA[  0] = queue 0  (2 attempts)
+    callback: port 39976 already handed out -> refuse
+conn 5, queue 1: source port 40107  hash 0xee569601  -> RETA[  1] = queue 1  (2 attempts)
+    callback: port 40056 already handed out -> refuse
+conn 6, queue 2: source port 40187  hash 0xd2065702  -> RETA[  2] = queue 2  (2 attempts)
+    callback: port 40027 already handed out -> refuse
+conn 7, queue 3: source port 40152  hash 0x4c2e3783  -> RETA[  3] = queue 3  (2 attempts)
+program this key into the NIC (rte_eth_dev_rss_hash_update), first bytes: 6d 5a 56 da
+
+=== 7. shipped samples (prebuilt in $DPDK_SRC/build/examples) ===
+--- dpdk-distributor -c: RX and distributor on one lcore, 4 lcores on 4 CPUs, -m 640; last report ---
+$ dpdk-distributor -l 0-3 --no-pci --no-huge -m 640 --file-prefix=ch15-sdistc --vdev=net_null0 --vdev=net_null1 -- -c -p 0x3
+POWER: Env isn't set yet!
+POWER: Unable to set Power Management Environment for lcore 1
+Library initialization failed on core 1
+Initializing port 0... done
+Port 0 MAC: c6 2b 00 5b c5 20
+Initializing port 1... done
+Port 1 MAC: e2 e4 3e 78 1b 31
+Rx on core 1
+Tx on core 2
+ tx id 2, rx id 1
+Starting thread 0 as worker, lcore_id 3
+Core 3 acting as worker core.
+Core 2 doing packet TX.
+Core 1 doing packet RX and Distributor.
+RX Thread:
+Port 0 Pktsin :  4.52
+Port 1 Pktsin :  4.52
+ - Received:     9.05
+ - Returned:     9.05
+ - Enqueued:     9.05
+ - Dropped:      0.00
+TX thread:
+ - Dequeued:     9.05
+Port 0 Pktsout:  4.52
+Port 1 Pktsout:  4.52
+ - Transmitted:  9.05
+ - Dropped:      0.00
+Worker 00 Pkts:  9.05. Bursts(1-8): 0 0 0 0 0 0 0 1130809 
+Core 1 exiting rx task.
+Core 2 exiting tx task.
+[exit status 137]
+--- dpdk-distributor without -c: 5 lcores (RX, distributor, TX, 1 worker + main) time-sharing 4 CPUs; last report ---
+$ dpdk-distributor --lcores='(0-4)@(0-3)' --no-pci --no-huge -m 640 --file-prefix=ch15-sdist --vdev=net_null0 --vdev=net_null1 -- -p 0x3
+POWER: Env isn't set yet!
+POWER: Unable to set Power Management Environment for lcore 1
+Library initialization failed on core 1
+Initializing port 0... done
+Port 0 MAC: 42 6f 5e 91 8c e2
+Initializing port 1... done
+Port 1 MAC: 4e 36 7a 71 64 a0
+Distributor on core 1
+Rx on core 2
+Tx on core 3
+ tx id 3, dist id 1, rx id 2
+Starting thread 0 as worker, lcore_id 4
+Core 4 acting as worker core.
+Core 3 doing packet TX.
+Core 2 exiting rx task.
+Core 1 exiting distributor task.
+Core 3 exiting tx task.
+RX Thread:
+Port 0 Pktsin : 23.03
+Port 1 Pktsin : 23.03
+ - Received:    46.05
+ - Returned:     0.00
+ - Enqueued:     6.12
+ - Dropped:     39.93
+Distributor thread:
+ - In:           6.12
+ - Returned:     6.12
+ - Sent:         6.12
+ - Dropped       0.00
+TX thread:
+ - Dequeued:     6.12
+Port 0 Pktsout:  3.06
+Port 1 Pktsout:  3.07
+ - Transmitted:  6.12
+ - Dropped:      0.00
+Worker 00 Pkts:  6.12. Bursts(1-8): 0 0 0 0 0 0 0 765126 
+--- dpdk-packet_ordering -m 384 (works) ---
+$ dpdk-packet_ordering -l 0-3 --no-pci --no-huge -m 384 --file-prefix=ch15-po --vdev=net_null0 --vdev=net_null1 -- -p 0x3
+Initializing port 0... done
+Initializing port 1... done
+REORDERAPP: worker_thread() started on lcore 1
+REORDERAPP: worker_thread() started on lcore 2
+REORDERAPP: send_thread() started on lcore 3
+REORDERAPP: rx_thread() started on lcore 0
+Exiting on signal 2
+RX thread stats:
+ - Pkts rxd:				34240160
+ - Pkts enqd to workers ring:		34240160
+Worker thread stats:
+ - Pkts deqd from workers ring:		34240160
+ - Pkts enqd to tx ring:		13798203
+ - Pkts enq to tx failed:		20441957
+TX stats:
+ - Pkts deqd from tx ring:		13798203
+ - Ro Pkts transmitted:			13733152
+ - Ro Pkts tx failed:			0
+ - Pkts transmitted w/o reorder:	61536
+ - Pkts tx failed w/o reorder:		0
+Port 0 stats:
+ - Pkts in:   17120096
+ - Pkts out:  6842400
+ - In Errs:   0
+ - Out Errs:  0
+ - Mbuf Errs: 0
+Port 1 stats:
+ - Pkts in:   17120064
+ - Pkts out:  6952288
+ - In Errs:   0
+ - Out Errs:  0
+ - Mbuf Errs: 0
+--- dpdk-packet_ordering -m 256 (fails) ---
+$ $E/dpdk-packet_ordering -l 0-3 --no-pci --no-huge -m 256 --file-prefix=ch15-po2 --vdev=net_null0 --vdev=net_null1 -- -p 0x3
+EAL: Error - exiting with code: 1
+Cannot allocate memory
+[exit status 1]
+
+=== 8. compare.sh: the models side by side (median of 5; compression: 7 interleaved pairs) ===
+WORK=200 cycles/packet, 5 runs x 2s each, Mpps delivered to TX
+model (lcores busy)                  median      min      max
+RTC queue-per-lcore (2)               17.78    17.75    17.81   runs: 17.781 17.764 17.779 17.806 17.755
+pipeline RX/2W/TX (4)                 18.26    17.55    18.32   runs: 17.546 18.324 18.312 18.256 17.651
+distributor + 2 workers (3)           14.62    13.07    14.82   runs: 14.622 14.689 13.070 14.824 14.563
+
+Pointer compression on the pipeline rings, WORK=0, 7 interleaved pairs:
+pipeline, 8-byte pointers             38.98    24.45    42.67   runs: 42.180 41.712 42.666 38.975 25.042 24.748 24.451
+pipeline, 4-byte compressed           28.95    22.73    49.15   runs: 49.152 49.026 44.108 28.951 22.978 22.728 24.920

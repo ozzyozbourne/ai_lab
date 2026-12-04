@@ -1,0 +1,132 @@
+== build ==
+built: hello_dpdk bypass_bench intr_vs_poll
+
+== 1. hello_dpdk: EAL init, version, lcores, ports, TSC ==
+
+$ ./hello_dpdk -l 0 --no-pci --no-huge -m 64 --file-prefix=ch01-hello --vdev=net_null0 --vdev=net_ring0
+EAL: Detected CPU lcores: 4
+EAL: Detected NUMA nodes: 1
+EAL: Detected static linkage of DPDK
+EAL: Multi-process socket /var/run/dpdk/ch01-hello/mp_socket
+EAL: Selected IOVA mode 'VA'
+Hello from DPDK 26.11.0
+lcores: 1 (main lcore 0)
+Ethernet ports available: 2
+  port 0: net_null0  driver=net_null
+  port 1: net_ring0  driver=net_ring
+TSC: 2.70 GHz, so 1 ns = 2.7 cycles
+Two back-to-back rte_rdtsc() calls: 30 cycles apart (best of 1000)
+
+== 2. prebuilt dpdk-helloworld on 4 lcores (run 3 times: worker order is not guaranteed) ==
+
+$ $E/dpdk-helloworld -l 0-3 --no-huge -m 64 --no-pci --file-prefix=ch01-hw
+hello from core 1
+hello from core 2
+hello from core 3
+hello from core 0
+
+$ $E/dpdk-helloworld -l 0-3 --no-huge -m 64 --no-pci --file-prefix=ch01-hw
+hello from core 1
+hello from core 2
+hello from core 3
+hello from core 0
+
+$ $E/dpdk-helloworld -l 0-3 --no-huge -m 64 --no-pci --file-prefix=ch01-hw
+hello from core 1
+hello from core 2
+hello from core 3
+hello from core 0
+
+== 3. PEEK AHEAD: bypass_bench, kernel syscall path vs DPDK burst path ==
+
+$ ./bypass_bench -l 1 --no-pci --no-huge -m 128 --file-prefix=ch01-bb --vdev=net_null0
+EAL: Detected CPU lcores: 4
+EAL: Detected NUMA nodes: 1
+EAL: Detected static linkage of DPDK
+EAL: Multi-process socket /var/run/dpdk/ch01-bb/mp_socket
+EAL: Selected IOVA mode 'VA'
+TSC 2.70 GHz, 5 runs per measurement, 64-byte packets
+kernel sendto()+recv() 127.0.0.1      838.7 ns/pkt  (min 837.3, max 842.6)     2265 cycles/pkt     1.19 Mpps
+dpdk rx+tx burst=32 (net_null)          9.3 ns/pkt  (min 9.3, max 9.4)       25 cycles/pkt   107.42 Mpps
+# exercise 2: the same with bursts of 1, 4, 8, 16, 32 and 64
+
+$ ./bypass_bench -l 1 --no-pci --no-huge -m 128 --file-prefix=ch01-bb --vdev=net_null0 -- 1 4 8 16 32 64
+TSC 2.70 GHz, 5 runs per measurement, 64-byte packets
+kernel sendto()+recv() 127.0.0.1      836.4 ns/pkt  (min 835.8, max 839.4)     2258 cycles/pkt     1.20 Mpps
+dpdk rx+tx burst=1 (net_null)          17.3 ns/pkt  (min 17.3, max 17.4)       47 cycles/pkt    57.68 Mpps
+dpdk rx+tx burst=4 (net_null)           7.9 ns/pkt  (min 7.8, max 7.9)       21 cycles/pkt   127.23 Mpps
+dpdk rx+tx burst=8 (net_null)           6.8 ns/pkt  (min 6.8, max 6.8)       18 cycles/pkt   147.19 Mpps
+dpdk rx+tx burst=16 (net_null)          8.7 ns/pkt  (min 8.7, max 8.7)       23 cycles/pkt   115.00 Mpps
+dpdk rx+tx burst=32 (net_null)          9.2 ns/pkt  (min 9.2, max 9.2)       25 cycles/pkt   108.89 Mpps
+dpdk rx+tx burst=64 (net_null)         10.4 ns/pkt  (min 10.4, max 11.8)       28 cycles/pkt    96.43 Mpps
+
+== 4. PEEK AHEAD: intr_vs_poll on net_tap, offered rate 0..10000 pkt/s ==
+# each run: 4 s; inject.py writes frames into ch01tap0 from t=1.0 s to t=3.5 s
+
+$ ./intr_vs_poll -l 1 --no-pci --no-huge -m 128 --file-prefix=ch01-ivp --vdev=net_tap0,iface=ch01tap0 -- poll 4   # offered 0 pkt/s
+mode=poll wall=4.00s pkts=0 polls=21575295 empty_polls=21575295 wakeups=0 user=1.54s sys=2.48s cpu=100.5% ivcsw=11
+
+$ ./intr_vs_poll -l 1 --no-pci --no-huge -m 128 --file-prefix=ch01-ivp --vdev=net_tap0,iface=ch01tap0 -- intr 4   # offered 0 pkt/s
+mode=intr wall=4.01s pkts=0 polls=40 empty_polls=40 wakeups=40 user=0.01s sys=0.01s cpu=0.6% ivcsw=0
+
+$ ./intr_vs_poll -l 1 --no-pci --no-huge -m 128 --file-prefix=ch01-ivp --vdev=net_tap0,iface=ch01tap0 -- poll 4   # offered 100 pkt/s
+mode=poll wall=4.00s pkts=250 polls=194520326 empty_polls=194520076 wakeups=0 user=3.43s sys=0.59s cpu=100.5% ivcsw=8
+          latency send->rx_burst over 250 pkts: median 16.6 us (min 14.9, p99 45.3, max 125.0)
+
+$ ./intr_vs_poll -l 1 --no-pci --no-huge -m 128 --file-prefix=ch01-ivp --vdev=net_tap0,iface=ch01tap0 -- intr 4   # offered 100 pkt/s
+mode=intr wall=4.09s pkts=250 polls=515 empty_polls=265 wakeups=265 user=0.00s sys=0.03s cpu=0.7% ivcsw=0
+          latency send->rx_burst over 250 pkts: median 53.0 us (min 28.0, p99 84.6, max 157.4)
+
+$ ./intr_vs_poll -l 1 --no-pci --no-huge -m 128 --file-prefix=ch01-ivp --vdev=net_tap0,iface=ch01tap0 -- poll 4   # offered 1000 pkt/s
+mode=poll wall=4.00s pkts=2500 polls=194437754 empty_polls=194435278 wakeups=0 user=3.43s sys=0.59s cpu=100.5% ivcsw=16
+          latency send->rx_burst over 2500 pkts: median 17.4 us (min 12.9, p99 48.0, max 219.0)
+
+$ ./intr_vs_poll -l 1 --no-pci --no-huge -m 128 --file-prefix=ch01-ivp --vdev=net_tap0,iface=ch01tap0 -- intr 4   # offered 1000 pkt/s
+mode=intr wall=4.09s pkts=2500 polls=5015 empty_polls=2515 wakeups=2515 user=0.01s sys=0.04s cpu=1.2% ivcsw=5
+          latency send->rx_burst over 2500 pkts: median 27.5 us (min 13.5, p99 87.8, max 1594.5)
+
+$ ./intr_vs_poll -l 1 --no-pci --no-huge -m 128 --file-prefix=ch01-ivp --vdev=net_tap0,iface=ch01tap0 -- poll 4   # offered 10000 pkt/s
+mode=poll wall=4.00s pkts=25000 polls=187096062 empty_polls=187071107 wakeups=0 user=3.09s sys=0.93s cpu=100.5% ivcsw=7
+          latency send->rx_burst over 25000 pkts: median 13.2 us (min 11.5, p99 29.0, max 187.3)
+
+$ ./intr_vs_poll -l 1 --no-pci --no-huge -m 128 --file-prefix=ch01-ivp --vdev=net_tap0,iface=ch01tap0 -- intr 4   # offered 10000 pkt/s
+mode=intr wall=4.09s pkts=25000 polls=48550 empty_polls=24278 wakeups=24278 user=0.05s sys=0.09s cpu=3.3% ivcsw=3
+          latency send->rx_burst over 25000 pkts: median 14.8 us (min 1.9, p99 348.0, max 3653.1)
+
+== 5. the skeleton x-ray: dpdk-skeleton (examples/skeleton/basicfwd.c) on two net_null ports ==
+
+$ $E/dpdk-skeleton -l 1 --no-huge -m 128 --no-pci --file-prefix=ch01-sk --vdev=net_null0 --vdev=net_null1
+# ps while it runs (an idle-or-busy DPDK loop always shows ~100% CPU):
+  %CPU 96.0  dpdk-skeleton
+Port 0 MAC: 6a 8f e9 62 0a 57
+Port 1 MAC: ea d1 4a 9d a4 3b
+
+Core 1 forwarding packets. [Ctrl+C to quit]
+
+== 6. the library map in numbers ==
+
+$ ls -d $DPDK_SRC/lib/*/ | wc -l   # library directories
+59
+
+$ pkg-config --libs --static libdpdk | tr ' ' '\n' | grep -c 'l:librte_'   # static archives linked
+83
+
+$ ls -d $DPDK_SRC/drivers/net/*/ | wc -l   # driver directories (intel/ alone has 9 driver dirs)
+57
+
+$ grep -c "^ *'" $DPDK_SRC/drivers/net/meson.build   # Ethernet drivers the build knows
+65
+
+== 7. exercise 1 solution: the budget arithmetic (plain C, no DPDK) ==
+
+$ gcc -O2 -Wall solutions/ex1_budget.c -o solutions/ex1_budget && ./solutions/ex1_budget
+exercise 1: 25 GbE, 128-byte frames, 3.0 GHz
+    25 GbE   128 B  3.0 GHz |    21.11 Mpps    47.36 ns     142 cycles  0.59 DRAM misses
+
+for comparison (64-byte frames, 2.7 GHz like this VM):
+    10 GbE    64 B  2.7 GHz |    14.88 Mpps    67.20 ns     181 cycles  0.84 DRAM misses
+    25 GbE    64 B  2.7 GHz |    37.20 Mpps    26.88 ns      73 cycles  0.34 DRAM misses
+   100 GbE    64 B  2.7 GHz |   148.81 Mpps     6.72 ns      18 cycles  0.08 DRAM misses
+   400 GbE    64 B  2.7 GHz |   595.24 Mpps     1.68 ns       5 cycles  0.02 DRAM misses
+
+== done ==

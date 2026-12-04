@@ -1,0 +1,1545 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>20 rte_flow: Classifying and Steering Traffic in Hardware | DPDK from Zero to Expert</title>
+<meta name="description" content="The rte_flow model (attributes, pattern items with spec/last/mask, actions), validation and rte_flow_error, groups, priorities, JUMP and isolate mode, MARK metadata, RSS as an action with tunnel levels, indirect actions, the template/async API, DCB/VMDq under the 26.11 rules, and the e-switch model with representor ports. Rules validate on net_tap; a software matcher applies the same arrays to real packets.">
+<link rel="stylesheet" href="../../assets/course.css">
+<style>
+  /* ---- chapter 20 specific ---- */
+  .w-msg { font-size: .88rem; padding: .5rem 1rem; border-top: 1px solid var(--border); min-height: 2.6em; }
+  .rb-table { width: 100%; border-collapse: collapse; font-size: .82rem; }
+  .rb-table th, .rb-table td { padding: .25rem .3rem; border-bottom: 1px solid var(--border); vertical-align: top; text-align: left; }
+  .rb-table th { color: var(--text-muted); font-weight: 600; }
+  .rb-table td.num { text-align: right; font-family: var(--font-mono); }
+  .rb-table input { font-family: var(--font-mono); font-size: .78rem; padding: .15rem .3rem; border: 1px solid var(--border-strong); border-radius: 4px; background: var(--surface); color: var(--text); box-sizing: border-box; }
+  .rb-table input.rb-num { width: 3.2em; }
+  .rb-table input.rb-txt { width: 100%; min-width: 12em; }
+  .rb-table tr.rb-hit td { background: var(--accent-soft); }
+  .rb-table tr.rb-bad input.rb-txt { border-color: var(--c4); }
+  .rb-status { font-size: .74rem; margin-top: .15rem; }
+  .rb-err { color: var(--c4); }
+  .rb-ok { color: var(--c2); }
+  .rb-wrap { overflow-x: auto; margin-top: .6rem; }
+  .controls select { font-size: .82rem; padding: .15rem .3rem; border: 1px solid var(--border-strong); border-radius: 4px; background: var(--surface); color: var(--text); }
+  .mask-verdict { font-family: var(--font-mono); font-size: .85rem; padding: .3rem 1rem 0; }
+  .ind-readout, .es-stat { font-family: var(--font-mono); font-size: .8rem; color: var(--text); }
+  .es-rules { display: flex; flex-direction: column; gap: .3rem; padding: .5rem 1rem; border-top: 1px solid var(--border); }
+  .es-rule { font-size: .78rem; display: block; overflow-wrap: anywhere; }
+  .es-rule code { font-size: .74rem; }
+  .es-hint { display: none; font-size: .78rem; color: var(--text-muted, var(--text)); padding: .2rem 1rem 0; text-align: right; }
+  @media (max-width: 760px) { .es-hint { display: block; } }
+  .api-grid td:first-child { white-space: nowrap; }
+  /* widget SVGs keep a readable size on phones and scroll sideways instead */
+  .w-svg > svg { min-width: 660px; }
+  @media (max-width: 600px) { .rb-table input.rb-txt { min-width: 9em; } }
+</style>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <button class="btn small toc-toggle" type="button" aria-label="Table of contents">&#9776;</button>
+  <a class="brand" href="../../index.html"><span>DPDK</span> Zero to Expert</a>
+  <span class="crumb">Chapter 20 &middot; rte_flow</span>
+  <button class="btn small theme-toggle" type="button">Theme</button>
+  <div class="progress-bar"></div>
+</header>
+
+<div class="page">
+  <nav class="sidebar" data-auto-toc aria-label="On this page"></nav>
+
+  <main id="main" class="content">
+    <nav class="chapter-nav" aria-label="Chapter navigation">
+      <a class="prev" href="../19-offloads-gso-gro-frag/index.html"><span class="dir">&larr; Previous</span><span class="ttl">19 &middot; Offloads, Timestamps and Packet Transforms</span></a>
+      <a class="index" href="../../index.html">Course index</a>
+      <a class="next" href="../21-qos-meter-sched/index.html"><span class="dir">Next &rarr;</span><span class="ttl">21 &middot; QoS: Metering, Policing and Scheduling</span></a>
+    </nav>
+
+    <header class="chapter-header">
+      <div class="chapter-kicker">Chapter 20</div>
+      <h1>rte_flow: Classifying and Steering Traffic in Hardware (and the E-Switch Model)</h1>
+      <p class="chapter-subtitle">RSS (ch15) spreads packets by a hash. rte_flow lets you say exactly what should happen to which packets: "UDP to port 5001 goes to queue 0, this source is dropped, tag VXLAN with 4789, and everything else gets RSS". After this chapter you can write such rules in C and in testpmd, read the errors a PMD returns, test rules on a machine without a capable NIC, and explain how representor ports and transfer rules turn a NIC into a hardware switch.</p>
+      <ul class="meta-row">
+        <li><span class="badge level-advanced">Advanced</span></li>
+        <li><span class="badge">~110 min</span></li>
+        <li><span class="badge">Prerequisites: ch12, ch15, ch19</span></li>
+        <li><span class="tag api">rte_flow_validate</span></li>
+        <li><span class="tag api">rte_flow_create</span></li>
+        <li><span class="tag api">rte_flow_conv</span></li>
+        <li><span class="tag api">rte_flow_action_handle_create</span></li>
+        <li><span class="tag api">rte_flow_async_create</span></li>
+        <li><span class="tag api">rte_flow_pick_transfer_proxy</span></li>
+      </ul>
+    </header>
+
+    <section class="objectives">
+      <div class="box-title">Learning objectives</div>
+      <ul>
+        <li>Describe a flow rule as attributes + pattern + actions, and predict which packets a pattern matches from its spec, last and mask (including the default-mask trap).</li>
+        <li>Call <code>rte_flow_validate</code>/<code>rte_flow_create</code>, decode <code>struct rte_flow_error</code>, and turn <code>error.cause</code> into "pattern[3]".</li>
+        <li>Use groups, priorities, JUMP, PASSTHRU, isolate mode, MARK/FLAG metadata and the RSS action (with <code>level</code> for tunnels).</li>
+        <li>Explain indirect (shared) actions, the template/async API, and why they exist.</li>
+        <li>Configure (or be refused) the legacy DCB and VMDq modes under the 26.11 validation rules.</li>
+        <li>Explain the switch representation model: representor ports, transfer rules, <code>REPRESENTED_PORT</code> vs <code>PORT_REPRESENTOR</code>, and the transfer proxy.</li>
+        <li>Test rules on a VM where no PMD can install them: validate on net_tap, then run the same <code>rte_flow</code> arrays through a software matcher.</li>
+      </ul>
+    </section>
+
+    <section class="tools-box">
+      <div class="box-title">Tools for this chapter</div>
+      <ul>
+        <li><code>code/flow_validate</code>, <code>flow_steer_sw</code>, <code>switch_probe</code>, <code>flow_caps</code>: the four example programs; <code>code/run.sh</code> builds and runs them all (about 20 s).</li>
+        <li><code>dpdk-testpmd</code> with the <code>flow ...</code> commands, fed from <code>code/flow_cmds.txt</code> and <code>code/reta_cmds.txt</code>.</li>
+        <li><code>dpdk-test-flow-perf</code>: measures rule insertion rate (here it shows why insertion fails).</li>
+        <li><code>usertools/dpdk-rss-flows.py</code>: finds 5-tuples that land on chosen RSS queues.</li>
+        <li><code>net_tap</code> (the only built PMD that implements rte_flow rules itself; bonding and failsafe only forward rte_flow calls to their member/sub-devices), <code>net_null</code> and <code>net_pcap</code> virtual devices.</li>
+      </ul>
+    </section>
+
+    <!-- ============================================================ -->
+    <h2 id="why-rules"><span class="sec-num">1</span>From hashing to rules</h2>
+    <p>In ch15 every packet took the same road: the NIC hashed some header fields (Toeplitz), used the low bits of the hash to index the redirection table (RETA), and the RETA entry named an Rx queue. That spreads load, but it cannot express intent. It cannot say "control-plane traffic to queue 0", "drop this attacker in hardware", or "send this tunnel to the core that decrypts it".</p>
+    <p>Modern NICs contain a <span class="key-term">flow classifier</span>: a set of tables that match header fields and apply actions before a packet ever reaches a queue. Every vendor has its own way to program it. Intel called it Flow Director, others had ntuple filters, ethertype filters and so on. DPDK 17.02 replaced all of these with one generic API, <span class="key-term">rte_flow</span> (<span class="src-path">lib/ethdev/rte_flow.h</span>). You describe <em>what</em> you want in a vendor-neutral way, and the PMD translates it to its hardware, or tells you it cannot.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x">
+      <svg viewBox="0 0 760 250" role="img" aria-labelledby="f1t">
+        <title id="f1t">Where rte_flow rules sit in a NIC's receive path</title>
+        <rect class="svg-box c4" x="10" y="95" width="90" height="56"/>
+        <text class="svg-label center bold" x="55" y="116">wire</text>
+        <text class="svg-label center small" x="55" y="134">Rx packet</text>
+        <path class="svg-arrow c3" d="M100,123 L140,123"/>
+        <rect class="svg-box c7" x="140" y="95" width="90" height="56"/>
+        <text class="svg-label center small bold" x="185" y="116">parser</text>
+        <text class="svg-label center small" x="185" y="134">L2/L3/L4/tunnel</text>
+        <path class="svg-arrow c3" d="M230,123 L268,123"/>
+        <rect class="svg-box c5" x="262" y="20" width="222" height="210"/>
+        <text class="svg-label center bold" x="373" y="38">flow tables (rte_flow)</text>
+        <rect class="svg-box c5 dashed" x="272" y="52" width="202" height="70"/>
+        <text class="svg-label center small bold" x="368" y="68">group 0 (always looked up)</text>
+        <text class="svg-label center small mono" x="368" y="88">p0: src .66 -&gt; DROP</text>
+        <text class="svg-label center small mono" x="368" y="106">p1: udp 5001 -&gt; QUEUE 0</text>
+        <rect class="svg-box c5 dashed" x="272" y="140" width="202" height="70"/>
+        <text class="svg-label center small bold" x="368" y="156">group 1 (only via JUMP)</text>
+        <text class="svg-label center small mono" x="368" y="176">p0: tcp 80 -&gt; MARK, Q2</text>
+        <text class="svg-label center small mono" x="368" y="194">p1: any -&gt; QUEUE 0</text>
+        <path class="svg-arrow c5" d="M330,122 L330,140"/>
+        <text class="svg-label small" x="336" y="134">JUMP</text>
+        <rect class="svg-box c1" x="520" y="20" width="110" height="56"/>
+        <text class="svg-label center small bold" x="575" y="40">miss: port RSS</text>
+        <text class="svg-label center small" x="575" y="58">hash -&gt; RETA (ch15)</text>
+        <path class="svg-arrow c1" d="M484,60 L518,50"/>
+        <rect class="svg-box c2" x="660" y="20" width="90" height="150"/>
+        <text class="svg-label center small bold" x="705" y="40">Rx queues</text>
+        <text class="svg-label center small mono" x="705" y="70">q0</text>
+        <text class="svg-label center small mono" x="705" y="95">q1</text>
+        <text class="svg-label center small mono" x="705" y="120">q2</text>
+        <text class="svg-label center small mono" x="705" y="145">q3</text>
+        <path class="svg-arrow c1" d="M630,48 L658,60"/>
+        <path class="svg-arrow c2" d="M484,100 L658,95"/>
+        <path class="svg-arrow c2" d="M484,180 L658,125"/>
+        <rect class="svg-box c4" x="520" y="180" width="150" height="52"/>
+        <text class="svg-label center small bold" x="595" y="198">DROP, to the kernel,</text>
+        <text class="svg-label center small bold" x="595" y="216">or to another port</text>
+        <path class="svg-arrow c4" d="M484,205 L518,205"/>
+      </svg>
+      </div>
+      <figcaption><span class="fig-num"></span>The rules run in the NIC, before any queue. Group 0 is always consulted; other groups only through a JUMP. A packet that no group-0 rule claims (a <em>miss</em>) gets the port's normal RSS from ch15, unless the port is in <em>isolate mode</em>. A miss after a JUMP is device-specific, so group 1 ends with a catch-all rule (p1).</figcaption>
+    </figure>
+
+    <p>Three things make this worth learning even though no driver on this VM can install a rule:</p>
+    <ul>
+      <li><strong>Zero CPU cost.</strong> A drop rule in hardware costs no cycles, no mbuf and no PCIe bandwidth.</li>
+      <li><strong>Affinity.</strong> You can pin a class of traffic to the core that owns its state, which RSS cannot promise.</li>
+      <li><strong>Metadata.</strong> The NIC can tag a packet (MARK) with the rule that matched, so software skips its own classification.</li>
+    </ul>
+
+    <!-- ============================================================ -->
+    <h2 id="model"><span class="sec-num">2</span>The anatomy of a rule</h2>
+    <p>A rule is three C objects, passed to every rte_flow call:</p>
+
+    <figure class="diagram">
+      <div class="scroll-x">
+      <svg viewBox="0 0 760 270" role="img" aria-labelledby="f2t">
+        <title id="f2t">A flow rule is an attribute struct, an array of pattern items and an array of actions</title>
+        <rect class="svg-box c1" x="10" y="20" width="222" height="120"/>
+        <text class="svg-label center bold" x="121" y="38">struct rte_flow_attr</text>
+        <text class="svg-label small mono" x="22" y="62">group    = 0</text>
+        <text class="svg-label small mono" x="22" y="80">priority = 1  (0 = highest)</text>
+        <text class="svg-label small mono" x="22" y="98">ingress  = 1</text>
+        <text class="svg-label small mono" x="22" y="116">egress = 0, transfer = 0</text>
+        <text class="svg-label center bold" x="455" y="16">struct rte_flow_item pattern[]</text>
+        <rect class="svg-box c3" x="240" y="26" width="100" height="44"/>
+        <text class="svg-label center small bold" x="290" y="42">[0] ETH</text>
+        <text class="svg-label center small mono" x="290" y="58">spec=NULL</text>
+        <rect class="svg-box c3" x="350" y="26" width="100" height="44"/>
+        <text class="svg-label center small bold" x="400" y="42">[1] IPV4</text>
+        <text class="svg-label center small mono" x="400" y="58">spec=NULL</text>
+        <rect class="svg-box c3" x="460" y="26" width="150" height="44"/>
+        <text class="svg-label center small bold" x="535" y="42">[2] UDP</text>
+        <text class="svg-label center small mono" x="535" y="58">spec, last, mask</text>
+        <rect class="svg-box c7" x="620" y="26" width="80" height="44"/>
+        <text class="svg-label center small bold" x="660" y="48">[3] END</text>
+        <rect class="svg-box c3 dashed" x="416" y="92" width="108" height="50"/>
+        <text class="svg-label center small mono" x="470" y="110">spec</text>
+        <text class="svg-label center small mono" x="470" y="128">dst_port 6000</text>
+        <rect class="svg-box c3 dashed" x="530" y="92" width="108" height="50"/>
+        <text class="svg-label center small mono" x="584" y="110">last</text>
+        <text class="svg-label center small mono" x="584" y="128">dst_port 6009</text>
+        <rect class="svg-box c3 dashed" x="644" y="92" width="108" height="50"/>
+        <text class="svg-label center small mono" x="698" y="110">mask</text>
+        <text class="svg-label center small mono" x="698" y="128">dst_port ffff</text>
+        <path class="svg-arrow c3" d="M500,70 L472,90"/>
+        <path class="svg-arrow c3" d="M535,70 L584,90"/>
+        <path class="svg-arrow c3" d="M570,70 L698,90"/>
+        <text class="svg-label center bold" x="455" y="176">struct rte_flow_action actions[]</text>
+        <rect class="svg-box c2" x="240" y="186" width="100" height="44"/>
+        <text class="svg-label center small bold" x="290" y="202">[0] COUNT</text>
+        <text class="svg-label center small mono" x="290" y="218">conf=NULL</text>
+        <rect class="svg-box c2" x="350" y="186" width="130" height="44"/>
+        <text class="svg-label center small bold" x="415" y="202">[1] MARK</text>
+        <text class="svg-label center small mono" x="415" y="218">conf-&gt;id = 4789</text>
+        <rect class="svg-box c2" x="490" y="186" width="130" height="44"/>
+        <text class="svg-label center small bold" x="555" y="202">[2] QUEUE</text>
+        <text class="svg-label center small mono" x="555" y="218">conf-&gt;index = 3</text>
+        <rect class="svg-box c7" x="630" y="186" width="80" height="44"/>
+        <text class="svg-label center small bold" x="670" y="208">[3] END</text>
+        <text class="svg-label small muted" x="10" y="200">items are matched in order,</text>
+        <text class="svg-label small muted" x="10" y="216">outermost layer first;</text>
+        <text class="svg-label small muted" x="10" y="232">actions run in order, one</text>
+        <text class="svg-label small muted" x="10" y="248">"fate" (QUEUE/RSS/DROP/JUMP...)</text>
+      </svg>
+      </div>
+      <figcaption><span class="fig-num"></span>Attributes say <em>where</em> the rule lives, the pattern says <em>which packets</em>, the actions say <em>what happens</em>. Both arrays end with an <code>END</code> element; there is no length field.</figcaption>
+    </figure>
+
+    <ul>
+      <li><strong>Attributes</strong> (<code>struct rte_flow_attr</code>): <code>group</code>, <code>priority</code> (0 is the highest; priorities only order rules <em>within</em> a group), and the direction bits <code>ingress</code> (Rx), <code>egress</code> (Tx) or <code>transfer</code> (the embedded switch, section 13). <code>transfer</code> may not be combined with ingress or egress; ethdev itself rejects that (you will see the error).</li>
+      <li><strong>Pattern items</strong> (<code>struct rte_flow_item</code>: <code>type</code>, <code>spec</code>, <code>last</code>, <code>mask</code>): one per protocol layer, outermost first. <code>ETH / IPV4 / UDP / END</code> means "an Ethernet frame carrying IPv4 carrying UDP". An item with no spec matches any header of that type. <code>VOID</code> is a no-op placeholder; there are also meta items such as <code>MARK</code>, <code>TAG</code>, <code>META</code> and <code>REPRESENTED_PORT</code> that match on properties instead of headers.</li>
+      <li><strong>Actions</strong> (<code>struct rte_flow_action</code>: <code>type</code>, <code>conf</code>): run in order. <span class="key-term">Fate actions</span> decide where the packet goes: <code>QUEUE</code>, <code>RSS</code>, <code>DROP</code>, <code>JUMP</code>, <code>PASSTHRU</code>, <code>PORT_REPRESENTOR</code>, <code>REPRESENTED_PORT</code>, <code>SEND_TO_KERNEL</code>. Others modify or annotate: <code>COUNT</code>, <code>MARK</code>, <code>FLAG</code>, <code>AGE</code>, <code>METER</code>, <code>SET_*</code>, <code>MODIFY_FIELD</code>, encap/decap. The API says a rule without a fate action is undefined behaviour; add <code>PASSTHRU</code> if you only want to count.</li>
+    </ul>
+
+    <p>Each item type has a spec structure named <code>struct rte_flow_item_&lt;name&gt;</code>. Since 22.x most of them simply wrap the protocol header from lib/net (ch10): <code>struct rte_flow_item_ipv4</code> contains <code>struct rte_ipv4_hdr hdr</code>, <code>rte_flow_item_udp</code> contains <code>struct rte_udp_hdr hdr</code>. So values are in <strong>network byte order</strong>: write <code>.hdr.dst_port = RTE_BE16(5001)</code>, never <code>5001</code>.</p>
+
+    <!-- ============================================================ -->
+    <h2 id="masks"><span class="sec-num">3</span>spec, last and mask</h2>
+    <p>Matching is a masked compare. For every bit: if the mask bit is 1, the packet bit must equal the spec bit. If <code>last</code> is set too, the masked packet value must lie between the masked spec and the masked last (an inclusive range). The rules, from <span class="src-path">doc/guides/prog_guide/ethdev/flow_offload.rst</span>:</p>
+    <div class="table-wrap">
+      <table class="compact">
+        <thead><tr><th>spec</th><th>last</th><th>mask</th><th>Meaning</th></tr></thead>
+        <tbody>
+          <tr><td>NULL</td><td>NULL</td><td>NULL</td><td>any header of this type</td></tr>
+          <tr><td>set</td><td>NULL</td><td>set</td><td>(pkt &amp; mask) == (spec &amp; mask)</td></tr>
+          <tr><td>set</td><td>NULL</td><td><strong>NULL</strong></td><td>the item&apos;s <strong>default mask</strong> is used</td></tr>
+          <tr><td>set</td><td>set</td><td>any</td><td>spec &le; pkt &le; last, all masked (a zeroed last, or last == spec, is ignored)</td></tr>
+          <tr><td>NULL</td><td>set or</td><td>set</td><td>error: mask or last without spec</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p>The <span class="key-term">default mask</span> is the trap. It is the constant <code>rte_flow_item_&lt;name&gt;_mask</code>, and it does not mean "the fields I set". DPDK 26.11 added two <code>rte_flow_conv()</code> operations to look it up at run time: <code>RTE_FLOW_CONV_OP_ITEM_DEFAULT_MASK_PTR</code> returns a pointer to it, and <code>RTE_FLOW_CONV_OP_ITEM_SIZE</code> returns the size of the spec structure. Part A of <code>flow_validate</code> prints them (<code>..</code> is a zero byte):</p>
+
+    <div class="code-block">
+  <div class="code-head"><span class="file">code/flow_validate.c</span><span class="lang">C</span></div>
+<pre data-lines data-start="35"><code class="language-c">dump_item_info(enum rte_flow_item_type type)
+{
+	struct rte_flow_error err;
+	const char *name = NULL;
+	const void *mask = NULL;
+	size_t size = 0;
+	int ret;
+
+	/* src is the item TYPE cast to a pointer, not an item structure. */
+	rte_flow_conv(RTE_FLOW_CONV_OP_ITEM_NAME_PTR, &amp;name, sizeof(name),
+		      (const void *)(uintptr_t)type, &amp;err);
+	ret = rte_flow_conv(RTE_FLOW_CONV_OP_ITEM_SIZE, &amp;size, sizeof(size),
+			    (const void *)(uintptr_t)type, &amp;err);
+	if (ret &lt; 0) {
+		printf("  type %-4d  ITEM_SIZE failed: %s\n", type, err.message);
+		return;
+	}
+	rte_flow_conv(RTE_FLOW_CONV_OP_ITEM_DEFAULT_MASK_PTR, &amp;mask,
+		      sizeof(mask), (const void *)(uintptr_t)type, &amp;err);
+
+	printf("  %-10s size %3zu  default mask: ", name ? name : "?", size);
+	if (mask == NULL) {
+		printf("(none)\n");
+		return;
+	}
+	/* Print the mask bytes; '..' = 00 so the matched fields stand out. */
+	for (size_t i = 0; i &lt; size &amp;&amp; i &lt; 40; i++)
+		printf(((const uint8_t *)mask)[i] ? "%02x" : "..",
+		       ((const uint8_t *)mask)[i]);
+	printf("%s\n", size &gt; 40 ? "..." : "");
+}</code></pre>
+</div>
+
+    <div class="terminal" data-copy>
+  <div class="term-bar"><span class="title">code/expected_output.txt (section 1)</span></div>
+<pre><span class="prompt">$ </span><span class="cmd">./flow_validate -l 0 --no-pci --no-huge -m 128 --file-prefix=ch20-val --vdev=net_tap0,iface=ch20tap1</span>
+...
+== Part A: rte_flow_conv(ITEM_NAME_PTR / ITEM_SIZE / ITEM_DEFAULT_MASK_PTR) ==
+<span class="hl">  ETH        size  20  default mask: ffffffffffffffffffffffff................</span>
+  VLAN       size   8  default mask: 0fff............
+<span class="hl">  IPV4       size  20  default mask: ........................ffffffffffffffff</span>
+  IPV6       size  44  default mask: ................ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff...
+<span class="hl">  UDP        size   8  default mask: ffffffff........</span>
+<span class="hl">  TCP        size  20  default mask: ffffffff................................</span>
+  VXLAN      size   8  default mask: ........ffffff..
+  MARK       size   4  default mask: ffffffff
+  REPRESENTED_PORT size   2  default mask: ffff
+  VOID       size   0  default mask: (none)
+<span class="err">  type 9999  ITEM_SIZE failed: unknown item type to retrieve the size of</span></pre>
+</div>
+    <p class="output-caption">Read the masks against the header layouts: IPv4 bytes 12-19 are <code>src_addr</code> and <code>dst_addr</code>, so the IPv4 default mask covers <strong>both</strong> addresses. UDP and TCP cover <strong>both</strong> ports. ETH covers both MACs but <em>not</em> the EtherType. VXLAN covers the 24-bit VNI. Note the calling convention: <code>src</code> is the item <em>type</em> cast to a pointer, and the return value is the number of bytes needed (like <code>snprintf</code>), not the size itself.</p>
+
+    <div class="callout pitfall"><div class="callout-title">Pitfall: "spec only" rules that never match</div>
+      <p>In C, <code>{ .type = RTE_FLOW_ITEM_TYPE_UDP, .spec = &amp;udp_5001 }</code> with <code>udp_5001.hdr.dst_port = RTE_BE16(5001)</code> means "src_port == 0 <em>and</em> dst_port == 5001", because the default mask covers both ports and the spec&apos;s src_port is 0. The rule validates and installs fine, and then silently matches nothing. The first version of this chapter&apos;s <code>flow_steer_sw</code> had exactly this bug: rule <code>udp-5001</code> had 0 hits. Always pass an explicit mask. testpmd&apos;s <code>dst is 5001</code> does that for you (<code>is</code> sets spec <em>and</em> a full mask for that field only); <code>dst spec 5001</code> does not.</p>
+    </div>
+
+    <p>Step through the masked compare yourself. The widget compares the IPv4 address fields byte by byte, exactly as a PMD (or our software matcher) does:</p>
+
+    <div class="widget" id="w-mask">
+      <div class="widget-head"><span class="widget-title">Masked compare: spec, mask, last and the default mask</span><span class="badge">predict, then step</span></div>
+      <div class="widget-body">
+        <div class="scroll-x w-svg"><svg viewBox="0 0 690 250" role="img" aria-label="Byte grid of packet, spec, mask, last and the masked comparison for the IPv4 source and destination addresses"></svg></div>
+        <div class="mask-verdict" aria-live="polite"></div>
+      </div>
+    </div>
+
+    <!-- ============================================================ -->
+    <h2 id="validate"><span class="sec-num">4</span>Validate, create, query, destroy: the error model</h2>
+    <p>The synchronous rte_flow calls are few and regular. All of them take a port id and a <code>struct rte_flow_error *</code>:</p>
+    <div class="table-wrap">
+      <table class="api-grid">
+        <thead><tr><th>Call</th><th>What it does</th><th>Returns</th></tr></thead>
+        <tbody>
+          <tr><td><code>rte_flow_validate(port, attr, pattern, actions, err)</code></td><td>Asks the PMD "could you install this?" Nothing is installed. Checks the rule against the <em>current</em> device state (queue count, mode). It is not required to check resources or other rules (some PMDs do, and return <code>-EEXIST</code> on a collision), so a 0 is no guarantee that create will succeed.</td><td>0 or -errno</td></tr>
+          <tr><td><code>rte_flow_create(...)</code></td><td>Installs the rule.</td><td><code>struct rte_flow *</code> handle, or NULL with <code>rte_errno</code> set</td></tr>
+          <tr><td><code>rte_flow_query(port, flow, action, data, err)</code></td><td>Reads an action&apos;s state, e.g. a COUNT into <code>struct rte_flow_query_count</code> (hits, bytes, optional reset).</td><td>0 or -errno</td></tr>
+          <tr><td><code>rte_flow_destroy(port, flow, err)</code> / <code>rte_flow_flush(port, err)</code></td><td>Remove one rule / all rules of the port.</td><td>0 or -errno</td></tr>
+          <tr><td><code>rte_flow_isolate(port, set, err)</code></td><td>Isolate mode: only traffic that a rule sends somewhere reaches the application (section 5).</td><td>0 or -errno</td></tr>
+          <tr><td><code>rte_flow_dev_dump(port, flow, file, err)</code></td><td>Prints the PMD&apos;s internal view of one rule (or all, flow = NULL). Vendor specific.</td><td>0 or -errno</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p>When something fails, the PMD fills <code>struct rte_flow_error</code>:</p>
+<pre><code class="language-c">struct rte_flow_error {
+	enum rte_flow_error_type type; /* which part is wrong: ITEM, ACTION, ATTR_GROUP, ... */
+	const void *cause;             /* points INTO your arrays (or NULL)          */
+	const char *message;           /* human-readable, may be NULL                */
+};</code></pre>
+    <p><code>cause</code> is the useful one: most PMDs point it at the offending element of the arrays you passed, so <code>(const struct rte_flow_item *)err.cause - pattern</code> is the index of the bad item. Range-check it first; it may point at the attr, at a PMD-internal object, or be NULL. testpmd prints it as a raw address (<code>cause: 0x7ffc...</code>) because it copies your rule first; in your own code you can do better. The shared helper does this:</p>
+
+    <div class="code-block">
+  <div class="code-head"><span class="file">code/flow_common.h</span><span class="lang">C</span></div>
+<pre data-lines data-start="55" data-hl="65,70"><code class="language-c">flow_print_error(int ret, const struct rte_flow_error *err,
+		 const struct rte_flow_item *pattern, int n_items,
+		 const struct rte_flow_action *actions, int n_actions)
+{
+	char where[32] = "-";
+	const char *cause = err-&gt;cause;
+
+	if (cause != NULL &amp;&amp; pattern != NULL &amp;&amp;
+	    cause &gt;= (const char *)pattern &amp;&amp;
+	    cause &lt; (const char *)(pattern + n_items))
+		snprintf(where, sizeof(where), "pattern[%d]",
+			 (int)((const struct rte_flow_item *)err-&gt;cause - pattern));
+	else if (cause != NULL &amp;&amp; actions != NULL &amp;&amp;
+		 cause &gt;= (const char *)actions &amp;&amp;
+		 cause &lt; (const char *)(actions + n_actions))
+		snprintf(where, sizeof(where), "actions[%d]",
+			 (int)((const struct rte_flow_action *)err-&gt;cause - actions));
+	else if (cause != NULL)
+		snprintf(where, sizeof(where), "other object");
+
+	printf("FAIL ret=%d (%s)\n", ret, rte_strerror(-ret));
+	printf("      error.type=%d %s, cause=%s, message=\"%s\"\n",
+	       err-&gt;type, flow_error_type_str(err-&gt;type), where,
+	       err-&gt;message ? err-&gt;message : "(none)");
+}</code></pre>
+</div>
+
+    <p><code>flow_validate</code> configures a net_tap port with 2 Rx queues (validation checks queue indexes, so the port must be configured, but it need not be started) and runs fourteen rules through <code>rte_flow_validate</code>. Here are the rules, written with small macros so that each fits on a line:</p>
+
+    <div class="code-block">
+  <div class="code-head"><span class="file">code/flow_validate.c</span><span class="lang">C</span></div>
+<pre data-lines data-start="114"><code class="language-c">static struct test_rule rules[] = {
+	{ "1 eth/ipv4/udp dst 5001 -&gt; queue 0 (the rule we want)",
+	  .attr = { .ingress = 1 },
+	  .pattern = { I(ETH), I(IPV4), ISM(UDP, &amp;udp_5001, &amp;udp_dst_mask), END_I },
+	  .actions = { A(QUEUE, &amp;q0), END_A } },
+	{ "2 eth/ipv4/udp/vxlan -&gt; queue 0 (item tap cannot parse)",
+	  .attr = { .ingress = 1 },
+	  .pattern = { I(ETH), I(IPV4), I(UDP), I(VXLAN), END_I },
+	  .actions = { A(QUEUE, &amp;q0), END_A } },
+	{ "3 ... -&gt; queue 7 (only 2 Rx queues exist)",
+	  .attr = { .ingress = 1 },
+	  .pattern = { I(ETH), I(IPV4), ISM(UDP, &amp;udp_5001, &amp;udp_dst_mask), END_I },
+	  .actions = { A(QUEUE, &amp;q7), END_A } },
+	{ "4 ... -&gt; mark 5 + queue 0 (MARK unsupported by tap)",
+	  .attr = { .ingress = 1 },
+	  .pattern = { I(ETH), I(IPV4), ISM(UDP, &amp;udp_5001, &amp;udp_dst_mask), END_I },
+	  .actions = { A(MARK, &amp;mark5), A(QUEUE, &amp;q0), END_A } },
+	{ "5 eth/ipv4/udp -&gt; rss level 2 over queues 0,1",
+	  .attr = { .ingress = 1 },
+	  .pattern = { I(ETH), I(IPV4), I(UDP), END_I },
+	  .actions = { A(RSS, &amp;rss_inner), END_A } },
+	{ "6 udp dst 6000..6009 using spec+last (a range)",
+	  .attr = { .ingress = 1 },
+	  .pattern = { I(ETH), I(IPV4),
+		       { .type = RTE_FLOW_ITEM_TYPE_UDP, .spec = &amp;udp_6000,
+			 .last = &amp;udp_6009 }, END_I },
+	  .actions = { A(QUEUE, &amp;q0), END_A } },
+	{ "7 ipv4 mask without a spec",
+	  .attr = { .ingress = 1 },
+	  .pattern = { I(ETH), { .type = RTE_FLOW_ITEM_TYPE_IPV4,
+				 .mask = &amp;ip_dst_mask }, END_I },
+	  .actions = { A(QUEUE, &amp;q0), END_A } },
+	{ "8 ipv4 ttl == 64 (a field tap's mask cannot cover)",
+	  .attr = { .ingress = 1 },
+	  .pattern = { I(ETH), { .type = RTE_FLOW_ITEM_TYPE_IPV4,
+				 .spec = &amp;ip_ttl, .mask = &amp;ip_ttl_mask },
+		       END_I },
+	  .actions = { A(QUEUE, &amp;q0), END_A } },
+	{ "9 pattern that starts at IPV4 (no ETH)",
+	  .attr = { .ingress = 1 },
+	  .pattern = { I(IPV4), I(UDP), END_I },
+	  .actions = { A(QUEUE, &amp;q0), END_A } },
+	{ "10 group 1: eth -&gt; jump group 2",
+	  .attr = { .ingress = 1, .group = 1 },
+	  .pattern = { I(ETH), END_I },
+	  .actions = { A(JUMP, &amp;jump2), END_A } },
+	{ "11 group 16 (tap allows 0..15)",
+	  .attr = { .ingress = 1, .group = 16 },
+	  .pattern = { I(ETH), END_I },
+	  .actions = { A(DROP, NULL), END_A } },
+	{ "12 transfer=1 (e-switch rule)",
+	  .attr = { .transfer = 1 },
+	  .pattern = { I(ETH), END_I },
+	  .actions = { A(DROP, NULL), END_A } },
+	{ "13 transfer=1 + ingress=1 (rejected by ethdev itself)",
+	  .attr = { .transfer = 1, .ingress = 1 },
+	  .pattern = { I(ETH), END_I },
+	  .actions = { A(DROP, NULL), END_A } },
+	{ "14 egress eth -&gt; drop",
+	  .attr = { .egress = 1 },
+	  .pattern = { I(ETH), END_I },
+	  .actions = { A(DROP, NULL), END_A } },
+};</code></pre>
+</div>
+
+    <div class="terminal" data-copy>
+  <div class="term-bar"><span class="title">code/expected_output.txt (section 1)</span></div>
+<pre><span class="prompt">$ </span><span class="cmd">./flow_validate -l 0 --no-pci --no-huge -m 128 --file-prefix=ch20-val --vdev=net_tap0,iface=ch20tap1</span>
+...
+== Part B: rte_flow_validate() on port 0 (net_tap), 2 Rx queues ==
+<span class="ok">rule 1 eth/ipv4/udp dst 5001 -&gt; queue 0 (the rule we want)    OK</span>
+<span class="err">rule 2 eth/ipv4/udp/vxlan -&gt; queue 0 (item tap cannot parse)  FAIL ret=-95 (Operation not supported)</span>
+<span class="hl">      error.type=13 ITEM, cause=pattern[3], message="item not supported"</span>
+<span class="err">rule 3 ... -&gt; queue 7 (only 2 Rx queues exist)                FAIL ret=-34 (Numerical result out of range)</span>
+<span class="hl">      error.type=16 ACTION, cause=actions[0], message="queue index out of range"</span>
+<span class="err">rule 4 ... -&gt; mark 5 + queue 0 (MARK unsupported by tap)      FAIL ret=-95 (Operation not supported)</span>
+<span class="hl">      error.type=16 ACTION, cause=actions[0], message="action not supported"</span>
+<span class="err">rule 5 eth/ipv4/udp -&gt; rss level 2 over queues 0,1            FAIL ret=-95 (Operation not supported)</span>
+<span class="hl">      error.type=16 ACTION, cause=actions[0], message="action not supported"</span>
+<span class="err">rule 6 udp dst 6000..6009 using spec+last (a range)           FAIL ret=-95 (Operation not supported)</span>
+<span class="hl">      error.type=13 ITEM, cause=pattern[2], message="item not supported"</span>
+<span class="err">rule 7 ipv4 mask without a spec                               FAIL ret=-95 (Operation not supported)</span>
+<span class="hl">      error.type=13 ITEM, cause=pattern[1], message="item not supported"</span>
+<span class="err">rule 8 ipv4 ttl == 64 (a field tap's mask cannot cover)       FAIL ret=-95 (Operation not supported)</span>
+<span class="hl">      error.type=13 ITEM, cause=pattern[1], message="item not supported"</span>
+<span class="err">rule 9 pattern that starts at IPV4 (no ETH)                   FAIL ret=-95 (Operation not supported)</span>
+<span class="hl">      error.type=13 ITEM, cause=pattern[0], message="item not supported"</span>
+<span class="err">rule 10 group 1: eth -&gt; jump group 2                          FAIL ret=-95 (Operation not supported)</span>
+<span class="hl">      error.type=16 ACTION, cause=actions[0], message="action not supported"</span>
+<span class="err">rule 11 group 16 (tap allows 0..15)                           FAIL ret=-22 (Invalid argument)</span>
+<span class="err">      error.type=3 ATTR_GROUP, cause=-, message="group value too big: cannot exceed 15"</span>
+<span class="err">rule 12 transfer=1 (e-switch rule)                            FAIL ret=-95 (Operation not supported)</span>
+<span class="err">      error.type=7 ATTR_TRANSFER, cause=-, message="transfer is not supported"</span>
+<span class="err">rule 13 transfer=1 + ingress=1 (rejected by ethdev itself)    FAIL ret=-22 (Invalid argument)</span>
+<span class="err">      error.type=8 ATTR, cause=other object, message="cannot use attr ingress/egress with attr transfer"</span>
+<span class="ok">rule 14 egress eth -&gt; drop                                    OK</span>
+
+<span class="ok">2 of 14 rules validated on net_tap</span></pre>
+</div>
+    <p class="output-caption">Each failure names the part that is wrong, and the index comes from <code>error.cause</code>. Rule 2: tap&apos;s parser (<span class="src-path">drivers/net/tap/tap_flow.c</span>) only knows ETH, VLAN, IPV4, IPV6, UDP and TCP, so <code>pattern[3]</code> (VXLAN) fails. Rule 3: <code>ERANGE</code>, there is no queue 7. Rules 4, 5, 10: tap implements only QUEUE, DROP and PASSTHRU (tap&apos;s RSS action is compiled in only when libbpf, bpftool and clang with the BPF target are all found at build time, which they were not here). Rule 6: tap&apos;s flow translator does not implement ranges; its validator rejects any spec/last pair that differs after masking. Rule 7: rte_flow defines a mask without a spec as an error (<span class="src-path">doc/guides/prog_guide/ethdev/flow_offload.rst</span>), but ethdev does not check it; tap reports it as an unsupported item with <code>ENOTSUP</code>, not <code>EINVAL</code>. The errno and the error type for a spec violation are chosen by the PMD, so code must not depend on a specific errno. Rule 8: tap&apos;s supported IPv4 mask has no TTL bits. Rule 9: tap&apos;s pattern must start with ETH; other PMDs accept a pattern that starts at L3. Rule 11: tap has 16 groups (0..15), so group 16 is an <code>ATTR_GROUP</code> error with <code>EINVAL</code>. Rule 12: tap has no embedded switch, so <code>transfer</code> is refused with <code>ATTR_TRANSFER</code>. Rule 14 is accepted: tap supports egress rules, so an egress DROP validates. Rule 13 never reaches the PMD: <span class="src-path">lib/ethdev/rte_flow.c</span> rejects transfer + ingress itself, and <code>cause</code> points at your attr ("other object").</p>
+
+    <div class="callout note"><div class="callout-title">Validate is necessary, not sufficient</div>
+      <p><code>rte_flow_validate()</code> answering 0 means "this rule is well formed and the hardware supports this shape". <code>rte_flow_create()</code> can still fail: tables fill up, a resource (counter, qdisc) is missing, or the rule conflicts with another one. Section 7 shows the clearest example: on this VM both rules validate and creation fails.</p>
+    </div>
+
+    <!-- ============================================================ -->
+    <h2 id="groups"><span class="sec-num">5</span>Groups, priorities, JUMP, PASSTHRU and isolate mode</h2>
+    <p>A lookup works like this. The NIC starts in <span class="key-term">group</span> 0 and tries its rules from priority 0 (highest) downwards. The first matching rule whose actions include a terminating fate wins. <code>JUMP</code> moves the lookup to another group and starts again at its highest priority. Groups other than 0 are only ever reached through a JUMP. Groups let hardware build pipelines: group 0 classifies coarsely ("TCP?"), later groups do the detailed work ("port 80?"), and each group can be a different hardware table.</p>
+    <ul>
+      <li><strong>Priority ties are undefined.</strong> Two overlapping rules with the same group and priority may be evaluated in any order, and the order may change after a restart. Validation does not warn you, because it looks at one rule at a time (exercise 3 shows it).</li>
+      <li><strong>PASSTHRU</strong> makes a rule non-terminating: its other actions (COUNT, MARK) apply, then the lookup continues with lower-priority rules.</li>
+      <li><strong>A miss in group 0</strong> (no terminating rule) falls back to the port&apos;s default behaviour: RSS over the configured queues, as in ch15.</li>
+      <li><strong>A miss after a JUMP</strong> is different. <span class="src-path">doc/guides/prog_guide/ethdev/flow_offload.rst</span> (Action: JUMP) says that if the target group has no matching rule, &quot;the behavior is undefined and the resulting behavior is up to the specific device&quot;. Some NICs drop the packet, some fall back to RSS. The fix is to give every non-zero group a lowest-priority catch-all rule (like <code>g1:catch-all</code> in section 7), or to declare the group&apos;s miss behaviour with <code>rte_flow_group_set_miss_actions(port, group, &amp;attr, actions, &amp;err)</code> where the PMD supports it. The software matcher and the rule builder below send a group-1 miss to RSS; that is a modelling choice, not what rte_flow promises.</li>
+      <li><strong>Isolate mode</strong> (<code>rte_flow_isolate(port, 1, &amp;err)</code>) changes the default: only traffic that a rule explicitly directs reaches the application; everything else is left to the kernel or dropped, depending on the device. It is meant for bifurcated drivers (mlx5) where the kernel netdev keeps the rest. Set it before <code>rte_eth_dev_configure()</code>; afterwards promiscuous/MAC/RSS settings stop mattering.</li>
+      <li><strong>Persistence.</strong> Whether rules survive <code>rte_eth_dev_stop()</code>/<code>start()</code> depends on <code>RTE_ETH_DEV_CAPA_FLOW_RULE_KEEP</code> in <code>dev_info.dev_capa</code>. Without it, flush before stop and re-create after start.</li>
+    </ul>
+
+    <p>The rule builder below uses testpmd syntax. It parses your text into items with spec, last and mask exactly like testpmd (<code>is</code> sets spec and a full mask for that field; <code>spec</code> alone leaves the mask NULL, so the default mask applies; <code>prefix N</code> builds a mask), validates it, and sends packets through groups 0 and 1. Tick <em>validate as net_tap</em> to see which rules the tap PMD would refuse; refused rules are not installed. Try the presets: <em>default-mask trap</em> and <em>same-priority overlap</em> are the two classic bugs.</p>
+
+    <div class="widget" id="w-builder">
+      <div class="widget-head"><span class="widget-title">rte_flow rule builder and lookup</span><span class="badge">interactive</span></div>
+      <div class="widget-body">
+        <div class="scroll-x w-svg"><svg viewBox="0 0 710 250" role="img" aria-label="Packets travel from Rx through group 0, optionally group 1, to an Rx queue, the port RSS or drop"></svg></div>
+        <div class="rb-wrap">
+          <table class="rb-table">
+            <thead><tr><th>#</th><th>group</th><th>prio</th><th>pattern (testpmd syntax, no "end")</th><th>actions</th><th>COUNT hits</th><th></th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+      <div class="w-msg" aria-live="polite"></div>
+      <div class="controls">
+        <label>packet <select id="rb-pkt"></select></label>
+        <button class="btn small primary" id="rb-send" type="button">Send</button>
+        <button class="btn small" id="rb-all" type="button">Send all</button>
+        <button class="btn small" id="rb-reset" type="button">Reset counters</button>
+        <button class="btn small" id="rb-add" type="button">Add rule</button>
+        <label>preset <select id="rb-preset">
+          <option value="demo">chapter rule set</option>
+          <option value="trap">default-mask trap</option>
+          <option value="overlap">same-priority overlap</option>
+          <option value="tap">what tap accepts</option>
+        </select></label>
+        <label><input type="checkbox" id="rb-isolate"> isolate mode</label>
+        <label><input type="checkbox" id="rb-tap"> validate as net_tap</label>
+      </div>
+    </div>
+    <p class="small muted">Fields the widget knows: <code>eth type</code>, <code>vlan vid</code>, <code>ipv4 src|dst|proto|ttl</code>, <code>udp|tcp src|dst</code>, <code>vxlan vni</code>. Actions: <code>queue index N</code>, <code>rss queues A B end</code>, <code>drop</code>, <code>count</code>, <code>mark id N</code>, <code>flag</code>, <code>jump group 1</code>, <code>passthru</code>. Its RSS uses a simple stand-in hash, not Toeplitz. A packet that JUMPs to group 1 and matches nothing there is sent to port RSS here; that is a simplification, since rte_flow leaves such a miss undefined (section 5).</p>
+
+    <!-- ============================================================ -->
+    <h2 id="metadata"><span class="sec-num">6</span>MARK, FLAG and Rx metadata</h2>
+    <p>A NIC that executes <code>MARK id N</code> stores N in the received mbuf, so software can learn which rule matched without parsing anything. The fields (ch7) are:</p>
+    <div class="table-wrap">
+      <table class="compact">
+        <thead><tr><th>Action</th><th>mbuf result</th></tr></thead>
+        <tbody>
+          <tr><td><code>MARK</code> (<code>struct rte_flow_action_mark { uint32_t id; }</code>)</td><td><code>m-&gt;hash.fdir.hi = id</code>, <code>ol_flags |= RTE_MBUF_F_RX_FDIR | RTE_MBUF_F_RX_FDIR_ID</code></td></tr>
+          <tr><td><code>FLAG</code> (no conf)</td><td><code>ol_flags |= RTE_MBUF_F_RX_FDIR</code> only</td></tr>
+          <tr><td><code>SET_META</code> / <code>SET_TAG</code></td><td>dynamic mbuf field (<code>rte_flow_dynf_metadata</code>), or internal registers matched by later groups</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>Delivering marks can cost the NIC something (a wider descriptor, another code path in the PMD), so some PMDs keep it off unless asked. Since 21.11 the application asks with <code>rte_eth_rx_metadata_negotiate(port, &amp;features)</code>, passing <code>RTE_ETH_RX_METADATA_USER_FLAG</code>, <code>_USER_MARK</code> and/or <code>_TUNNEL_ID</code>. It must be called <strong>before</strong> <code>rte_eth_dev_configure()</code>, and on return <code>features</code> holds what the PMD granted. A PMD without the callback returns <code>-ENOTSUP</code>, which in practice means "not needed or not supported, try and see". Here is the order of calls a full-featured application follows:</p>
+
+    <figure class="diagram">
+      <div class="scroll-x">
+      <svg viewBox="0 0 760 150" role="img" aria-labelledby="f3t">
+        <title id="f3t">Order of calls around rte_flow in an application</title>
+        <line class="svg-line" x1="20" y1="60" x2="740" y2="60"/>
+        <rect class="svg-box c6" x="20" y="35" width="120" height="50"/>
+        <text class="svg-label center small bold" x="80" y="52">rx_metadata_</text>
+        <text class="svg-label center small bold" x="80" y="68">negotiate()</text>
+        <rect class="svg-box c6" x="150" y="35" width="105" height="50"/>
+        <text class="svg-label center small bold" x="202" y="52">rte_flow_</text>
+        <text class="svg-label center small bold" x="202" y="68">isolate()</text>
+        <rect class="svg-box c1" x="265" y="35" width="110" height="50"/>
+        <text class="svg-label center small bold" x="320" y="52">rte_eth_dev_</text>
+        <text class="svg-label center small bold" x="320" y="68">configure()</text>
+        <rect class="svg-box c5" x="385" y="35" width="110" height="50"/>
+        <text class="svg-label center small bold" x="440" y="52">rte_flow_</text>
+        <text class="svg-label center small bold" x="440" y="68">configure()</text>
+        <rect class="svg-box c1" x="505" y="35" width="95" height="50"/>
+        <text class="svg-label center small bold" x="552" y="52">queue setup,</text>
+        <text class="svg-label center small bold" x="552" y="68">dev_start()</text>
+        <rect class="svg-box c2" x="610" y="35" width="130" height="50"/>
+        <text class="svg-label center small bold" x="675" y="52">rte_flow_create()</text>
+        <text class="svg-label center small bold" x="675" y="68">/ async_create()</text>
+        <text class="svg-label center small muted" x="140" y="108">before configure</text>
+        <text class="svg-label center small muted" x="440" y="108">template API only: after</text>
+        <text class="svg-label center small muted" x="440" y="124">configure, before start</text>
+        <text class="svg-label center small muted" x="675" y="108">validate/create any time,</text>
+        <text class="svg-label center small muted" x="675" y="124">queues must exist</text>
+      </svg>
+      </div>
+      <figcaption><span class="fig-num"></span>Three of these calls only work in a window. testpmd&apos;s <code>flow configure</code> on a started port fails with "Device with port_id=0 already started" (section 11).</figcaption>
+    </figure>
+
+    <!-- ============================================================ -->
+    <h2 id="sw-matcher"><span class="sec-num">7</span>Testing rules without a capable NIC: flow_steer_sw</h2>
+    <p>On this VM net_tap is the only built PMD that implements rte_flow rules itself. (net_bonding and net_failsafe also have a <code>flow_ops_get</code> callback, in <span class="src-path">drivers/net/bonding/rte_eth_bond_pmd.c</span> and <span class="src-path">drivers/net/failsafe/failsafe_ops.c</span>, but they only forward each rte_flow call to their member or sub-devices; failsafe over tap would give exactly tap&apos;s verdicts.) Tap translates rules into Linux TC flower filters on a <code>multiq</code> qdisc, and this kernel has no <code>sch_multiq</code>, so every <code>rte_flow_create()</code> fails. That is a real situation (cloud VMs, CI machines), and the professional answer is to keep the rule <em>data</em> in rte_flow form, validate it where possible, and test its <em>logic</em> in software. <code>flow_steer_sw</code> does both:</p>
+    <ol>
+      <li>Step 1 tries the hardware: validate and create "UDP dst 5001 &rarr; queue 0" and "5002 &rarr; queue 1" on net_tap, then isolate mode, then validates and creates a MARK rule (UDP dst 4789 &rarr; mark 4789 / queue 3, without COUNT), then asks tap&apos;s <code>validate</code> about every rule of the software table and prints which element (<code>pattern[i]</code> or <code>actions[i]</code>) it rejected.</li>
+      <li>Step 2 reads <code>flows.pcap</code> (37 packets written by <code>mkflows.py</code>) from net_pcap and classifies each packet with a small software matcher that uses the <strong>same</strong> <code>rte_flow_attr</code>/<code>rte_flow_item</code>/<code>rte_flow_action</code> arrays, then enqueues it into one of four <code>rte_ring</code>s standing in for Rx queues.</li>
+    </ol>
+    <p>The rule table. Every spec and mask is a real <code>rte_flow_item_*</code> structure; note the explicit masks, and the deliberate trap in the first rule:</p>
+
+    <div class="code-block">
+  <div class="code-head"><span class="file">code/flow_steer_sw.c</span><span class="lang">C</span></div>
+<pre data-lines data-start="85" data-hl="99,105,108,113,116"><code class="language-c">struct sw_rule {
+	const char *name;
+	struct rte_flow_attr attr;
+	struct rte_flow_item pattern[MAX_LAYERS];
+	struct rte_flow_action actions[5];
+	struct rte_flow_query_count cnt;   /* what rte_flow_query(COUNT) returns */
+};
+
+static struct sw_rule rules[] = {
+	/* A trap: spec has only src, but NO mask -&gt; the default IPv4 mask
+	 * (src AND dst) applies, so dst must equal 0.0.0.0. Never hits.
+	 * The same trap hides in UDP/TCP: their default mask covers BOTH
+	 * ports, which is why every port rule below passes a mask. */
+	{ "src-only-no-mask", { .group = 0, .priority = 0, .ingress = 1 },
+	  { I(ETH), IS(IPV4, &amp;ip_src_a), END_I },
+	  { COUNT, A(PASSTHRU, NULL), END_A } },
+	{ "block-10.20.0.66", { .group = 0, .priority = 0, .ingress = 1 },
+	  { I(ETH), ISM(IPV4, &amp;ip_src_bad, &amp;ip_src_only_mask), END_I },
+	  { COUNT, A(DROP, NULL), END_A } },
+	{ "udp-5001",         { .group = 0, .priority = 1, .ingress = 1 },
+	  { I(ETH), I(IPV4), ISM(UDP, &amp;udp_5001, &amp;udp_dst_mask), END_I },
+	  { COUNT, A(QUEUE, &amp;q0), END_A } },
+	{ "udp-5002",         { .group = 0, .priority = 1, .ingress = 1 },
+	  { I(ETH), I(IPV4), ISM(UDP, &amp;udp_5002, &amp;udp_dst_mask), END_I },
+	  { COUNT, A(QUEUE, &amp;q1), END_A } },
+	{ "udp-6000..6009",   { .group = 0, .priority = 1, .ingress = 1 },
+	  { I(ETH), I(IPV4),
+	    { .type = RTE_FLOW_ITEM_TYPE_UDP, .spec = &amp;udp_6000,
+	      .last = &amp;udp_6009, .mask = &amp;udp_dst_mask }, END_I },
+	  { COUNT, A(RSS, &amp;rss_23), END_A } },
+	{ "vxlan-4789-mark",  { .group = 0, .priority = 1, .ingress = 1 },
+	  { I(ETH), I(IPV4), ISM(UDP, &amp;udp_4789, &amp;udp_dst_mask), END_I },
+	  { COUNT, A(MARK, &amp;mark_vxlan), A(QUEUE, &amp;q3), END_A } },
+	{ "tcp-jump-g1",      { .group = 0, .priority = 2, .ingress = 1 },
+	  { I(ETH), I(IPV4), I(TCP), END_I },
+	  { COUNT, A(JUMP, &amp;to_g1), END_A } },
+	{ "g1:http-mark",     { .group = 1, .priority = 0, .ingress = 1 },
+	  { I(ETH), I(IPV4), ISM(TCP, &amp;tcp_80, &amp;tcp_dst_mask), END_I },
+	  { COUNT, A(MARK, &amp;mark_http), A(QUEUE, &amp;q2), END_A } },
+	{ "g1:catch-all",     { .group = 1, .priority = 1, .ingress = 1 },
+	  { I(ETH), END_I },
+	  { COUNT, A(QUEUE, &amp;q0), END_A } },
+};
+#define NB_RULES RTE_DIM(rules)</code></pre>
+</div>
+
+    <p>The matcher turns the packet into a stack of "layers", each laid out exactly like the item&apos;s spec structure (the header bytes copied into a buffer of <code>RTE_FLOW_CONV_OP_ITEM_SIZE</code> bytes), so matching one item is a byte-wise masked compare. A missing mask is replaced by the default mask from <code>rte_flow_conv()</code>, just as a PMD would:</p>
+
+    <div class="code-block">
+  <div class="code-head"><span class="file">code/flow_steer_sw.c</span><span class="lang">C</span></div>
+<pre data-lines data-start="224" data-hl="235,242,244"><code class="language-c">match_item(const struct rte_flow_item *it, const struct layer *ly)
+{
+	const uint8_t *spec = it-&gt;spec, *last = it-&gt;last, *mask = it-&gt;mask;
+	uint8_t p[64], s[64], e[64];
+	size_t i;
+
+	if (it-&gt;type != ly-&gt;type)
+		return 0;
+	if (spec == NULL)               /* no spec: any packet with this layer */
+		return 1;
+	if (mask == NULL)               /* spec without mask: default mask */
+		mask = item_default_mask(it-&gt;type);
+	for (i = 0; i &lt; ly-&gt;size; i++) {
+		p[i] = ly-&gt;buf[i] &amp; mask[i];
+		s[i] = spec[i] &amp; mask[i];
+		e[i] = last ? (last[i] &amp; mask[i]) : s[i];
+	}
+	if (last == NULL)               /* exact (masked) match */
+		return memcmp(p, s, ly-&gt;size) == 0;
+	/* range: spec &lt;= packet &lt;= last, all masked, big-endian compare */
+	return memcmp(p, s, ly-&gt;size) &gt;= 0 &amp;&amp; memcmp(p, e, ly-&gt;size) &lt;= 0;
+}</code></pre>
+</div>
+
+    <p>The lookup itself follows section 5: rules sorted by group and priority, COUNT and MARK applied as they are met, QUEUE/RSS/DROP terminate, JUMP restarts in another group, PASSTHRU continues, and a miss goes to RSS (or is dropped in isolate mode). For a miss in group 1 that is a simplification: real devices are free to do anything there (section 5), which is why our table has <code>g1:catch-all</code>:</p>
+
+    <div class="code-block">
+  <div class="code-head"><span class="file">code/flow_steer_sw.c</span><span class="lang">C</span></div>
+<pre data-lines data-start="302" data-hl="344,345,350,361,365"><code class="language-c">classify(struct rte_mbuf *m, const struct layer *l, int n)
+{
+	uint32_t group = 0;
+	int hops = 0;
+	unsigned int k;
+
+restart:
+	for (k = 0; k &lt; NB_RULES; k++) {
+		struct sw_rule *r = &amp;rules[order[k]];
+		const struct rte_flow_action *a;
+
+		if (r-&gt;attr.group != group || !match_pattern(r-&gt;pattern, l, n))
+			continue;
+		for (a = r-&gt;actions; a-&gt;type != RTE_FLOW_ACTION_TYPE_END; a++) {
+			switch (a-&gt;type) {
+			case RTE_FLOW_ACTION_TYPE_COUNT:
+				r-&gt;cnt.hits++;
+				r-&gt;cnt.bytes += rte_pktmbuf_pkt_len(m);
+				break;
+			case RTE_FLOW_ACTION_TYPE_MARK:
+				sw_mark(m, a-&gt;conf);
+				break;
+			case RTE_FLOW_ACTION_TYPE_FLAG:
+				m-&gt;ol_flags |= RTE_MBUF_F_RX_FDIR;
+				break;
+			case RTE_FLOW_ACTION_TYPE_QUEUE:
+				return ((const struct rte_flow_action_queue *)
+					a-&gt;conf)-&gt;index;
+			case RTE_FLOW_ACTION_TYPE_RSS: {
+				const struct rte_flow_action_rss *rss = a-&gt;conf;
+				/* real NICs build a small RETA from rss-&gt;queue[] */
+				return rss-&gt;queue[(sw_rss_hash(l, n) &amp; 127) %
+						  rss-&gt;queue_num];
+			}
+			case RTE_FLOW_ACTION_TYPE_DROP:
+				rule_dropped++;
+				return FATE_DROP;
+			case RTE_FLOW_ACTION_TYPE_JUMP:
+				group = ((const struct rte_flow_action_jump *)
+					 a-&gt;conf)-&gt;group;
+				if (++hops &gt; 8)         /* loop guard */
+					return FATE_DROP;
+				goto restart;
+			case RTE_FLOW_ACTION_TYPE_PASSTHRU:
+			default:
+				break;
+			}
+		}
+		/* no fate action ran (PASSTHRU): keep looking in this group */
+	}
+	/* Miss. Normal mode: the port's RSS spreads it. Isolate mode: the
+	 * application only receives what a rule asked for, so it is dropped.
+	 *
+	 * SIMPLIFICATION: we treat a miss in a non-zero group (after a JUMP)
+	 * the same as a miss in group 0. rte_flow does not: flow_offload.rst
+	 * (Action: JUMP) says such a miss is UNDEFINED and device-specific.
+	 * Real code gives every non-zero group a lowest-priority catch-all
+	 * rule (like g1:catch-all in our table) or sets the group's miss
+	 * actions with rte_flow_group_set_miss_actions(). */
+	if (isolate_mode) {
+		miss_dropped++;
+		return FATE_DROP;
+	}
+	miss_rss++;
+	return (sw_rss_hash(l, n) &amp; 127) % NB_Q;   /* RETA[i] = i % NB_Q */
+}</code></pre>
+</div>
+
+    <div class="terminal" data-copy>
+  <div class="term-bar"><span class="title">code/expected_output.txt (section 2)</span></div>
+<pre>wrote 37 packets
+<span class="prompt">$ </span><span class="cmd">./flow_steer_sw -l 0 --no-pci --no-huge -m 128 --file-prefix=ch20-flow --vdev=net_tap0,iface=ch20tap0 --vdev=net_pcap0,rx_pcap=flows.pcap,tx_pcap=/dev/null</span>
+== Step 1: real rte_flow on port 0 (net_tap, 4 Rx queues) ==
+rule udp dst 5001 -&gt; queue 0
+<span class="ok">  rte_flow_validate: OK</span>
+<span class="dim">TAP: tap_nl_dump_ext_ack(): Specified qdisc kind is unknown</span>
+<span class="dim">TAP: qdisc_create_multiq(): Could not add multiq qdisc (2): No such file or directory</span>
+<span class="dim">TAP: tap_flow_init(): ch20tap0: failed to create multiq qdisc.</span>
+<span class="hl">  rte_flow_create:   FAIL ret=-95 (Operation not supported)</span>
+      error.type=2 HANDLE, cause=-, message="can't create rule, qdisc not initialized"
+rule udp dst 5002 -&gt; queue 1
+<span class="ok">  rte_flow_validate: OK</span>
+<span class="dim">TAP: tap_nl_dump_ext_ack(): Specified qdisc kind is unknown</span>
+<span class="dim">TAP: qdisc_create_multiq(): Could not add multiq qdisc (2): No such file or directory</span>
+<span class="dim">TAP: tap_flow_init(): ch20tap0: failed to create multiq qdisc.</span>
+<span class="hl">  rte_flow_create:   FAIL ret=-95 (Operation not supported)</span>
+      error.type=2 HANDLE, cause=-, message="can't create rule, qdisc not initialized"
+<span class="dim">TAP: tap_nl_dump_ext_ack(): Parent Qdisc doesn't exists</span>
+<span class="dim">TAP: tap_flow_implicit_create(): Kernel refused TC filter rule creation (22): Invalid argument</span>
+<span class="hl">rte_flow_isolate(port 0, 1): FAIL ret=-95 (Operation not supported)</span>
+<span class="err">      error.type=1 UNSPECIFIED, cause=-, message="TC rule creation failed"</span>
+rule udp dst 4789 -&gt; mark 4789 / queue 3 (no COUNT)
+<span class="hl">  rte_flow_validate: FAIL ret=-95 (Operation not supported)</span>
+<span class="hl">      error.type=16 ACTION, cause=actions[0], message="action not supported"</span>
+<span class="dim">TAP: tap_nl_dump_ext_ack(): Specified qdisc kind is unknown</span>
+<span class="dim">TAP: qdisc_create_multiq(): Could not add multiq qdisc (2): No such file or directory</span>
+<span class="dim">TAP: tap_flow_init(): ch20tap0: failed to create multiq qdisc.</span>
+<span class="err">  rte_flow_create:   FAIL ret=-95 (Operation not supported)</span>
+      error.type=2 HANDLE, cause=-, message="can't create rule, qdisc not initialized"
+
+The software rule table, checked by tap's validate():
+<span class="err">  src-only-no-mask   g0 p0  tap: action not supported at actions[0]=COUNT</span>
+<span class="err">  block-10.20.0.66   g0 p0  tap: action not supported at actions[0]=COUNT</span>
+<span class="err">  udp-5001           g0 p1  tap: action not supported at actions[0]=COUNT</span>
+<span class="err">  udp-5002           g0 p1  tap: action not supported at actions[0]=COUNT</span>
+<span class="err">  udp-6000..6009     g0 p1  tap: item not supported   at pattern[2]=UDP</span>
+<span class="err">  vxlan-4789-mark    g0 p1  tap: action not supported at actions[0]=COUNT</span>
+<span class="err">  tcp-jump-g1        g0 p2  tap: action not supported at actions[0]=COUNT</span>
+<span class="err">  g1:http-mark       g1 p0  tap: action not supported at actions[0]=COUNT</span>
+<span class="err">  g1:catch-all       g1 p1  tap: action not supported at actions[0]=COUNT</span>
+
+== Step 2: software matcher, same rte_flow arrays ==</pre>
+</div>
+    <p class="output-caption">Validation passes and creation fails with <code>ENOTSUP</code> and error type 2 (<code>HANDLE</code>): "can&apos;t create rule, qdisc not initialized". The <code>TAP:</code> lines show the cause: the kernel does not know the <code>multiq</code> qdisc. Isolate mode fails the same way (it is implemented with TC rules too). Note that the program calls <code>rte_flow_isolate()</code> deliberately late, on a port that is already configured and started, only to show the failure; real code calls it <em>before</em> <code>rte_eth_dev_configure()</code>, as in Figure 3. The MARK rule (no COUNT in front of it) shows the error that really belongs to MARK: tap&apos;s validate rejects <code>actions[0]</code>, the MARK action, with <code>ENOTSUP</code> "action not supported". Its <code>rte_flow_create()</code> then fails with the qdisc error before tap looks at the actions, because <span class="src-path">drivers/net/tap/tap_flow.c</span> checks the qdisc first: another reason why create errors and validate errors can differ. In the table, the index shows that tap stops at the <em>first</em> element it rejects: for every rule except the range that is <code>actions[0]</code>, COUNT, so the table alone does not tell you whether tap would also reject MARK, JUMP or RSS further down. Always print <code>error.cause</code> as an index, not only <code>error.message</code>.</p>
+
+    <div class="terminal" data-copy>
+  <div class="term-bar"><span class="title">code/expected_output.txt (section 2)</span></div>
+<pre><span class="prompt">$ </span><span class="cmd">./flow_steer_sw -l 0 --no-pci --no-huge -m 128 --file-prefix=ch20-flow --vdev=net_tap0,iface=ch20tap0 --vdev=net_pcap0,rx_pcap=flows.pcap,tx_pcap=/dev/null</span>
+...
+== Step 2: software matcher, same rte_flow arrays ==
+37 packets read from pcap
+
+queue 0: 14 packets
+    udp 40000&gt;5001   -
+    udp 40001&gt;5001   -
+    udp 40002&gt;5001   -
+    udp 40003&gt;5001   -
+    udp 40004&gt;5001   -
+    udp 40005&gt;5001   -
+    tcp 45000&gt;22     -
+    tcp 45001&gt;22     -
+    tcp 45002&gt;22     -
+    udp 47001&gt;7000   -
+    udp 47003&gt;7000   -
+    udp 47005&gt;7000   -
+    arp              -
+    arp              -
+queue 1: 9 packets
+    udp 41000&gt;5002   -
+    udp 41001&gt;5002   -
+    udp 41002&gt;5002   -
+    udp 41003&gt;5002   -
+    udp 41004&gt;5002   -
+    udp 42100&gt;6010   -
+    udp 47000&gt;7000   -
+    udp 47002&gt;7000   -
+    udp 47004&gt;7000   -
+queue 2: 5 packets
+    udp 42001&gt;6003   -
+    tcp 44000&gt;80     -
+    tcp 44001&gt;80     -
+    tcp 44002&gt;80     -
+    tcp 44003&gt;80     -
+queue 3: 6 packets
+    udp 42000&gt;6000   -
+    udp 42002&gt;6006   -
+    udp 42003&gt;6009   -
+    udp 43000&gt;4789   -
+    udp 43001&gt;4789   -
+    udp 43002&gt;4789   -
+
+per-rule COUNT (what rte_flow_query(COUNT) would return):
+<span class="hl">  src-only-no-mask   g0 p0  hits=0   bytes=0</span>
+  block-10.20.0.66   g0 p0  hits=3   bytes=180
+  udp-5001           g0 p1  hits=6   bytes=360
+  udp-5002           g0 p1  hits=5   bytes=300
+  udp-6000..6009     g0 p1  hits=4   bytes=240
+  vxlan-4789-mark    g0 p1  hits=3   bytes=330
+  tcp-jump-g1        g0 p2  hits=7   bytes=378
+  g1:http-mark       g1 p0  hits=4   bytes=216
+  g1:catch-all       g1 p1  hits=3   bytes=162
+dropped by rule: 3, misses sent to port RSS: 9, misses dropped (isolate): 0
+MARK actions requested but not applied: 7 (exercise 2: implement sw_mark)</pre>
+</div>
+    <p class="output-caption">The software result. Queue 0 got all UDP 5001 (rule <code>udp-5001</code>), the SSH packets (TCP &rarr; JUMP to group 1 &rarr; <code>g1:catch-all</code>), two ARP frames and three misses spread by RSS. The two RSS rules show the difference between port RSS (misses over queues 0-3) and the RSS <em>action</em> (only queues 2 and 3). <code>src-only-no-mask</code> has 0 hits: the default mask trap. Port 6010 is just outside the 6000..6009 range and became a miss. The marks are missing: <code>sw_mark()</code> is a stub, which is exercise 2.</p>
+
+    <p>The same run in isolate mode, with MARK implemented (the exercise 2 solution, <code>solutions/flow_steer_mark.c</code>, which defines <code>sw_mark()</code> and <code>#include</code>s the unchanged program):</p>
+    <div class="terminal" data-copy>
+  <div class="term-bar"><span class="title">code/expected_output.txt (section 9)</span></div>
+<pre><span class="prompt">$ </span><span class="cmd">./flow_steer_mark -l 0 --no-pci --no-huge -m 128 --file-prefix=ch20-mark --vdev=net_tap0,iface=ch20tap0 --vdev=net_pcap0,rx_pcap=flows.pcap,tx_pcap=/dev/null -- isolate</span>
+...
+queue 0: 9 packets
+    udp 40000&gt;5001   -
+    udp 40001&gt;5001   -
+    udp 40002&gt;5001   -
+    udp 40003&gt;5001   -
+    udp 40004&gt;5001   -
+    udp 40005&gt;5001   -
+    tcp 45000&gt;22     -
+    tcp 45001&gt;22     -
+    tcp 45002&gt;22     -
+queue 1: 5 packets
+    udp 41000&gt;5002   -
+    udp 41001&gt;5002   -
+    udp 41002&gt;5002   -
+    udp 41003&gt;5002   -
+    udp 41004&gt;5002   -
+queue 2: 5 packets
+    udp 42001&gt;6003   -
+<span class="hl">    tcp 44000&gt;80     mark=80</span>
+<span class="hl">    tcp 44001&gt;80     mark=80</span>
+<span class="hl">    tcp 44002&gt;80     mark=80</span>
+<span class="hl">    tcp 44003&gt;80     mark=80</span>
+queue 3: 6 packets
+    udp 42000&gt;6000   -
+    udp 42002&gt;6006   -
+    udp 42003&gt;6009   -
+<span class="hl">    udp 43000&gt;4789   mark=4789</span>
+<span class="hl">    udp 43001&gt;4789   mark=4789</span>
+<span class="hl">    udp 43002&gt;4789   mark=4789</span>
+
+per-rule COUNT (what rte_flow_query(COUNT) would return):
+  src-only-no-mask   g0 p0  hits=0   bytes=0
+  block-10.20.0.66   g0 p0  hits=3   bytes=180
+  udp-5001           g0 p1  hits=6   bytes=360
+  udp-5002           g0 p1  hits=5   bytes=300
+  udp-6000..6009     g0 p1  hits=4   bytes=240
+  vxlan-4789-mark    g0 p1  hits=3   bytes=330
+  tcp-jump-g1        g0 p2  hits=7   bytes=378
+  g1:http-mark       g1 p0  hits=4   bytes=216
+  g1:catch-all       g1 p1  hits=3   bytes=162
+<span class="hl">dropped by rule: 3, misses sent to port RSS: 0, misses dropped (isolate): 9</span></pre>
+</div>
+    <p class="output-caption">The nine misses (UDP 7000, 6010, ARP) are now dropped instead of RSS&apos;ed: in isolate mode the application only sees traffic a rule asked for. The marks appear exactly where a NIC puts them: <code>hash.fdir.hi</code> with <code>RTE_MBUF_F_RX_FDIR_ID</code> set.</p>
+
+    <!-- ============================================================ -->
+    <h2 id="rss-action"><span class="sec-num">8</span>RSS as an action, and RSS levels for tunnels</h2>
+    <p>ch15 configured RSS for the whole port (<code>rxmode.mq_mode = RTE_ETH_MQ_RX_RSS</code>, one key, one RETA). The <code>RSS</code> <em>action</em> does the same for just the packets a rule matched, with its own queue set, hash types, key and function:</p>
+<pre><code class="language-c">struct rte_flow_action_rss {
+	enum rte_eth_hash_function func; /* DEFAULT, TOEPLITZ, SIMPLE_XOR, SYMMETRIC_TOEPLITZ, ... */
+	uint32_t level;                  /* 0 default, 1 outermost, 2+ inner encapsulation levels */
+	uint64_t types;                  /* RTE_ETH_RSS_* bits, e.g. RTE_ETH_RSS_NONFRAG_IPV4_UDP */
+	uint32_t key_len;                /* 0 + key NULL: use the port's key */
+	uint32_t queue_num;
+	const uint8_t *key;
+	const uint16_t *queue;           /* the queues this rule spreads over */
+};</code></pre>
+    <p>That makes per-class load balancing possible: "web traffic over queues 2-3, everything else over 0-1". It is also how isolate-mode applications get RSS at all, since port RSS no longer applies to them.</p>
+    <p>The <code>level</code> field matters for tunnels. A VXLAN packet between two hypervisors has an outer header that is the same for thousands of inner flows: the outer source port varies a little, the outer addresses are just the two hosts. Hashing the outer header puts all those flows on few queues. <code>level = 2</code> asks the NIC to hash the inner headers:</p>
+
+    <figure class="diagram">
+      <div class="scroll-x">
+      <svg viewBox="0 0 760 170" role="img" aria-labelledby="f4t">
+        <title id="f4t">RSS level 1 hashes the outer headers of a VXLAN packet, level 2 the inner ones</title>
+        <rect class="svg-box c7" x="10" y="40" width="80" height="44"/><text class="svg-label center small bold" x="50" y="62">outer ETH</text>
+        <rect class="svg-box c1" x="92" y="40" width="130" height="44"/><text class="svg-label center small bold" x="157" y="56">outer IPv4</text><text class="svg-label center small mono" x="157" y="73">hostA -&gt; hostB</text>
+        <rect class="svg-box c1" x="224" y="40" width="110" height="44"/><text class="svg-label center small bold" x="279" y="56">outer UDP</text><text class="svg-label center small mono" x="279" y="73">dst 4789</text>
+        <rect class="svg-box c5" x="336" y="40" width="80" height="44"/><text class="svg-label center small bold" x="376" y="56">VXLAN</text><text class="svg-label center small mono" x="376" y="73">VNI</text>
+        <rect class="svg-box c7" x="418" y="40" width="80" height="44"/><text class="svg-label center small bold" x="458" y="62">inner ETH</text>
+        <rect class="svg-box c3" x="500" y="40" width="130" height="44"/><text class="svg-label center small bold" x="565" y="56">inner IPv4</text><text class="svg-label center small mono" x="565" y="73">VM flow addrs</text>
+        <rect class="svg-box c3" x="632" y="40" width="118" height="44"/><text class="svg-label center small bold" x="691" y="56">inner TCP/UDP</text><text class="svg-label center small mono" x="691" y="73">VM flow ports</text>
+        <path class="svg-line" d="M92,100 L334,100"/>
+        <text class="svg-label center small" x="213" y="118">level 1: hash these. Few distinct values</text>
+        <text class="svg-label center small" x="213" y="134">-&gt; a few busy queues</text>
+        <path class="svg-line" d="M500,100 L750,100"/>
+        <text class="svg-label center small" x="625" y="118">level 2: hash these. One value per VM flow</text>
+        <text class="svg-label center small" x="625" y="134">-&gt; even spread</text>
+        <text class="svg-label center small muted" x="380" y="160">level 0 = "PMD default" (often the innermost it can parse). Match the tunnel in the pattern so only tunnel traffic gets level 2.</text>
+        <text class="svg-label center small bold" x="380" y="22">one VXLAN packet, outermost header on the left</text>
+      </svg>
+      </div>
+      <figcaption><span class="fig-num"></span>The header says it plainly: "Requesting a specific RSS level on unrecognized traffic results in undefined behavior." So write <code>eth / ipv4 / udp dst is 4789 / vxlan / end actions rss level 2 ...</code>, not <code>eth / end actions rss level 2</code>. (Hash types and port-level RSS levels are in ch15; tunnel UDP port registration is in ch19.)</figcaption>
+    </figure>
+
+    <p>In testpmd: <code>flow create 0 ingress pattern eth / ipv4 / udp / vxlan / end actions rss level 2 types ipv4-udp end queues 0 1 2 3 end / end</code>. On this VM tap answers "action not supported" (output in section 11), because tap&apos;s RSS action is only built when libbpf (&ge; 1.0), bpftool and clang with the BPF target are found at build time (<span class="src-path">drivers/net/tap/bpf/meson.build</span>), and they were not here.</p>
+
+    <!-- ============================================================ -->
+    <h2 id="advanced"><span class="sec-num">9</span>Advanced and indirect actions</h2>
+    <p>rte_flow has grown far beyond steering. The full catalogue is in <span class="src-path">doc/guides/prog_guide/ethdev/flow_offload.rst</span>; the ones you will meet most:</p>
+    <div class="table-wrap">
+      <table class="compact">
+        <thead><tr><th>Action / API</th><th>What it does</th><th>Where else</th></tr></thead>
+        <tbody>
+          <tr><td><code>INDIRECT</code>, <code>rte_flow_action_handle_create/update/query/destroy</code></td><td>An action object created once and referenced by many rules (shared counter, shared RSS, meter)</td><td>widget below</td></tr>
+          <tr><td><code>INDIRECT_LIST</code>, <code>rte_flow_action_list_handle_*</code></td><td>A shared <em>list</em> of actions (for example mirror + encap)</td><td></td></tr>
+          <tr><td><code>COUNT</code> + <code>rte_flow_query</code></td><td>Per-rule packet and byte counters</td><td>section 7</td></tr>
+          <tr><td><code>AGE</code> + <code>rte_flow_get_aged_flows</code></td><td>Flag rules idle for N seconds; <code>RTE_ETH_EVENT_FLOW_AGED</code> tells you to collect them</td><td>ch12 events</td></tr>
+          <tr><td><code>METER</code> / <code>METER_MARK</code></td><td>Police a flow with an rte_mtr meter object</td><td>ch21</td></tr>
+          <tr><td><code>CONNTRACK</code></td><td>Hardware TCP connection tracking state per flow</td><td></td></tr>
+          <tr><td><code>VXLAN_ENCAP</code>/<code>_DECAP</code>, <code>RAW_ENCAP</code>/<code>_DECAP</code></td><td>Add or remove tunnel headers in hardware</td><td>ch19</td></tr>
+          <tr><td><code>rte_flow_tunnel_decap_set</code>/<code>_match</code></td><td>Tunnel offload helper: PMD-provided actions/items for decap-then-match pipelines</td><td></td></tr>
+          <tr><td>flex items (<code>rte_flow_flex_item_create</code>)</td><td>Teach the parser a custom protocol header</td><td></td></tr>
+          <tr><td><code>SAMPLE</code>, <code>PORT_MIRROR</code>-style rules</td><td>Copy a fraction of packets elsewhere (monitoring)</td><td>ch16 (capture)</td></tr>
+          <tr><td>hairpin queues (<code>rte_eth_rx/tx_hairpin_queue_setup</code>)</td><td>Rx queue wired to a Tx queue inside the NIC: forward without the CPU</td><td></td></tr>
+          <tr><td><code>MODIFY_FIELD</code>, <code>SET_IPV4_SRC</code>, <code>DEC_TTL</code>, <code>NAT64</code></td><td>Header rewrite in hardware (NAT, routing)</td><td></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>An <span class="key-term">indirect action</span> separates the action object from the rules. Create it with <code>rte_flow_action_handle_create(port, &amp;conf, &amp;action, &amp;err)</code>, then reference it from any number of rules with <code>{ .type = RTE_FLOW_ACTION_TYPE_INDIRECT, .conf = handle }</code>. Two consequences: one <strong>shared counter</strong> counts all rules that use it (one query instead of N), and one <code>rte_flow_action_handle_update()</code> changes the behaviour of every rule at once (re-point a shared RSS or QUEUE without touching thousands of rules). Whether handles survive a port restart is <code>RTE_ETH_DEV_CAPA_FLOW_SHARED_OBJECT_KEEP</code>.</p>
+
+    <div class="widget" id="w-indirect">
+      <div class="widget-head"><span class="widget-title">Indirect actions: one COUNT and one QUEUE shared by three rules</span><span class="badge">animation</span></div>
+      <div class="widget-body">
+        <div class="scroll-x w-svg"><svg viewBox="0 0 710 225" role="img" aria-label="Three rules reference one shared counter and one shared queue action; packets hitting any rule increment the single counter"></svg></div>
+      </div>
+      <div class="w-msg ind-readout" aria-live="polite">Each rule&apos;s action list is: INDIRECT(#1) / INDIRECT(#2) / END.</div>
+      <div class="controls">
+        <button class="btn small primary" id="ind-update" type="button">handle_update #2 (switch queue)</button>
+        <button class="btn small" id="ind-query" type="button">handle_query #1</button>
+        <label><input type="checkbox" id="ind-reset"> reset on query</label>
+      </div>
+    </div>
+
+    <p>On this VM, <code>flow_caps</code> step 7 tries to create an indirect COUNT on tap and null; both return <code>-ENOSYS</code> because neither PMD has the callback (output in section 12). The code is short:</p>
+    <div class="code-block">
+  <div class="code-head"><span class="file">code/flow_caps.c</span><span class="lang">C</span></div>
+<pre data-lines data-start="147"><code class="language-c">	/* 7. An indirect COUNT action: one counter that many rules share. */
+	const struct rte_flow_indir_action_conf iconf = { .ingress = 1 };
+	const struct rte_flow_action count = {
+		.type = RTE_FLOW_ACTION_TYPE_COUNT };
+	struct rte_flow_action_handle *h;
+	memset(&amp;err, 0, sizeof(err));
+	h = rte_flow_action_handle_create(port, &amp;iconf, &amp;count, &amp;err);
+	say("7 rte_flow_action_handle_create(COUNT)", h ? 0 : -rte_errno, &amp;err);
+	if (h != NULL) {
+		struct rte_flow_query_count qc = { .reset = 0 };
+		ret = rte_flow_action_handle_query(port, h, &amp;qc, &amp;err);
+		say("  rte_flow_action_handle_query", ret, &amp;err);
+		rte_flow_action_handle_destroy(port, h, &amp;err);
+	}</code></pre>
+</div>
+
+    <p>Finally, <code>rte_flow_conv()</code> is the toolbox for code that stores or forwards rules: <code>RTE_FLOW_CONV_OP_RULE</code> deep-copies a whole rule (attr + pattern + actions, with their spec/conf objects) into one buffer, <code>_ITEM_NAME</code>/<code>_ACTION_NAME</code> give printable names, and the two 26.11 operations give default masks and spec sizes. A control plane that receives rules from an API and installs them later (OVS, a firewall daemon) needs exactly this.</p>
+
+    <!-- ============================================================ -->
+    <h2 id="template"><span class="sec-num">10</span>The template and async API: millions of rules</h2>
+    <p>A vSwitch or a NAT with hardware connection tracking inserts and removes rules for every new connection: hundreds of thousands per second. The synchronous API cannot do that. Each <code>rte_flow_create()</code> parses and validates the whole rule, translates it, writes it to the NIC and waits for the answer, all under a lock. The <span class="key-term">template API</span> (added in 22.03, stable since 26.11) splits the work:</p>
+
+    <figure class="diagram">
+      <div class="scroll-x">
+      <svg viewBox="0 0 760 200" role="img" aria-labelledby="f5t">
+        <title id="f5t">Template API: setup once, then enqueue rules on per-lcore flow queues</title>
+        <text class="svg-label bold small" x="10" y="20">before start (port configured)</text><rect class="svg-box" x="5" y="25" width="300" height="54" style="fill:none" stroke-dasharray="4 3"/><text class="svg-label bold small" x="310" y="20">setup time: templates and tables</text>
+        <rect class="svg-box c6" x="10" y="30" width="140" height="44"/><text class="svg-label center small bold" x="80" y="47">rte_flow_info_get</text><text class="svg-label center small" x="80" y="63">limits</text>
+        <rect class="svg-box c6" x="160" y="30" width="140" height="44"/><text class="svg-label center small bold" x="230" y="47">rte_flow_configure</text><text class="svg-label center small" x="230" y="63">flow queues, counters</text>
+        <rect class="svg-box c5" x="310" y="30" width="140" height="44"/><text class="svg-label center small bold" x="380" y="47">pattern template</text><text class="svg-label center small" x="380" y="63">masks only</text>
+        <rect class="svg-box c5" x="460" y="30" width="140" height="44"/><text class="svg-label center small bold" x="530" y="47">actions template</text><text class="svg-label center small" x="530" y="63">which conf varies</text>
+        <rect class="svg-box c5" x="610" y="30" width="140" height="44"/><text class="svg-label center small bold" x="680" y="47">template table</text><text class="svg-label center small" x="680" y="63">nb_flows, group</text>
+        <path class="svg-arrow c7" d="M150,52 L158,52"/><path class="svg-arrow c7" d="M300,52 L308,52"/><path class="svg-arrow c7" d="M450,52 L458,52"/><path class="svg-arrow c7" d="M600,52 L608,52"/>
+        <text class="svg-label bold" x="10" y="108">data path, any lcore, its own flow queue, no lock</text>
+        <rect class="svg-box c1" x="10" y="118" width="230" height="44"/><text class="svg-label center small bold" x="125" y="135">rte_flow_async_create x N</text><text class="svg-label center small" x="125" y="151">only values (spec, conf) + user_data</text>
+        <rect class="svg-box c3" x="270" y="118" width="150" height="44"/><text class="svg-label center small bold" x="345" y="135">rte_flow_push</text><text class="svg-label center small" x="345" y="151">one doorbell</text>
+        <rect class="svg-box c4" x="450" y="118" width="130" height="44"/><text class="svg-label center small bold" x="515" y="135">NIC inserts</text><text class="svg-label center small" x="515" y="151">in the background</text>
+        <rect class="svg-box c2" x="610" y="118" width="140" height="44"/><text class="svg-label center small bold" x="680" y="135">rte_flow_pull</text><text class="svg-label center small" x="680" y="151">op results + user_data</text>
+        <path class="svg-arrow c1" d="M240,140 L268,140"/><path class="svg-arrow c3" d="M420,140 L448,140"/><path class="svg-arrow c4" d="M580,140 L608,140"/>
+        <path class="svg-arrow c5 dashed" d="M680,76 L240,118"/>
+        <text class="svg-label small muted" x="300" y="188">the table pre-validated the rule shape, so per-rule work is just "fill in values"</text>
+      </svg>
+      </div>
+      <figcaption><span class="fig-num"></span>Only <code>rte_flow_configure()</code> (with <code>rte_flow_info_get()</code> before it) is tied to the window between <code>rte_eth_dev_configure()</code> and <code>rte_eth_dev_start()</code>; templates and tables are created afterwards, at setup time. Setup moves parsing and validation out of the per-rule path. Per-rule calls are non-blocking enqueues on a per-lcore flow queue; completions come back later with the <code>user_data</code> you passed.</figcaption>
+    </figure>
+
+    <div class="widget" id="w-async">
+      <div class="widget-head"><span class="widget-title">Sync vs async insertion (schematic timeline, arbitrary time units)</span><span class="badge">animation</span></div>
+      <div class="widget-body">
+        <svg viewBox="0 0 710 185" role="img" aria-label="Timeline comparing blocking synchronous rule creation with batched asynchronous creation"></svg>
+        <div class="diagram-legend small"><span><span class="sw" style="background:var(--c1)"></span>CPU builds/enqueues a rule</span><span><span class="sw" style="background:var(--surface-2);border:1px dashed var(--text-faint)"></span>CPU waits for the NIC</span><span><span class="sw" style="background:var(--c3)"></span>push</span><span><span class="sw" style="background:var(--c5)"></span>NIC inserts</span><span><span class="sw" style="background:var(--c2)"></span>pull</span><span>gaps in the async CPU lane: the core is free for packet work (the flow queue, 16 entries here, is full)</span></div>
+      </div>
+      <div class="controls">
+        <label>rules per push <input type="range" id="as-batch" min="1" max="32" value="8"> <output id="as-bo">8</output></label>
+      </div>
+    </div>
+    <p class="small muted">The bar lengths are illustrative, not measured: no PMD on this VM implements the template API. The shape is the point: in the sync lane the core waits for every rule; in the async lane it enqueues while the NIC works, the NIC becomes the bottleneck, and the core spends the waiting time on other work instead of blocking. Move the slider to 1 rule per push: the push overhead then eats the CPU lane.</p>
+
+    <p>The solution to exercise 4 is a complete template-API program for one million rules (<code>solutions/template_sketch.c</code>). Its table lives in group 1, so it also installs a group-0 <code>eth &rarr; jump group 1</code> rule after start (without it none of the rules would ever be hit), and at the end it flushes the rules, destroys the table and templates, and stops the port before closing it (26.11&apos;s <code>rte_eth_dev_close()</code> refuses a started port). Its data-path loop retries only on a full flow queue and gives up on any other error:</p>
+    <div class="code-block">
+  <div class="code-head"><span class="file">code/solutions/template_sketch.c</span><span class="lang">C</span></div>
+<pre data-lines data-start="152" data-hl="175,182,190,191,200,202,204"><code class="language-c">	/* 5. Data path: enqueue rules, push in batches, pull completions. */
+	const struct rte_flow_op_attr op = { .postpone = 1 };
+	struct rte_flow_op_result res[BURST];
+	uint32_t i, failed = 0, enqueued = 0;
+	unsigned int retry = 0;
+	for (i = 0; i &lt; NB_RULES; i++) {
+		struct rte_flow_item_ipv4 ip = {
+			.hdr.dst_addr = rte_cpu_to_be_32(RTE_IPV4(10, 0, 0, 0) + i) };
+		struct rte_flow_item_udp udp = { .hdr.dst_port = RTE_BE16(4789) };
+		struct rte_flow_action_queue q = { .index = 0 };
+		const struct rte_flow_item p[] = {
+			{ .type = RTE_FLOW_ITEM_TYPE_ETH },
+			{ .type = RTE_FLOW_ITEM_TYPE_IPV4, .spec = &amp;ip },
+			{ .type = RTE_FLOW_ITEM_TYPE_UDP, .spec = &amp;udp },
+			{ .type = RTE_FLOW_ITEM_TYPE_END },
+		};
+		const struct rte_flow_action a[] = {
+			{ .type = RTE_FLOW_ACTION_TYPE_QUEUE, .conf = &amp;q },
+			{ .type = RTE_FLOW_ACTION_TYPE_END },
+		};
+		/* user_data comes back in rte_flow_op_result: use it to find
+		 * which rule an error belongs to. The returned handle is valid
+		 * only once the op completed successfully. */
+		if (rte_flow_async_create(port, FLOW_QUEUE, &amp;op, tbl, p, 0, a, 0,
+					  (void *)(uintptr_t)i, &amp;err) == NULL) {
+			int e = rte_errno;
+			/* Only a full flow queue is worth retrying. The API
+			 * does not fix the errno for that case; PMDs use
+			 * EAGAIN, ENOMEM or EBUSY. Anything else (EINVAL,
+			 * ENOTSUP, table full ...) is permanent: stop. */
+			if ((e != EAGAIN &amp;&amp; e != ENOMEM &amp;&amp; e != EBUSY) ||
+			    ++retry &gt; MAX_RETRY) {
+				printf("rule %u: async_create failed: %s \"%s\"\n",
+				       i, rte_strerror(e),
+				       err.message ? err.message : "");
+				break;
+			}
+			/* queue full: drain completions, then retry rule i */
+			rte_flow_push(port, FLOW_QUEUE, &amp;err);
+			int n = rte_flow_pull(port, FLOW_QUEUE, res, BURST, &amp;err);
+			for (int k = 0; k &lt; n; k++)
+				res[k].status == RTE_FLOW_OP_SUCCESS ? done++ : failed++;
+			i--;
+			continue;
+		}
+		retry = 0;
+		enqueued++;
+		if ((i % BURST) == BURST - 1)
+			rte_flow_push(port, FLOW_QUEUE, &amp;err);
+	}
+	rte_flow_push(port, FLOW_QUEUE, &amp;err);
+	while (done + failed &lt; enqueued) {
+		int n = rte_flow_pull(port, FLOW_QUEUE, res, BURST, &amp;err);
+		if (n &lt; 0)
+			break;
+		for (int k = 0; k &lt; n; k++)
+			res[k].status == RTE_FLOW_OP_SUCCESS ? done++ : failed++;
+	}
+	printf("inserted %u rules, %u failed\n", done, failed);</code></pre>
+</div>
+    <div class="terminal" data-copy>
+  <div class="term-bar"><span class="title">code/expected_output.txt (section 10)</span></div>
+<pre><span class="prompt">$ </span><span class="cmd">./template_sketch -l 0 --no-pci --no-huge -m 128 --file-prefix=ch20-tmpl --vdev=net_tap0,iface=ch20tap6</span>
+template API on port 0, goal: 1048576 rules
+<span class="err">  rte_flow_info_get                        -95 Operation not supported "Operation not supported"</span>
+      -&gt; stopping here; on a template-capable NIC the code continues.</pre>
+</div>
+    <p class="output-caption">On this VM it stops at the first call: tap has no <code>info_get</code> callback. Note two rules. First, <code>rte_flow_configure()</code> must run after <code>rte_eth_dev_configure()</code> and before <code>rte_eth_dev_start()</code>: the header only says it must be called before the application uses the rest of the flow library, but the wrapper in <span class="src-path">lib/ethdev/rte_flow.c</span> checks <code>dev_configured</code> and <code>dev_started</code> and returns <code>EINVAL</code> otherwise. Templates and tables are created afterwards, at setup time; only <code>rte_flow_configure()</code> itself is tied to the not-started window. Second, from <span class="src-path">lib/ethdev/rte_flow.h</span>: the handle returned by <code>rte_flow_async_create()</code> &quot;doesn&apos;t mean that the rule has been populated&quot;; only the completion from <code>rte_flow_pull()</code> says whether it succeeded. <span class="src-path">examples/flow_filtering/</span> (the <code>--template</code> mode and <code>snippets/</code>) shows the same API on real hardware.</p>
+
+    <!-- ============================================================ -->
+    <h2 id="testpmd"><span class="sec-num">11</span>The same rules in testpmd</h2>
+    <p>testpmd (ch9) is the quickest way to ask a PMD what it supports. Its <code>flow</code> command family maps one to one onto the API: <code>flow validate|create|destroy|flush|query|list|isolate|dump</code>, <code>flow indirect_action</code>, and the template commands (<code>flow configure</code>, <code>flow pattern_template</code>, <code>flow actions_template</code>, <code>flow template_table</code>, <code>flow queue</code>). Syntax: <code>flow create PORT [group G] [priority P] ingress|egress|transfer pattern ITEM / ... / end actions ACTION / ... / end</code>. Our command file runs the chapter&apos;s rules on a tap port with 2 queues:</p>
+    <div class="terminal" data-copy>
+  <div class="term-bar"><span class="title">code/expected_output.txt (section 3)</span></div>
+<pre><span class="prompt">$ </span><span class="cmd">dpdk-testpmd -l 0-1 --no-pci --no-huge -m 256 --file-prefix=ch20-tp --vdev=net_tap0,iface=ch20tap2 -- -i --rxq=2 --txq=2 --total-num-mbufs=8192 &lt; flow_cmds.txt</span>
+testpmd&gt; show port 0 flow transfer proxy
+
+Transfer proxy port ID: 0
+
+testpmd&gt; flow validate 0 ingress pattern eth / ipv4 / udp dst is 5001 / end actions queue index 0 / end
+<span class="ok">Flow rule validated</span>
+testpmd&gt; flow validate 0 ingress pattern eth / ipv4 / udp dst is 5002 / end actions queue index 1 / end
+<span class="ok">Flow rule validated</span>
+testpmd&gt; flow validate 0 ingress pattern eth / ipv4 / udp / vxlan / end actions queue index 0 / end
+<span class="err">port_flow_complain(): Caught PMD error type 13 (specific pattern item): cause: 0x7ffcc83b5578, item not supported: Operation not supported</span>
+testpmd&gt; flow validate 0 ingress pattern eth / ipv4 / udp dst is 5001 / end actions queue index 7 / end
+<span class="err">port_flow_complain(): Caught PMD error type 16 (specific action): cause: 0x7ffcc83b5598, queue index out of range: Numerical result out of range</span>
+testpmd&gt; flow validate 0 ingress pattern eth / ipv4 / udp dst is 4789 / end actions mark id 5 / queue index 1 / end
+<span class="err">port_flow_complain(): Caught PMD error type 16 (specific action): cause: 0x7ffcc83b5598, action not supported: Operation not supported</span>
+testpmd&gt; flow validate 0 ingress pattern eth / ipv4 / udp / end actions rss level 2 queues 0 1 end / end
+<span class="err">port_flow_complain(): Caught PMD error type 16 (specific action): cause: 0x7ffcc83b5598, action not supported: Operation not supported</span>
+testpmd&gt; flow validate 0 ingress pattern eth / ipv4 / udp dst spec 6000 dst last 6009 / end actions queue index 1 / end
+<span class="err">port_flow_complain(): Caught PMD error type 13 (specific pattern item): cause: 0x7ffcc83b5558, item not supported: Operation not supported</span>
+testpmd&gt; flow validate 0 transfer pattern eth / end actions drop / end
+<span class="err">port_flow_complain(): Caught PMD error type 7 (transfer field): transfer is not supported: Operation not supported</span>
+The status suggests the use of "transfer" as the possible cause of the failure. Make sure that the flow in question and its indirect components (if any) are managed via "transfer" proxy port. Use command "show port (port_id) flow transfer proxy" to figure out the proxy port ID
+testpmd&gt; flow validate 0 ingress priority 1 pattern eth / ipv4 / tcp / end actions queue index 1 / end
+<span class="ok">Flow rule validated</span>
+testpmd&gt; flow validate 0 ingress priority 1 pattern eth / ipv4 / tcp dst is 80 / end actions queue index 0 / end
+<span class="ok">Flow rule validated</span>
+testpmd&gt; flow create 0 ingress pattern eth / ipv4 / udp dst is 5001 / end actions queue index 0 / end
+<span class="dim">TAP: tap_nl_dump_ext_ack(): Specified qdisc kind is unknown</span>
+<span class="dim">TAP: qdisc_create_multiq(): Could not add multiq qdisc (2): No such file or directory</span>
+<span class="dim">TAP: tap_flow_init(): ch20tap2: failed to create multiq qdisc.</span>
+<span class="err">port_flow_complain(): Caught PMD error type 2 (flow rule (handle)): can't create rule, qdisc not initialized: Operation not supported</span>
+testpmd&gt; flow list 0
+testpmd&gt; flow isolate 0 true
+<span class="dim">TAP: tap_nl_dump_ext_ack(): Parent Qdisc doesn't exists</span>
+<span class="dim">TAP: tap_flow_implicit_create(): Kernel refused TC filter rule creation (22): Invalid argument</span>
+<span class="err">port_flow_complain(): Caught PMD error type 1 (cause unspecified): TC rule creation failed: Operation not supported</span>
+testpmd&gt; flow indirect_action 0 create action_id 1 ingress action count / end
+Indirect action #1 destroyed
+<span class="err">port_flow_complain(): Caught PMD error type 1 (cause unspecified): Function not implemented: Function not implemented</span>
+testpmd&gt; flow info 0
+<span class="err">port_flow_complain(): Caught PMD error type 1 (cause unspecified): Operation not supported: Operation not supported</span>
+testpmd&gt; flow configure 0 queues_number 1 queues_size 64
+<span class="dim">ETHDEV: Device with port_id=0 already started.</span>
+<span class="err">port_flow_complain(): Caught PMD error type 1 (cause unspecified): Invalid argument: Invalid argument</span>
+testpmd&gt; flow flush 0
+testpmd&gt; quit</pre>
+</div>
+    <p class="output-caption">Same verdicts as the C program, plus the template/indirect calls: <code>flow indirect_action</code> gets <code>ENOSYS</code> (tap has no callback; the &quot;Indirect action #1 destroyed&quot; line just before it is testpmd freeing its own placeholder entry after the failed create, see <code>port_action_handle_create()</code> in <span class="src-path">app/test-pmd/config.c</span>: no action ever existed), <code>flow info</code> <code>ENOTSUP</code>, and <code>flow configure</code> on a started port <code>EINVAL</code> with "already started". The two TCP rules at priority 1 overlap (every TCP/80 packet matches both) and both validate: validate never compares rules (exercise 3).</p>
+
+    <p>net_null is the opposite: no <code>flow_ops</code> at all, but it stores a 128-entry RETA, so the ch15 RETA commands work. Only RETA entries 0-3 are kept in the capture:</p>
+    <div class="terminal" data-copy>
+  <div class="term-bar"><span class="title">code/expected_output.txt (section 3b)</span></div>
+<pre>    (run.sh keeps only RETA entries 0-3 of 128)
+<span class="prompt">$ </span><span class="cmd">dpdk-testpmd -l 0-1 --no-pci --no-huge -m 256 --file-prefix=ch20-tpn --vdev=net_null0 -- -i --rxq=4 --txq=4 --total-num-mbufs=8192 &lt; reta_cmds.txt</span>
+testpmd&gt; show port 0 rss-hash
+RSS functions:
+  ip  ipv4  ipv4-frag  ipv4-other  ipv6  ipv6-frag  ipv6-other
+  ipv6-ex
+testpmd&gt; show port 0 rss reta 128 (0xffffffffffffffff,0xffffffffffffffff)
+RSS RETA configuration: hash index=0, queue=0
+RSS RETA configuration: hash index=1, queue=0
+RSS RETA configuration: hash index=2, queue=0
+RSS RETA configuration: hash index=3, queue=0
+testpmd&gt; port config 0 rss reta (0,3),(1,2),(2,1),(3,0)
+The reta size of port 0 is 128
+testpmd&gt; show port 0 rss reta 128 (0xffffffffffffffff,0xffffffffffffffff)
+RSS RETA configuration: hash index=0, queue=3
+RSS RETA configuration: hash index=1, queue=2
+RSS RETA configuration: hash index=2, queue=1
+RSS RETA configuration: hash index=3, queue=0
+testpmd&gt; flow validate 0 ingress pattern eth / end actions queue index 1 / end
+<span class="err">port_flow_complain(): Caught PMD error type 1 (cause unspecified): Function not implemented: Function not implemented</span>
+testpmd&gt; quit</pre>
+</div>
+
+    <!-- ============================================================ -->
+    <h2 id="dcb-vmdq"><span class="sec-num">12</span>Legacy multi-queue modes: DCB and VMDq in 26.11</h2>
+    <p>Before rte_flow, two fixed classifiers lived in <code>rte_eth_conf.rxmode.mq_mode</code>:</p>
+    <ul>
+      <li><strong>DCB</strong> (Data Center Bridging, IEEE 802.1Qaz): the VLAN priority bits (PCP, 0-7) map to traffic classes (4 or 8), each with its own queues. Used with priority flow control for lossless storage traffic. Configured through <code>rx_adv_conf.dcb_rx_conf</code> (<code>nb_tcs</code>, <code>dcb_tc[]</code>); read back with <code>rte_eth_dev_get_dcb_info()</code>.</li>
+      <li><strong>VMDq</strong> (Virtual Machine Device queues): the VLAN id or MAC picks a <em>pool</em> of queues, one pool per VM, so the host can deliver to VMs without sorting packets in software. Configured through <code>vmdq_rx_conf</code> (<code>nb_queue_pools</code>, <code>pool_map[]</code>). <span class="src-path">examples/vmdq/</span> and <span class="src-path">examples/vmdq_dcb/</span> use them.</li>
+    </ul>
+    <p>Both still exist, but 26.11 tightened <code>rte_eth_dev_configure()</code> (<span class="src-path">doc/guides/rel_notes/release_26_11.rst</span>): DCB modes are rejected when the driver has no <code>get_dcb_info</code> callback, VMDq modes when it reports no VMDq pools, unknown mode bits always, and RSS with more than one queue when the driver reports no <code>flow_type_rss_offloads</code>. Earlier releases accepted such configurations and silently did something else. <code>flow_caps</code> walks through the calls in the order an application must make them:</p>
+
+    <div class="terminal" data-copy>
+  <div class="term-bar"><span class="title">code/expected_output.txt (section 5)</span></div>
+<pre><span class="prompt">$ </span><span class="cmd">./flow_caps -l 0 --no-pci --no-huge -m 128 --file-prefix=ch20-caps --vdev=net_tap0,iface=ch20tap5 --vdev=net_null0</span>
+
+-- port 0 (net_tap): max_vmdq_pools=0 flow_type_rss_offloads=0x3afbc reta_size=0 --
+<span class="err">  1 rx_metadata_negotiate(FLAG|MARK|TUNNEL_ID) -95 Operation not supported</span>
+<span class="dim">ETHDEV: Ethdev port_id=0 does not support DCB rx mode</span>
+  2 configure mq_mode=DCB (4 TCs)              -22 Invalid argument
+<span class="dim">ETHDEV: Ethdev port_id=0 does not support VMDq rx mode</span>
+  3 configure mq_mode=VMDQ_ONLY (8 pools)      -22 Invalid argument
+<span class="ok">  4 configure mq_mode=RSS, 2 queues            OK (0)</span>
+<span class="ok">  5 configure mq_mode=NONE, 2 queues           OK (0)</span>
+<span class="err">    rte_eth_dev_get_dcb_info                   -95 Operation not supported</span>
+<span class="err">  6 rte_flow_info_get                          -95 Operation not supported | type=UNSPECIFIED "Operation not supported"</span>
+<span class="err">    rte_flow_configure(1 flow queue x 64)      -95 Operation not supported | type=UNSPECIFIED "Operation not supported"</span>
+  7 rte_flow_action_handle_create(COUNT)       -38 Function not implemented | type=UNSPECIFIED "Function not implemented"
+<span class="err">  8 rte_flow_get_aged_flows                    -95 Operation not supported | type=UNSPECIFIED "Operation not supported"</span>
+  9 rte_flow_dev_dump(all)                     -38 Function not implemented | type=UNSPECIFIED "Function not implemented"
+<span class="ok">  10 rte_flow_flush                            OK (0)</span>
+
+-- port 1 (net_null): max_vmdq_pools=0 flow_type_rss_offloads=0x2003ffffc reta_size=128 --
+<span class="err">  1 rx_metadata_negotiate(FLAG|MARK|TUNNEL_ID) -95 Operation not supported</span>
+<span class="dim">ETHDEV: Ethdev port_id=1 does not support DCB rx mode</span>
+  2 configure mq_mode=DCB (4 TCs)              -22 Invalid argument
+<span class="dim">ETHDEV: Ethdev port_id=1 does not support VMDq rx mode</span>
+  3 configure mq_mode=VMDQ_ONLY (8 pools)      -22 Invalid argument
+<span class="ok">  4 configure mq_mode=RSS, 2 queues            OK (0)</span>
+<span class="ok">  5 configure mq_mode=NONE, 2 queues           OK (0)</span>
+<span class="err">    rte_eth_dev_get_dcb_info                   -95 Operation not supported</span>
+  6 rte_flow_info_get                          -38 Function not implemented | type=UNSPECIFIED "Function not implemented"
+    rte_flow_configure(1 flow queue x 64)      -38 Function not implemented | type=UNSPECIFIED "Function not implemented"
+  7 rte_flow_action_handle_create(COUNT)       -38 Function not implemented | type=UNSPECIFIED "Function not implemented"
+  8 rte_flow_get_aged_flows                    -38 Function not implemented | type=UNSPECIFIED "Function not implemented"
+  9 rte_flow_dev_dump(all)                     -38 Function not implemented | type=UNSPECIFIED "Function not implemented"
+  10 rte_flow_flush                            -38 Function not implemented | type=UNSPECIFIED "Function not implemented"</pre>
+</div>
+    <p class="output-caption">Both PMDs refuse DCB and VMDq with <code>-EINVAL</code> and a clear ethdev log line. Port RSS with 2 queues is accepted on both because both report RSS hash types (tap <code>0x3afbc</code>, null <code>0x2003ffffc</code>), but tap has <code>reta_size=0</code>: it can only do RSS through the rte_flow RSS action. Neither PMD negotiates Rx metadata or implements the template API, indirect actions or <code>dev_dump</code>. Note the two failure codes. Tap has <code>flow_ops</code> but none of the <code>info_get</code>, <code>get_aged_flows</code>, <code>action_handle_create</code> or <code>dev_dump</code> callbacks, yet the first two return <code>-ENOTSUP</code> and the last two <code>-ENOSYS</code>. The PMD is missing the callback in all four cases; which code comes back is decided by the generic wrapper for that function in <span class="src-path">lib/ethdev/rte_flow.c</span> (<code>rte_flow_info_get()</code> and <code>rte_flow_get_aged_flows()</code> return <code>ENOTSUP</code> for a NULL op, <code>rte_flow_action_handle_create()</code>, <code>rte_flow_dev_dump()</code> and <code>rte_flow_flush()</code> return <code>ENOSYS</code>). On a port with no <code>flow_ops</code> at all (net_null) every call returns <code>-ENOSYS</code>. Portable code must treat both codes as "unsupported".</p>
+
+    <!-- ============================================================ -->
+    <h2 id="switch"><span class="sec-num">13</span>Switch representation: representors and transfer rules</h2>
+    <p>A NIC with SR-IOV (ch23) appears as one <span class="key-term">physical function</span> (PF) plus many <span class="key-term">virtual functions</span> (VFs), and newer NICs also offer lightweight <span class="key-term">sub-functions</span> (SFs). Each VF is handed to a VM or container, which drives it with its own PMD. Inside the NIC an <span class="key-term">embedded switch</span> (e-switch) connects the uplink (the wire), the PF and every VF. Somebody has to program that switch, decide that VM A may talk to VM B, and see the packets nobody has a rule for. That somebody is a DPDK application such as OVS-DPDK, and it needs a handle on every switch port.</p>
+    <p>DPDK gives it <span class="key-term">representor ports</span>: ethdev ports that stand for another entity&apos;s switch port. You ask the PF&apos;s PMD for them with a devarg, for example <code>-a 0000:3b:00.0,representor=vf[0-3]</code> (also <code>sf[...]</code>, <code>pf[...]vf[...]</code> and controller forms; full syntax in <span class="src-path">doc/guides/prog_guide/ethdev/switch_representation.rst</span>). Each representor is a normal port with two meanings:</p>
+    <ul>
+      <li>Packets the application <strong>transmits</strong> on the VF0 representor arrive at VF0 (the VM). Packets VF0 sends that the switch has no rule for are <strong>received</strong> on the VF0 representor. It behaves like a patch cable to the VM.</li>
+      <li>All ports of one NIC share a <span class="key-term">switch domain</span>: <code>dev_info.switch_info.domain_id</code> is equal, and <code>switch_info.port_id</code> names the switch port. A representor has <code>RTE_ETH_DEV_REPRESENTOR</code> in <code>*dev_info.dev_flags</code>. <code>rte_eth_representor_info_get()</code> on the PF lists the representor ranges it can create.</li>
+    </ul>
+    <p>Rules for the switch itself are <span class="key-term">transfer rules</span>: <code>attr.transfer = 1</code> (and ingress = egress = 0). They match traffic entering the switch from any port and move it between ports without touching the host CPU. Two pairs of items/actions name ports, and the difference is the most confusing part of the model:</p>
+    <div class="table-wrap">
+      <table class="compact">
+        <thead><tr><th>Name</th><th>As an item: match traffic&hellip;</th><th>As an action: send traffic to&hellip;</th></tr></thead>
+        <tbody>
+          <tr><td><code>REPRESENTED_PORT</code> (<code>struct rte_flow_item_ethdev</code>/<code>action_ethdev { port_id }</code>)</td><td>coming <em>from the entity</em> that ethdev port_id represents (the VM behind VF0, the wire behind the uplink port)</td><td><em>the entity</em> that port_id represents (out to the VM / the wire)</td></tr>
+          <tr><td><code>PORT_REPRESENTOR</code></td><td>sent by the application <em>on ethdev port_id itself</em></td><td><em>the ethdev port_id itself</em>, so the application receives it</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>Transfer rules must be created through the port that owns the switch, the <span class="key-term">transfer proxy</span>. <code>rte_flow_pick_transfer_proxy(port, &amp;proxy, &amp;err)</code> tells you which; if the PMD has no opinion it returns the port itself. The older port addressing is on its way out: the <code>PHY_PORT</code> item/action and the <code>PF</code>/<code>VF</code> items have been removed, and the <code>PORT_ID</code> item plus the <code>PORT_ID</code>, <code>PF</code> and <code>VF</code> actions remain only as <code>@deprecated</code> in favour of <code>REPRESENTED_PORT</code> and <code>PORT_REPRESENTOR</code>.</p>
+
+    <div class="widget" id="w-eswitch">
+      <div class="widget-head"><span class="widget-title">The e-switch model: representors, transfer rules and OVS-style offload</span><span class="badge">interactive</span></div>
+      <div class="widget-body">
+        <div class="scroll-x w-svg"><svg viewBox="0 0 720 340" role="img" aria-label="A NIC e-switch connecting two VFs and the uplink, with a DPDK application holding the PF and two representor ports"></svg></div>
+        <div class="es-hint">Scroll the drawing sideways to see the DPDK app and its representor ports &rarr;</div>
+      </div>
+      <div class="w-msg" aria-live="polite">Send a packet. With no transfer rules, every packet is a miss and goes through the application.</div>
+      <div class="es-rules"></div>
+      <div class="controls">
+        <button class="btn small primary" id="es-ab" type="button">VM A &rarr; VM B</button>
+        <button class="btn small" id="es-wa" type="button">wire &rarr; VM A</button>
+        <button class="btn small" id="es-aw" type="button">VM A &rarr; wire</button>
+        <button class="btn small" id="es-ap" type="button">VM A DNS &rarr; app</button>
+        <label><input type="checkbox" id="es-auto" checked> app offloads after a miss</label>
+        <button class="btn small" id="es-reset" type="button">Flush rules</button>
+        <span class="es-stat"></span>
+      </div>
+    </div>
+    <p>Rules T1-T3 end in <code>represented_port</code>: the packet leaves the switch towards the VM or wire that a port <em>represents</em>. Rule T4 ends in <code>port_representor port_id 1</code>: the packet goes to ethdev port 1 <em>itself</em>, the VF0 representor that the application polls. A miss does the same implicitly; T4 makes it an explicit choice for selected traffic (here VM A&apos;s DNS queries, for inspection). Press <em>VM A DNS &rarr; app</em> with T4 off and then on to compare.</p>
+    <p>This is how OVS-DPDK hardware offload works. The first packet of a flow misses in the e-switch and arrives on the representor of its source port. OVS runs its normal (software) pipeline, transmits the packet on the representor of the destination, and installs a transfer rule that does the same in hardware. Later packets of the flow never reach the host. The ports OVS adds to its bridge are exactly the representors.</p>
+
+    <p>No virtual PMD has a switch, so <code>switch_probe</code> is a capability probe: the checks portable code makes before it relies on transfer rules.</p>
+    <div class="code-block">
+  <div class="code-head"><span class="file">code/switch_probe.c</span><span class="lang">C</span></div>
+<pre data-lines data-start="74"><code class="language-c">	/* Two transfer rules. Note: transfer rules set ONLY attr.transfer;
+	 * ingress/egress must be 0 (ethdev itself rejects the mix). */
+	const struct rte_flow_attr attr = { .transfer = 1 };
+	const struct rte_flow_item_ethdev from = { .port_id = other };
+	const struct rte_flow_action_ethdev to = { .port_id = port };
+	const struct rte_flow_item pattern[] = {
+		{ .type = RTE_FLOW_ITEM_TYPE_REPRESENTED_PORT, .spec = &amp;from },
+		{ .type = RTE_FLOW_ITEM_TYPE_ETH },
+		{ .type = RTE_FLOW_ITEM_TYPE_END },
+	};
+	const struct rte_flow_action to_entity[] = {
+		{ .type = RTE_FLOW_ACTION_TYPE_REPRESENTED_PORT, .conf = &amp;to },
+		{ .type = RTE_FLOW_ACTION_TYPE_END },
+	};
+	const struct rte_flow_action to_app[] = {
+		{ .type = RTE_FLOW_ACTION_TYPE_PORT_REPRESENTOR, .conf = &amp;to },
+		{ .type = RTE_FLOW_ACTION_TYPE_END },
+	};
+
+	printf("  validate transfer REPRESENTED_PORT(%u) -&gt; REPRESENTED_PORT(%u): ",
+	       other, port);
+	memset(&amp;err, 0, sizeof(err));
+	ret = rte_flow_validate(port, &amp;attr, pattern, to_entity, &amp;err);
+	if (ret == 0)
+		printf("OK\n");
+	else
+		flow_print_error(ret, &amp;err, pattern, 3, to_entity, 2);
+
+	printf("  validate transfer REPRESENTED_PORT(%u) -&gt; PORT_REPRESENTOR(%u): ",
+	       other, port);
+	memset(&amp;err, 0, sizeof(err));
+	ret = rte_flow_validate(port, &amp;attr, pattern, to_app, &amp;err);</code></pre>
+</div>
+    <div class="terminal" data-copy>
+  <div class="term-bar"><span class="title">code/expected_output.txt (section 4)</span></div>
+<pre><span class="prompt">$ </span><span class="cmd">./switch_probe -l 0 --no-pci --no-huge -m 128 --file-prefix=ch20-sw --vdev=net_null0 --vdev=net_tap0,iface=ch20tap3 --log-level=pmd.net.null:debug</span>
+<span class="dim">ETH_NULL: rte_pmd_null_probe(): Initializing pmd_null for net_null0</span>
+<span class="dim">ETH_NULL: rte_pmd_null_probe(): Configure pmd_null: packet size is 64, packet copy is disabled</span>
+<span class="dim">ETH_NULL: eth_dev_null_create(): Creating null ethdev on numa socket 0</span>
+2 ports. RTE_ETH_DEV_SWITCH_DOMAIN_ID_INVALID = 65535
+
+-- port 0 (net_null) --
+  switch_info: name=(null) domain_id=INVALID (no switch domain) switch_port=0
+  is a representor: no
+  dev_capa: FLOW_RULE_KEEP=no FLOW_SHARED_OBJECT_KEEP=no
+<span class="err">  rte_eth_representor_info_get: -95 Operation not supported</span>
+  rte_flow_pick_transfer_proxy: -38 (Function not implemented) "Function not implemented"
+<span class="err">  validate transfer REPRESENTED_PORT(1) -&gt; REPRESENTED_PORT(0): FAIL ret=-38 (Function not implemented)</span>
+      error.type=1 UNSPECIFIED, cause=-, message="Function not implemented"
+<span class="err">  validate transfer REPRESENTED_PORT(1) -&gt; PORT_REPRESENTOR(0): FAIL ret=-38 (Function not implemented)</span>
+      error.type=1 UNSPECIFIED, cause=-, message="Function not implemented"
+
+-- port 1 (net_tap) --
+  switch_info: name=(null) domain_id=INVALID (no switch domain) switch_port=0
+  is a representor: no
+  dev_capa: FLOW_RULE_KEEP=no FLOW_SHARED_OBJECT_KEEP=no
+<span class="err">  rte_eth_representor_info_get: -95 Operation not supported</span>
+<span class="ok">  rte_flow_pick_transfer_proxy: OK, proxy port = 1 (itself: the PMD has no pick_transfer_proxy op)</span>
+<span class="err">  validate transfer REPRESENTED_PORT(0) -&gt; REPRESENTED_PORT(1): FAIL ret=-95 (Operation not supported)</span>
+<span class="err">      error.type=7 ATTR_TRANSFER, cause=-, message="transfer is not supported"</span>
+<span class="err">  validate transfer REPRESENTED_PORT(0) -&gt; PORT_REPRESENTOR(1): FAIL ret=-95 (Operation not supported)</span>
+<span class="err">      error.type=7 ATTR_TRANSFER, cause=-, message="transfer is not supported"</span>
+
+rte_dev_probe("net_null9,representor=[0-3]"): ETH_NULL: rte_pmd_null_probe(): Initializing pmd_null for net_null9
+<span class="dim">EAL: Driver cannot attach the device (net_null9)</span>
+<span class="dim">EAL: Failed to attach device on primary process</span>
+ret=-1
+<span class="dim">ETH_NULL: eth_dev_close(): Closing null ethdev on NUMA socket 0</span></pre>
+</div>
+    <p class="output-caption">Neither port is in a switch domain (<code>domain_id</code> 65535 = <code>RTE_ETH_DEV_SWITCH_DOMAIN_ID_INVALID</code>) and neither is a representor. The three answers differ in an instructive way: null has no flow ops, so <code>rte_flow_pick_transfer_proxy</code> and validate return <code>-ENOSYS</code>; tap has flow ops but no proxy callback, so the proxy is the port itself, and its validate refuses <code>transfer</code> with the precise error type <code>ATTR_TRANSFER</code>. The <code>representor=</code> devarg on a vdev makes the probe fail: net_null does not know the key, because representors are created by a PF&apos;s PMD.</p>
+
+    <!-- ============================================================ -->
+    <h2 id="this-vm"><span class="sec-num">14</span>What works on this VM, and two tools</h2>
+    <div class="table-wrap">
+      <table class="compact">
+        <thead><tr><th>Feature</th><th>net_tap</th><th>net_null</th><th>Why</th></tr></thead>
+        <tbody>
+          <tr><td><code>rte_flow_validate</code></td><td>yes (ETH, VLAN, IPV4, IPV6, UDP, TCP; QUEUE, DROP, PASSTHRU)</td><td>ENOSYS</td><td>only tap implements rules itself (bonding/failsafe have <code>flow_ops_get</code> but only forward to their sub-devices)</td></tr>
+          <tr><td><code>rte_flow_create</code>, <code>isolate</code></td><td>ENOTSUP</td><td>ENOSYS</td><td>tap needs the <code>multiq</code> qdisc and TC flower/skbedit; this kernel lacks <code>sch_multiq</code></td></tr>
+          <tr><td>RSS action</td><td>"action not supported"</td><td>ENOSYS</td><td>tap RSS is built only when libbpf, bpftool and clang-BPF are found (not here)</td></tr>
+          <tr><td>Port RSS, RETA</td><td>RSS types yes, RETA size 0</td><td>yes, RETA 128 (stored, not used to hash)</td><td>ch15</td></tr>
+          <tr><td>Template API, indirect actions, dump, aged flows</td><td>ENOTSUP / ENOSYS</td><td>ENOSYS</td><td>no callbacks; the code depends on the ethdev wrapper (section 12)</td></tr>
+          <tr><td>Transfer rules, representors</td><td>ATTR_TRANSFER ENOTSUP</td><td>ENOSYS</td><td>no e-switch</td></tr>
+          <tr><td>DCB, VMDq</td><td>EINVAL</td><td>EINVAL</td><td>26.11 validation</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p><strong>dpdk-test-flow-perf</strong> (<span class="src-path">doc/guides/tools/flow-perf.rst</span>) measures how many rules per second a port accepts, with the sync API or with templates and flow queues. Its options build the rule (<code>--ingress --ether --ipv4 --udp --queue</code>) and size the run (<code>--rules-count</code>, <code>--rules-batch</code>). On a real NIC it prints insertion and deletion rates per batch; here it reports the same tap failure:</p>
+    <div class="terminal" data-copy>
+  <div class="term-bar"><span class="title">code/expected_output.txt (section 6)</span></div>
+<pre><span class="prompt">$ </span><span class="cmd">dpdk-test-flow-perf -l 0-1 --no-pci --no-huge -m 256 --file-prefix=ch20-fp --vdev=net_tap0,iface=ch20tap4 -- --rules-count=100 --rules-batch=10 --ingress --ether --ipv4 --udp --queue</span>
+:: Flow -&gt; ingress / ether / ipv4 / udp / queue / end_flow
+:: initializing port: 0
+:: initializing port: 0 done
+:: Flows Count per port: 100
+
+:: lcore 1 mapped with index 1
+:: lcore 0 mapped with index 0
+:: Rules Count per port: 100
+
+<span class="dim">TAP: tap_nl_dump_ext_ack(): Specified qdisc kind is unknown</span>
+<span class="dim">TAP: qdisc_create_multiq(): Could not add multiq qdisc (2): No such file or directory</span>
+<span class="dim">TAP: tap_flow_init(): ch20tap4: failed to create multiq qdisc.</span>
+:: First Flow Latency :: Port 0 :: First flow installed in 0.024659 milliseconds
+Flow can't be created 2 message: can't create rule, qdisc not initialized
+<span class="dim">EAL: Error - exiting with code: 1</span>
+<span class="err">Error in creating flow</span>
+[exit status 1]</pre>
+</div>
+    <p><strong>usertools/dpdk-rss-flows.py</strong> works the other way round from ch15&apos;s hash: give it a queue count, address ranges and port ranges, and it searches for 5-tuples that the Toeplitz hash with a given key and RETA size will place on each queue. Useful to build test traffic that exercises every queue, or that checks a rule really overrides RSS:</p>
+    <div class="terminal" data-copy>
+  <div class="term-bar"><span class="title">code/expected_output.txt (section 7)</span></div>
+<pre><span class="prompt">$ </span><span class="cmd">python3 -I $DPDK_SRC/usertools/dpdk-rss-flows.py -i -s 40000-40100 -d 5001 4 10.20.0.0/30 10.20.1.1</span>
+RSS key:     6d5a56da255b0ec24167253d43a38fb0d0ca2bcbae7b30b477cb2da38030f20c6a42b73bbeac01fa
+RETA size:   128
+
+SRC_IP       SPORT    DST_IP       DPORT    QUEUE
+10.20.0.1    40000    10.20.1.1    5001     0
+10.20.0.1    40001    10.20.1.1    5001     1
+10.20.0.1    40008    10.20.1.1    5001     2
+10.20.0.1    40009    10.20.1.1    5001     3</pre>
+</div>
+
+    <!-- ===================== PITFALLS ===================== -->
+    <h2 id="pitfalls">Common pitfalls</h2>
+    <ul>
+      <li><strong>A rule that validates, installs, and matches nothing.</strong> Spec without mask: the default mask covers fields you never set (both IPv4 addresses, both L4 ports). Pass explicit masks, or use testpmd&apos;s <code>is</code>.</li>
+      <li><strong>Host byte order in specs.</strong> <code>.hdr.dst_port = 5001</code> matches port 35091. Use <code>RTE_BE16()</code>/<code>RTE_BE32()</code> or <code>rte_cpu_to_be_*()</code>.</li>
+      <li><strong>"Validated, so it will work."</strong> Validate checks shape and current state; it is not required to check resources or other rules (a few PMDs do, returning <code>-EEXIST</code> on a collision). Always check <code>rte_flow_create()</code> for NULL and print <code>rte_errno</code> and <code>error.message</code>.</li>
+      <li><strong>Overlapping rules at the same priority.</strong> Undefined order; may differ between NICs and between restarts. Give overlapping rules different priorities.</li>
+      <li><strong>Rules in group 1 that never hit.</strong> Nothing reaches a non-zero group without a JUMP from group 0.</li>
+      <li><strong>Assuming a miss after a JUMP falls back to RSS.</strong> It is undefined and device-specific. End every non-zero group with a lowest-priority catch-all rule, or set its miss actions with <code>rte_flow_group_set_miss_actions()</code>.</li>
+      <li><strong>No fate action.</strong> COUNT or MARK alone is undefined behaviour. Add QUEUE, RSS, DROP, JUMP or PASSTHRU.</li>
+      <li><strong>Marks never appear in mbufs.</strong> Call <code>rte_eth_rx_metadata_negotiate()</code> with <code>RTE_ETH_RX_METADATA_USER_MARK</code> before <code>rte_eth_dev_configure()</code>, and test <code>RTE_MBUF_F_RX_FDIR_ID</code> before reading <code>hash.fdir.hi</code>.</li>
+      <li><strong>Rules gone after a port restart.</strong> Without <code>RTE_ETH_DEV_CAPA_FLOW_RULE_KEEP</code> the PMD may drop them; destroy before stop and re-create after start. The same for indirect actions and <code>FLOW_SHARED_OBJECT_KEEP</code>.</li>
+      <li><strong><code>rte_flow_configure()</code> fails with EINVAL.</strong> The port is already started; call it between <code>rte_eth_dev_configure()</code> and <code>rte_eth_dev_start()</code>.</li>
+      <li><strong>Transfer rule rejected with ATTR.</strong> <code>transfer = 1</code> together with <code>ingress = 1</code>; ethdev rejects the mix before the PMD sees it. Also create transfer rules on the proxy port.</li>
+      <li><strong>RSS level 2 on everything.</strong> Undefined for traffic that is not tunnelled; put the tunnel items in the pattern.</li>
+      <li><strong>Old code using DCB/VMDq on any PMD.</strong> 26.11 rejects the configure with <code>-EINVAL</code> where earlier releases ignored it; check <code>max_vmdq_pools</code> and <code>rte_eth_dev_get_dcb_info()</code> first.</li>
+    </ul>
+
+    <!-- ===================== CHECK ===================== -->
+    <h2 id="check">Check your understanding</h2>
+    <div class="quiz" data-quiz>
+      <div class="quiz-head">Five questions</div>
+      <div class="q" data-answer="1" data-explain="With mask NULL the default mask rte_flow_item_udp_mask applies, which covers src_port and dst_port. The spec&apos;s src_port is 0, so only packets from source port 0 match.">
+        <div class="q-text">A C rule has <code>{ .type = RTE_FLOW_ITEM_TYPE_UDP, .spec = &amp;u }</code> with <code>u.hdr.dst_port = RTE_BE16(53)</code> and no mask. Which packets match?</div>
+        <div class="q-opts">
+          <button class="q-opt">All UDP packets to port 53</button>
+          <button class="q-opt">Only UDP packets to port 53 from source port 0</button>
+          <button class="q-opt">All UDP packets (no mask means match anything)</button>
+        </div>
+      </div>
+      <div class="q" data-answer="2" data-explain="Validation looks at one rule against the device&apos;s capabilities and state. Here the PMD accepted the shape, but the resource it needs to install rules (the multiq qdisc) is missing, so create fails with ENOTSUP.">
+        <div class="q-text">On this VM, <code>rte_flow_validate()</code> returns 0 but <code>rte_flow_create()</code> for the same rule returns NULL. What does that tell you?</div>
+        <div class="q-opts">
+          <button class="q-opt">There is a bug in rte_flow; validate and create must agree</button>
+          <button class="q-opt">The rule conflicts with itself</button>
+          <button class="q-opt">The rule is well formed, but the device could not install it (here: a missing kernel qdisc)</button>
+        </div>
+      </div>
+      <div class="q" data-answer="1" data-explain="flow_offload.rst (Action: JUMP): when a packet is redirected to a group that has no matching rule, the behavior is undefined and up to the device. Some NICs drop it, some RSS it. Give group 1 a lowest-priority catch-all rule, or use rte_flow_group_set_miss_actions(), so the result is defined.">
+        <div class="q-text">Group 0 has <code>tcp -&gt; jump group 1</code>; group 1 has only <code>tcp dst is 80 -&gt; queue 2</code>. Where does a TCP packet to port 22 go (no isolate mode)?</div>
+        <div class="q-opts">
+          <button class="q-opt">It is a miss, so the port&apos;s RSS always picks a queue</button>
+          <button class="q-opt">Undefined: a miss after a JUMP is device-specific, unless group 1 has a catch-all rule or miss actions</button>
+          <button class="q-opt">Queue 2</button>
+        </div>
+      </div>
+      <div class="q" data-answer="1" data-explain="PORT_REPRESENTOR(1) delivers to ethdev port 1 itself, i.e. to the application. REPRESENTED_PORT(1) would deliver to the entity port 1 represents (the VM).">
+        <div class="q-text">Port 1 is the representor of VF0. A transfer rule ends with action <code>PORT_REPRESENTOR { port_id = 1 }</code>. Where does a matching packet go?</div>
+        <div class="q-opts">
+          <button class="q-opt">To the VM that owns VF0</button>
+          <button class="q-opt">To the DPDK application, received on port 1</button>
+          <button class="q-opt">Out on the wire</button>
+        </div>
+      </div>
+      <div class="q" data-answer="2" data-explain="The indirect handle is shared: one update changes the action for every rule that references it, and one query returns the sum.">
+        <div class="q-text">Why use an indirect COUNT/RSS action instead of a COUNT/RSS in each rule?</div>
+        <div class="q-opts">
+          <button class="q-opt">Indirect actions are faster to match</button>
+          <button class="q-opt">Only indirect actions can be queried</button>
+          <button class="q-opt">One object serves many rules: one query for all of them, and one update re-points all of them</button>
+        </div>
+      </div>
+      <div class="controls"><button class="btn small quiz-reset" type="button">Reset</button></div>
+    </div>
+
+    <!-- ===================== EXERCISES ===================== -->
+    <h2 id="exercises">Exercises</h2>
+    <div class="exercise">
+      <div class="box-title">Exercise 1 <span class="tag easy">easy</span></div>
+      <p>Write a program that lists which pattern items net_tap accepts: for ETH, VLAN, IPV4, IPV6, ARP_ETH_IPV4, MPLS, UDP, TCP, SCTP, ICMP, GRE, ESP, VXLAN, GENEVE, GTPU and MARK, build the shortest sensible stack ending in that item, validate it with a DROP action, and print the default mask of each item with <code>RTE_FLOW_CONV_OP_ITEM_DEFAULT_MASK_PTR</code>.</p>
+      <details><summary>Hint</summary><p>Copy <code>dump_item_info()</code> from <code>flow_validate.c</code>. L4 items need <code>ETH / IPV4</code> in front of them, tunnels <code>ETH / IPV4 / UDP</code>. Use <code>RTE_FLOW_CONV_OP_ITEM_NAME_PTR</code> for the names.</p></details>
+      <details><summary>Solution</summary><p><code>code/solutions/tap_items.c</code>. Captured output:</p>
+      <div class="terminal" data-copy>
+  <div class="term-bar"><span class="title">code/expected_output.txt (section 8)</span></div>
+<pre><span class="prompt">$ </span><span class="cmd">./tap_items -l 0 --no-pci --no-huge -m 128 --file-prefix=ch20-items --vdev=net_tap0,iface=ch20tap7</span>
+item           pattern                tap verdict / default mask
+<span class="ok">ETH            ETH                    ACCEPTED  ffffffffffffffffffffffff................</span>
+<span class="ok">VLAN           ETH/VLAN               ACCEPTED  0fff............</span>
+<span class="ok">IPV4           ETH/IPV4               ACCEPTED  ........................ffffffffffffffff</span>
+<span class="ok">IPV6           ETH/IPV6               ACCEPTED  ................ffffffffffffffffffffffffffffffff...</span>
+<span class="err">ARP_ETH_IPV4   ETH/ARP_ETH_IPV4       rejected  ................ffffffffffffffffffffffffffffffff...</span>
+<span class="err">MPLS           ETH/MPLS               rejected  fffff0..</span>
+<span class="ok">UDP            ETH/IPV4/UDP           ACCEPTED  ffffffff........</span>
+<span class="ok">TCP            ETH/IPV4/TCP           ACCEPTED  ffffffff................................</span>
+<span class="err">SCTP           ETH/IPV4/SCTP          rejected  ffffffff................</span>
+<span class="err">ICMP           ETH/IPV4/ICMP          rejected  ffff............</span>
+<span class="err">GRE            ETH/IPV4/GRE           rejected  ....ffff</span>
+<span class="err">ESP            ETH/IPV4/ESP           rejected  ffffffff........</span>
+<span class="err">VXLAN          ETH/IPV4/UDP/VXLAN     rejected  ........ffffff..</span>
+<span class="err">GENEVE         ETH/IPV4/UDP/GENEVE    rejected  ........ffffff..</span>
+<span class="err">GTPU           ETH/IPV4/UDP/GTPU      rejected  ........ffffffff</span>
+<span class="err">MARK           MARK                   rejected  ffffffff</span></pre>
+</div>
+      </details>
+    </div>
+    <div class="exercise">
+      <div class="box-title">Exercise 2 <span class="tag medium">medium</span></div>
+      <p>The rule table of <code>flow_steer_sw</code> already contains a rule that MARKs packets to UDP port 4789 with id 4789. Step 1 validates and creates the same rule without its leading COUNT and shows the real errors tap returns for it: validate rejects <code>actions[0]</code> = MARK, create fails earlier on the missing qdisc. (In the rule table itself tap stops at COUNT, <code>actions[0]</code>, before it ever looks at MARK.) Implement the MARK action in the software matcher (replace the stub <code>sw_mark()</code>) so that the mark appears in the mbuf where a NIC would put it, and check it in the per-queue listing.</p>
+      <details><summary>Hint</summary><p>Two mbuf changes: <code>hash.fdir.hi</code> and two <code>ol_flags</code> bits. The listing code already tests <code>RTE_MBUF_F_RX_FDIR_ID</code>.</p></details>
+      <details><summary>Solution</summary><p><code>code/solutions/flow_steer_mark.c</code> (shown in section 7). It defines <code>SW_MARK_IMPLEMENTED</code> and its own <code>sw_mark()</code>, then includes the unchanged program.</p></details>
+    </div>
+    <div class="exercise">
+      <div class="box-title">Exercise 3 <span class="tag medium">medium</span></div>
+      <p>Show with testpmd that validation does not detect overlapping rules: validate <code>eth / ipv4 / tcp</code> &rarr; queue 1 and <code>eth / ipv4 / tcp dst is 80</code> &rarr; queue 0, both at priority 1. Then explain which queue a TCP/80 packet would reach on a real NIC, and fix the rule set so the answer is defined. Try the same with the "same-priority overlap" preset of the rule builder.</p>
+      <details><summary>Hint</summary><p>The two lines are already in <code>flow_cmds.txt</code>; both print "Flow rule validated". Give the more specific rule the smaller priority number.</p></details>
+    </div>
+    <div class="exercise">
+      <div class="box-title">Exercise 4 <span class="tag stretch">stretch</span></div>
+      <p>Sketch, in code with comments, the template API calls needed to insert one million "IPv4 dst + UDP dst &rarr; queue" rules on a real NIC: resources, templates, table, the data-path loop with push batching, and how you match completions to rules.</p>
+      <details><summary>Solution</summary><p><code>code/solutions/template_sketch.c</code> (section 10). It compiles and runs; on this VM it stops at <code>rte_flow_info_get()</code>.</p></details>
+    </div>
+
+    <!-- ===================== SUMMARY ===================== -->
+    <section class="summary-box">
+      <div class="box-title">Summary</div>
+      <ul>
+        <li>A rule is attr (group, priority, ingress/egress/transfer) + pattern items (spec/last/mask, outermost first, END-terminated) + actions (one fate, END-terminated). Values are in network byte order.</li>
+        <li>A spec without a mask uses the item&apos;s default mask, which often covers more fields than you set. 26.11&apos;s <code>rte_flow_conv(RTE_FLOW_CONV_OP_ITEM_DEFAULT_MASK_PTR / _ITEM_SIZE)</code> shows it.</li>
+        <li><code>struct rte_flow_error</code> gives the type, a message, and a <code>cause</code> pointer into your own arrays. Validate checks one rule&apos;s shape; create can still fail.</li>
+        <li>Group 0 is always searched, others only through JUMP; same-priority overlaps are undefined; PASSTHRU continues; group-0 misses get port RSS, or nothing in isolate mode; a miss after a JUMP is undefined, so give every non-zero group a catch-all rule (or <code>rte_flow_group_set_miss_actions()</code>).</li>
+        <li>MARK puts an id in <code>hash.fdir.hi</code> (negotiate Rx metadata first). The RSS action spreads one class of traffic, and <code>level</code> chooses outer or inner headers of tunnels.</li>
+        <li>Indirect actions share one object between many rules; the template/async API moves validation to setup time and inserts rules through per-lcore flow queues with push/pull.</li>
+        <li>DCB and VMDq still exist, but 26.11 rejects them on PMDs that cannot do them.</li>
+        <li>Representor ports are the application&apos;s handles on e-switch ports; transfer rules move traffic between them in hardware; REPRESENTED_PORT means "the entity behind the port", PORT_REPRESENTOR means "the ethdev port itself".</li>
+        <li>On a VM without a capable NIC: validate on tap, capture the real errors, and test rule logic with the same arrays in software.</li>
+      </ul>
+    </section>
+
+    <section class="references">
+      <h2 id="references">References</h2>
+      <ol>
+        <li>Generic flow API guide: rule model, items, actions, isolate mode, templates, errors <span class="src-path">doc/guides/prog_guide/ethdev/flow_offload.rst</span></li>
+        <li>Switch representation, representor devargs, transfer rules <span class="src-path">doc/guides/prog_guide/ethdev/switch_representation.rst</span></li>
+        <li>Flow API header (structures, error types, conv ops, template/async calls) <span class="src-path">lib/ethdev/rte_flow.h</span> and implementation <span class="src-path">lib/ethdev/rte_flow.c</span></li>
+        <li>Rx metadata negotiation, representor info, DCB info, switch_info <span class="src-path">lib/ethdev/rte_ethdev.h</span>; 26.11 configure validation in <span class="src-path">lib/ethdev/rte_ethdev.c</span></li>
+        <li>Release notes: conv ops, stable flow API, DCB/VMDq validation <span class="src-path">doc/guides/rel_notes/release_26_11.rst</span></li>
+        <li>The tap PMD and its TC-based flow engine <span class="src-path">doc/guides/nics/tap.rst</span>, <span class="src-path">drivers/net/tap/tap_flow.c</span></li>
+        <li>testpmd flow command syntax <span class="src-path">doc/guides/testpmd_app_ug/testpmd_funcs.rst</span>; parser <span class="src-path">app/test-pmd/cmdline_flow.c</span></li>
+        <li>Sample application with sync and template modes <span class="src-path">examples/flow_filtering/</span> (<span class="src-path">doc/guides/sample_app_ug/flow_filtering.rst</span>)</li>
+        <li>Rule insertion benchmark <span class="src-path">app/test-flow-perf/</span>, <span class="src-path">doc/guides/tools/flow-perf.rst</span></li>
+        <li>RSS flow finder <span class="src-path">usertools/dpdk-rss-flows.py</span>; Toeplitz helpers <span class="src-path">lib/hash/rte_thash.h</span></li>
+        <li>Legacy multi-queue modes <span class="src-path">examples/vmdq/main.c</span>, <span class="src-path">examples/vmdq_dcb/main.c</span></li>
+        <li>Internal pattern-parser helper for PMDs (new in 26.11) <span class="src-path">doc/guides/prog_guide/ethdev/flow_graph.rst</span></li>
+        <li>Course plan, chapter 20 section <span class="src-path">PLAN.md</span> (course root)</li>
+      </ol>
+    </section>
+
+    <nav class="chapter-nav" aria-label="Chapter navigation">
+      <a class="prev" href="../19-offloads-gso-gro-frag/index.html"><span class="dir">&larr; Previous</span><span class="ttl">19 &middot; Offloads, Timestamps and Packet Transforms</span></a>
+      <a class="index" href="../../index.html">Course index</a>
+      <a class="next" href="../21-qos-meter-sched/index.html"><span class="dir">Next &rarr;</span><span class="ttl">21 &middot; QoS: Metering, Policing and Scheduling</span></a>
+    </nav>
+  </main>
+</div>
+<footer class="site-footer">DPDK from Zero to Expert: Building Fast Packet Processing in User Space &middot; DPDK 26.11</footer>
+
+<script src="../../assets/course.js"></script>
+<script src="chapter20.js"></script>
+</body>
+</html>

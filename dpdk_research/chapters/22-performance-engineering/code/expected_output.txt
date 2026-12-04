@@ -1,0 +1,615 @@
+=== 0. Machine ===
+CPU(s): 4
+Model name: Intel(R) Xeon(R) Processor
+Hypervisor vendor: KVM
+L1d cache: 192 KiB (4 instances)
+L2 cache: 8 MiB (4 instances)
+L3 cache: 480 MiB (1 instance)
+
+=== 1. Struct layout (gdb ptype /o; pahole is not installed) ===
+$ make ptype
+/* offset      |    size */  type = struct flow_mixed {
+/*      0      |       8 */    uint64_t pkts;
+/*      8      |      40 */    char descr[40];
+/*     48      |       8 */    uint64_t created_tsc;
+/*     56      |       4 */    uint32_t owner_id;
+/*     60      |       4 */    uint32_t flags;
+/*     64      |       8 */    uint64_t bytes;
+/*     72      |      32 */    uint64_t dbg_counters[4];
+/*    104      |       8 */    uint64_t dbg_last;
+/*    112      |       4 */    uint32_t next_hop;
+/*    116      |       4 */    uint32_t pad;
+/*    120      |       8 */    uint64_t last_seen;
+
+                               /* total size (bytes):  128 */
+                             }
+/* offset      |    size */  type = struct flow_hot {
+/*      0      |       8 */    uint64_t pkts;
+/*      8      |       8 */    uint64_t bytes;
+/*     16      |       8 */    uint64_t last_seen;
+/*     24      |       4 */    uint32_t next_hop;
+/*     28      |       4 */    uint32_t flags;
+/*     32      |      32 */    uint64_t dbg_counters[4];
+/*     64      |      40 */    char descr[40];
+/*    104      |       8 */    uint64_t created_tsc;
+/*    112      |       4 */    uint32_t owner_id;
+/*    116      |       4 */    uint32_t pad;
+/*    120      |       8 */    uint64_t dbg_last;
+
+                               /* total size (bytes):  128 */
+                             }
+
+$ ./layout_lab -l 0 --no-pci --no-huge -m 512 --file-prefix=ch22-lay
+layout_lab: TSC 2.700 GHz, RTE_CACHE_LINE_SIZE=64, sizeof(flow_mixed)=128 sizeof(flow_hot)=128
+hot fields: mixed at offsets 0,60,64,112,120  hot at 0,8,16,24,28
+
+16384 flows, records 2560 KB per layout, 2097152 lookups per run
+  loop         layout       cyc/pkt      min      max   (median)
+  hash+update  flow_mixed      47.9     45.5     64.2     17.7 ns
+  hash+update  flow_hot        41.6     38.4     42.5     15.4 ns
+  update only  flow_mixed       9.1      8.1     12.5      3.4 ns
+  update only  flow_hot         6.3      6.0      9.0      2.3 ns
+
+1048576 flows, records 163840 KB per layout, 2097152 lookups per run
+  loop         layout       cyc/pkt      min      max   (median)
+  hash+update  flow_mixed     111.3    107.6    127.0     41.2 ns
+  hash+update  flow_hot       104.0    100.0    105.5     38.5 ns
+  update only  flow_mixed      31.6     31.0     35.1     11.7 ns
+  update only  flow_hot        26.8     26.4     27.3      9.9 ns
+
+Working-set sweep: random dependent loads, 64 B lines, 4 KB pages (--no-huge)
+        size   ns/load      min      max   (bar: log scale)
+       32 KB      1.58     1.57     1.64   #####
+       64 KB      4.46     4.45     4.50   #################
+      128 KB      4.48     4.46     4.53   #################
+      256 KB      4.47     4.47     4.54   #################
+      512 KB      4.91     4.89     4.94   ##################
+        1 MB      5.86     5.77     6.55   ####################
+        2 MB     19.32    18.89    19.78   ##################################
+        4 MB     34.10    33.76    34.34   ########################################
+        8 MB     35.63    35.53    35.74   #########################################
+       16 MB     39.19    39.19    40.09   ##########################################
+       32 MB     46.90    44.22    86.06   ############################################
+       64 MB    142.44    71.60   150.99   #########################################################
+      128 MB    140.15   124.65   150.62   #########################################################
+      256 MB    162.55   151.16   173.32   ##########################################################
+
+=== 2. Prefetch distance: 4 KB pages vs 2 MB hugepages, interleaved ===
+$ ./prefetch_lab -l 0 --no-pci --no-huge -m 256 --file-prefix=ch22-pf -- --mb 64
+prefetch_lab: table 64 MB (1048576 lines), 2097152 random reads, work=8 dependent steps, pages: 4 KB (--no-huge)
+ distance   cyc/elem      min      max    vs d=0  (median of 5)
+        0       70.6     68.4     87.7     1.00x  #################
+        1       66.6     62.4     68.4     1.06x  ################
+        2       55.1     53.3     56.3     1.28x  #############
+        4       32.0     29.5     39.8     2.21x  #######
+        8       20.0     17.0     24.2     3.53x  ####
+       12       17.8     16.0     20.8     3.96x  ####
+       16       16.1     15.7     17.0     4.38x  ####
+       24       14.6     14.4     15.1     4.85x  ###
+       32       14.1     13.9     14.4     5.03x  ###
+       64       14.1     14.0     15.1     5.01x  ###
+      256       14.9     14.8     15.0     4.75x  ###
+     1024       19.5     19.4     19.7     3.63x  ####
+     4096       22.6     22.5     22.9     3.12x  #####
+    16384       39.6     38.6     40.8     1.78x  #########
+    65536       44.5     43.6     44.8     1.59x  ###########
+best distance 32: 14.1 cycles/elem (5.03x faster than no prefetch)
+
+prefetch flavours at distance 32:
+  rte_prefetch0              14.1 cyc/elem (min 13.9, max 14.3)
+  rte_prefetch1              14.3 cyc/elem (min 14.1, max 14.6)
+  rte_prefetch2              14.1 cyc/elem (min 14.0, max 14.6)
+  prefetch_non_temporal      32.4 cyc/elem (min 32.0, max 34.2)
+
+$ ./prefetch_lab -l 0 --no-pci -m 128 --file-prefix=ch22-pf2 -- --mb 64
+prefetch_lab: table 64 MB (1048576 lines), 2097152 random reads, work=8 dependent steps, pages: hugepages (2 MB)
+ distance   cyc/elem      min      max    vs d=0  (median of 5)
+        0       46.7     46.1     68.6     1.00x  ###########
+        1       46.1     42.0     47.1     1.01x  ###########
+        2       34.4     30.1     37.6     1.36x  ########
+        4       31.7     28.2     34.8     1.47x  #######
+        8       21.9     16.6     25.0     2.13x  #####
+       12       14.8     12.6     16.9     3.15x  ###
+       16       13.6     12.9     14.5     3.43x  ###
+       24       12.2     11.8     12.6     3.82x  ###
+       32       11.5     11.2     11.9     4.06x  ##
+       64       11.4     11.3     11.5     4.09x  ##
+      256       11.6     11.4     11.9     4.03x  ##
+     1024       12.7     12.6     12.8     3.67x  ###
+     4096       13.7     13.6     14.4     3.42x  ###
+    16384       29.5     29.4     30.0     1.58x  #######
+    65536       35.1     34.7     35.9     1.33x  ########
+best distance 64: 11.4 cycles/elem (4.09x faster than no prefetch)
+
+prefetch flavours at distance 64:
+  rte_prefetch0              11.4 cyc/elem (min 11.2, max 11.8)
+  rte_prefetch1              12.5 cyc/elem (min 12.5, max 12.6)
+  rte_prefetch2              11.9 cyc/elem (min 11.8, max 12.2)
+  prefetch_non_temporal      30.5 cyc/elem (min 30.2, max 30.8)
+
+$ ./prefetch_lab -l 0 --no-pci -m 128 --file-prefix=ch22-pf2 -- --mb 64
+prefetch_lab: table 64 MB (1048576 lines), 2097152 random reads, work=8 dependent steps, pages: hugepages (2 MB)
+ distance   cyc/elem      min      max    vs d=0  (median of 5)
+        0       42.3     41.7     70.5     1.00x  ##########
+        1       38.2     32.0     43.7     1.10x  #########
+        2       30.3     29.1     37.4     1.39x  #######
+        4       26.6     24.3     27.7     1.59x  ######
+        8       15.4     13.2     18.7     2.75x  ###
+       12       12.0     11.8     12.3     3.51x  ###
+       16       11.7     11.4     12.4     3.62x  ##
+       24       11.6     11.3     11.9     3.65x  ##
+       32       11.4     11.3     11.7     3.70x  ##
+       64       11.2     11.2     11.3     3.77x  ##
+      256       11.5     11.3     11.6     3.69x  ##
+     1024       12.5     12.4     12.6     3.39x  ###
+     4096       13.4     13.3     13.9     3.15x  ###
+    16384       29.0     28.7     29.4     1.46x  #######
+    65536       34.6     34.0     35.5     1.22x  ########
+best distance 64: 11.2 cycles/elem (3.77x faster than no prefetch)
+
+prefetch flavours at distance 64:
+  rte_prefetch0              11.2 cyc/elem (min 11.1, max 11.4)
+  rte_prefetch1              12.4 cyc/elem (min 12.3, max 13.0)
+  rte_prefetch2              11.9 cyc/elem (min 11.7, max 11.9)
+  prefetch_non_temporal      30.9 cyc/elem (min 30.5, max 30.9)
+
+$ ./prefetch_lab -l 0 --no-pci --no-huge -m 256 --file-prefix=ch22-pf -- --mb 64
+prefetch_lab: table 64 MB (1048576 lines), 2097152 random reads, work=8 dependent steps, pages: 4 KB (--no-huge)
+ distance   cyc/elem      min      max    vs d=0  (median of 5)
+        0       60.8     58.4     72.2     1.00x  ###############
+        1       49.2     46.4     51.7     1.24x  ############
+        2       40.5     33.8     44.0     1.50x  ##########
+        4       33.2     28.1     37.0     1.83x  ########
+        8       26.1     25.1     27.2     2.33x  ######
+       12       18.7     18.2     22.5     3.25x  ####
+       16       16.4     15.7     20.2     3.71x  ####
+       24       16.0     15.6     16.5     3.81x  ###
+       32       14.2     14.1     14.7     4.28x  ###
+       64       14.0     14.0     14.2     4.34x  ###
+      256       15.0     14.7     15.4     4.06x  ###
+     1024       19.5     19.4     19.5     3.12x  ####
+     4096       22.9     22.6     23.2     2.65x  #####
+    16384       39.5     39.0     40.1     1.54x  #########
+    65536       45.2     44.5     46.1     1.34x  ###########
+best distance 64: 14.0 cycles/elem (4.34x faster than no prefetch)
+
+prefetch flavours at distance 64:
+  rte_prefetch0              14.2 cyc/elem (min 14.0, max 14.7)
+  rte_prefetch1              14.5 cyc/elem (min 14.4, max 14.7)
+  rte_prefetch2              14.3 cyc/elem (min 14.3, max 14.4)
+  prefetch_non_temporal      33.5 cyc/elem (min 32.3, max 38.7)
+
+Summary of the 4 runs (cycles/elem, median of 5 within each run):
+  run  pages     d=0 [min-max]         best d     d=4096    d=16384
+  1    4K     70.6 [68.4-87.7]    14.1 (d=32)       22.6       39.6
+  2    2M     46.7 [46.1-68.6]    11.4 (d=64)       13.7       29.5
+  3    2M     42.3 [41.7-70.5]    11.2 (d=64)       13.4       29.0
+  4    4K     60.8 [58.4-72.2]    14.0 (d=64)       22.9       39.5
+
+=== 3. Branch hints, application SIMD and rte_memcpy ===
+$ ./branch_simd_lab -l 0 --no-pci --no-huge -m 64 --file-prefix=ch22-simd
+branch_simd_lab: TSC 2.700 GHz, compiled with gcc 13.3
+
+== Part A: branch hints (cycles per packet, median of 5 [min-max]) ==
+input                                 no hint      likely(small)    unlikely(small)
+99% small, random order       1.73 [ 1.69- 1.94]    1.89 [ 1.62- 1.95]    1.75 [ 1.62- 1.88]
+50/50, random order          11.92 [11.87-12.19]   11.69 [11.65-11.71]   11.68 [11.65-12.04]
+50/50, sorted                 1.70 [ 1.51- 1.92]    1.56 [ 1.54- 2.37]    1.56 [ 1.52- 1.61]
+
+== Part B: IPv4 header checksum of 4096 headers (64 B apart) ==
+rte_vect_get_max_simd_bitwidth() = 256; CPU flags: SSE4.1=1 AVX2=1 AVX512F=1
+path                            cyc/hdr      min      max  check    allowed?
+scalar (rte_ipv4_cksum)            7.20     7.16     9.27  ok       yes
+SSE4.1, 4 hdr/iter                 3.47     3.45     3.55  ok       yes
+AVX2, 8 hdr/iter (gather)          2.29     2.28     2.41  ok       yes  <= selected
+AVX-512F, 16 hdr/iter              2.08     2.03     2.19  ok       no (above max SIMD width)
+selected path: AVX2, 8 hdr/iter (gather)
+
+== Part C: rte_memcpy vs memcpy (cycles per copy, median of 5; L1-resident buffers) ==
+build: __AVX2__=1 __AVX512F__=1 RTE_MEMCPY_AVX512=0 -> rte_memcpy uses the AVX2 path
+destination 64-byte aligned
+ bytes          memcpy const      rte_memcpy const            memcpy var        rte_memcpy var
+    16     0.7 [  0.7-  0.7]     0.7 [  0.7-  0.7]     2.3 [  2.3-  2.4]     0.7 [  0.7-  0.7]
+    32     0.7 [  0.7-  0.7]     0.7 [  0.7-  0.7]     2.3 [  2.3-  2.4]     0.7 [  0.7-  0.7]
+    64     0.8 [  0.8-  0.8]     0.7 [  0.7-  0.7]     2.4 [  2.4-  2.4]     0.8 [  0.8-  0.8]
+   128     1.7 [  1.6-  1.7]     1.7 [  1.6-  1.7]     2.4 [  2.4-  2.4]     2.3 [  2.3-  2.3]
+   256     3.1 [  3.1-  3.1]     3.6 [  3.6-  3.6]     3.9 [  3.9-  4.5]     4.0 [  3.9-  4.0]
+   512     5.7 [  5.7- 16.7]     7.1 [  7.1-  9.3]     6.4 [  6.4-  6.4]     7.5 [  7.5-  7.5]
+  1024    12.8 [ 12.8- 14.9]    13.5 [ 13.5- 13.9]    13.8 [ 13.1- 15.5]    19.2 [ 19.1- 21.7]
+  4096    54.7 [ 46.9- 64.2]    87.8 [ 84.8-126.4]    47.8 [ 45.7- 54.1]    78.7 [ 76.4- 79.8]
+destination UNALIGNED (dst+1)
+ bytes          memcpy const      rte_memcpy const            memcpy var        rte_memcpy var
+    16     0.7 [  0.7-  0.7]     0.7 [  0.7-  0.7]     2.4 [  2.4-  2.4]     0.7 [  0.7-  0.7]
+    32     0.7 [  0.7-  0.7]     0.7 [  0.7-  0.7]     2.3 [  2.3-  4.2]     0.7 [  0.7-  0.7]
+    64     2.1 [  2.1-  2.1]     2.1 [  2.1-  2.1]     3.5 [  3.5-  4.1]     2.1 [  2.1-  2.1]
+   128     4.2 [  4.2-  4.2]     4.2 [  4.2-  4.2]     3.5 [  3.5-  5.5]     4.2 [  4.2-  4.2]
+   256     8.3 [  8.3-  8.9]     8.3 [  8.3- 10.3]     6.2 [  6.2-  6.2]     8.3 [  8.3-  8.3]
+   512    34.5 [ 32.5- 58.1]    21.4 [ 20.8- 22.7]    34.6 [ 34.6- 36.5]    21.6 [ 21.5- 23.9]
+  1024    19.3 [ 19.3- 19.3]    24.2 [ 24.1- 26.4]    21.4 [ 21.4- 21.8]    26.6 [ 25.4- 27.4]
+  4096    58.9 [ 58.8- 61.7]    81.4 [ 78.9- 85.0]    60.8 [ 58.8- 61.6]    82.8 [ 81.1- 86.9]
+
+$ ./branch_simd_lab -l 0 --no-pci --no-huge -m 64 --file-prefix=ch22-simd --force-max-simd-bitwidth=512 -- --part B
+branch_simd_lab: TSC 2.700 GHz, compiled with gcc 13.3
+
+== Part B: IPv4 header checksum of 4096 headers (64 B apart) ==
+rte_vect_get_max_simd_bitwidth() = 512; CPU flags: SSE4.1=1 AVX2=1 AVX512F=1
+path                            cyc/hdr      min      max  check    allowed?
+scalar (rte_ipv4_cksum)            7.16     7.10     8.67  ok       yes
+SSE4.1, 4 hdr/iter                 5.76     3.44     7.41  ok       yes
+AVX2, 8 hdr/iter (gather)          2.31     2.24     2.39  ok       yes
+AVX-512F, 16 hdr/iter              2.09     2.03     2.15  ok       yes  <= selected
+selected path: AVX-512F, 16 hdr/iter
+
+$ ./branch_simd_lab -l 0 --no-pci --no-huge -m 64 --file-prefix=ch22-simd --force-max-simd-bitwidth=128 -- --part B
+branch_simd_lab: TSC 2.700 GHz, compiled with gcc 13.3
+
+== Part B: IPv4 header checksum of 4096 headers (64 B apart) ==
+rte_vect_get_max_simd_bitwidth() = 128; CPU flags: SSE4.1=1 AVX2=1 AVX512F=1
+path                            cyc/hdr      min      max  check    allowed?
+scalar (rte_ipv4_cksum)            7.10     7.05     7.32  ok       yes
+SSE4.1, 4 hdr/iter                 3.46     3.45     3.52  ok       yes  <= selected
+AVX2, 8 hdr/iter (gather)          2.30     2.24     2.31  ok       no (above max SIMD width)
+AVX-512F, 16 hdr/iter              2.08     2.04     2.10  ok       no (above max SIMD width)
+selected path: SSE4.1, 4 hdr/iter
+
+=== 4. Burst size with testpmd --record-core-cycles (+ chapter 8 data) ===
+$ ./burst_sweep.sh
+testpmd io forwarding, net_null0 <-> net_null1, 1 forwarding lcore, 3s x 5 runs per burst
+ burst  cyc/pkt med      min      max     Mpps/core*
+     1       124.99   124.28   125.80           21.6
+     4        42.83    42.17    43.56           63.0
+     8        29.31    29.07    29.81           92.1
+    16        26.65    25.99    28.26          101.3
+    32        28.67    25.98    30.26           94.2
+    64        30.18    28.43    31.42           89.5
+   128        30.83    30.39    31.42           87.6
+* Mpps/core = clock MHz / (cycles per packet): what one fully busy core could do.
+  testpmd divides busy cycles by RECEIVED packets in io mode: one packet = one rx + one tx.
+
+--record-burst-stats at burst 32 (last forward statistics block):
+  port 0
+  RX-bursts : 4911383 [0% of 0 pkts + 100% of 32 pkts]
+  TX-bursts : 4911383 [0% of 0 pkts + 100% of 32 pkts]
+  port 1
+  RX-bursts : 4911383 [0% of 0 pkts + 100% of 32 pkts]
+  TX-bursts : 4911383 [0% of 0 pkts + 100% of 32 pkts]
+
+Side by side with chapter 8's burst_sweep.c (cycles per packet, median of 5;
+read from 08-ethdev-first-port/code/expected_output.txt, so it follows that file):
+ burst  ch8 burst_sweep.c        ch22 testpmd io
+     1              46.82                 124.99
+     2              34.09                      -
+     4              21.42                  42.83
+     8              18.37                  29.31
+    16              23.12                  26.65
+    32              27.18                  28.67
+    64              28.58                  30.18
+   128              30.06                  30.83
+
+=== 5. Rx interrupts on net_tap (sender: tap_sender.py) ===
+$ ./rx_intr -l 0 --no-pci --no-huge -m 128 --file-prefix=ch22-intr --vdev=net_tap0,iface=ch22tap1 -- --seconds 4 --busy
+rx_intr: mode=busy-poll, re-poll=yes, empty polls before sleep=64, gap=0 us, epoll timeout=100 ms, 4 s
+packets 60 (probes 60)  polls 249305277  empty polls 249305257
+latency send->rx: avg 48.9 us, max 135.5 us
+CPU time 4.00 s over 4.00 s wall = 100.1% of one CPU (includes ~0.1 s of EAL start-up)
+port stats: ipackets 60 ierrors 0 imissed 0 rx_nombuf 0
+tap_sender: sent 60 frames to ch22tap1 (15 bursts of 4, every 200 ms)
+
+$ ./rx_intr -l 0 --no-pci --no-huge -m 128 --file-prefix=ch22-intr --vdev=net_tap0,iface=ch22tap1 -- --seconds 4
+rx_intr: mode=interrupt, re-poll=yes, empty polls before sleep=64, gap=0 us, epoll timeout=100 ms, 4 s
+packets 60 (probes 60)  polls 2706  empty polls 2624
+arms 41  re-poll hits 0  wakeups 15  timeouts 26  empty wakeups 26
+latency send->rx: avg 67.0 us, max 124.6 us
+CPU time 0.02 s over 4.05 s wall = 0.4% of one CPU (includes ~0.1 s of EAL start-up)
+port stats: ipackets 60 ierrors 0 imissed 0 rx_nombuf 0
+EAL: Some interrupt handle is leaking an event FD: 15 (index 0)
+tap_sender: sent 60 frames to ch22tap1 (15 bursts of 4, every 200 ms)
+
+--- widen the race window on purpose: 30 ms gap before arming, a packet every 20 ms
+$ ./rx_intr -l 0 --no-pci --no-huge -m 128 --file-prefix=ch22-intr --vdev=net_tap0,iface=ch22tap1 -- --seconds 4 --gap-us 30000
+rx_intr: mode=interrupt, re-poll=yes, empty polls before sleep=64, gap=30000 us, epoll timeout=100 ms, 4 s
+packets 100 (probes 100)  polls 5411  empty polls 5312
+arms 83  re-poll hits 67  wakeups 1  timeouts 15  empty wakeups 15
+latency send->rx: avg 15975.1 us, max 29953.8 us
+CPU time 2.49 s over 4.05 s wall = 61.6% of one CPU (includes ~0.1 s of EAL start-up)
+port stats: ipackets 100 ierrors 0 imissed 0 rx_nombuf 0
+EAL: Some interrupt handle is leaking an event FD: 16 (index 0)
+tap_sender: sent 100 frames to ch22tap1 (100 bursts of 1, every 20 ms)
+
+$ ./rx_intr -l 0 --no-pci --no-huge -m 128 --file-prefix=ch22-intr --vdev=net_tap0,iface=ch22tap1 -- --seconds 4 --gap-us 30000 --no-repoll
+rx_intr: mode=interrupt, re-poll=NO, empty polls before sleep=64, gap=30000 us, epoll timeout=100 ms, 4 s
+packets 100 (probes 100)  polls 5395  empty polls 5312
+arms 83  re-poll hits 0  wakeups 68  timeouts 15  empty wakeups 15
+latency send->rx: avg 15545.6 us, max 29785.4 us
+CPU time 2.46 s over 4.05 s wall = 60.7% of one CPU (includes ~0.1 s of EAL start-up)
+port stats: ipackets 100 ierrors 0 imissed 0 rx_nombuf 0
+EAL: Some interrupt handle is leaking an event FD: 16 (index 0)
+tap_sender: sent 100 frames to ch22tap1 (100 bursts of 1, every 20 ms)
+
+=== 6. Power API probe ===
+$ ./power_probe -l 0-1 --no-pci --no-huge -m 128 --file-prefix=ch22-pp --vdev=net_ring0
+1. Per-lcore frequency (lib/power/rte_power_cpufreq.h)
+  /sys/devices/system/cpu/cpu1/cpufreq exists: NO
+  cpufreq drivers registered in this binary: NONE (drivers/power/* not built in this DPDK)
+  rte_power_check_env_supported(ACPI_CPUFREQ)          ->    0 OK                     no driver (and no sysfs)
+  rte_power_check_env_supported(KVM_VM)                ->    0 OK                     no driver (and no sysfs)
+  rte_power_check_env_supported(PSTATE_CPUFREQ)        ->    0 OK                     no driver (and no sysfs)
+  rte_power_check_env_supported(CPPC_CPUFREQ)          ->    0 OK                     no driver (and no sysfs)
+  rte_power_check_env_supported(AMD_PSTATE_CPUFREQ)    ->    0 OK                     no driver (and no sysfs)
+POWER: Env isn't set yet!
+POWER: Unable to set Power Management Environment for lcore 1
+  rte_power_init(1)  (auto-detect env)                 ->   -1 failed (plain -1)      no env could be initialised
+  rte_power_freq_up(1)                                    skipped: init failed, the call would SIGSEGV
+2. Uncore frequency (lib/power/rte_power_uncore.h)
+  uncore drivers registered: NONE;  /sys/devices/system/cpu/intel_uncore_frequency exists: NO
+POWER: Probe uncore driver failed, ret = -19
+  rte_power_set_uncore_env(AUTO_DETECT)                ->  -19 No such device         no uncore driver to probe
+POWER: Please set uncore environment first.
+  rte_power_uncore_init(pkg 0, die 0)                  ->   -1 failed (plain -1)      no uncore env was set
+3. PM QoS resume latency (lib/power/rte_power_qos.h)
+  rte_power_qos_get_cpu_resume_latency(1)              -> 2147483647 OK                     us (INT32_MAX = no constraint)
+  rte_power_qos_set_cpu_resume_latency(1, 0)           ->    0 OK                     0 = forbid deep C-states on CPU 1
+  rte_power_qos_get_cpu_resume_latency(1)              ->    0 OK                     read back
+  rte_power_qos_set_cpu_resume_latency(1, old)         ->    0 OK                     restored
+4. CPU power intrinsics (generic/rte_power_intrinsics.h)
+  rte_cpu_get_intrinsics_support: power_monitor=0 power_pause=0 power_monitor_multi=0  (WAITPKG flag: 0)
+  rte_power_monitor(&word, now+1ms)                    ->  -95 Operation not supported UMONITOR/UMWAIT missing
+  rte_power_pause(now+1ms)                             ->  -95 Operation not supported TPAUSE missing
+5. PMD power management (lib/power/rte_power_pmd_mgmt.h), port 0 = net_ring0
+  rte_power_ethdev_pmgmt_queue_enable(1,0,0,MONITOR)   ->  -95 Operation not supported no WAITPKG (or no get_monitor_addr)
+  rte_power_ethdev_pmgmt_queue_enable(1,0,0,PAUSE)     ->    0 OK                     falls back to rte_pause loop
+  rte_power_ethdev_pmgmt_queue_enable(1,0,0,SCALE)     ->  -95 Operation not supported needs a cpufreq driver (rte_power_init)
+  emptypoll_max=512 (consecutive empty polls before sleeping), pause_duration=1 us
+6. Hardware counters (lib/pmu/rte_pmu.h)
+PMU: Failed to scan for event sources
+  rte_pmu_init()                                       ->  -19 No such device         guest has no usable PMU / perf_event access
+
+=== 7. l3fwd-power modes and the noisy neighbour ===
+$ ./power_and_noise.sh
+=== 1. busy poll vs interrupt-only (examples/l3fwd and l3fwd-power, net_tap) ===
+$ dpdk-l3fwd -l 1 --no-pci --no-huge -m 256 --vdev=net_tap0,iface=ch22tap0 -- -p 0x1 --config='(0,0,1)' --parse-ptype
+  CPU over 3 s (5 bursts of 2 frames arrive meanwhile):
+    dpdk-l3fwd        100.3% CPU
+  log lines "waked up from rx interrupt": 0
+$ dpdk-l3fwd-power -l 1 --no-pci --no-huge -m 256 --vdev=net_tap0,iface=ch22tap0 -- -p 0x1 --config='(0,0,1)' --interrupt-only --parse-ptype
+  CPU over 3 s (5 bursts of 2 frames arrive meanwhile):
+    dpdk-l3fwd-powe     0.7% CPU
+  log lines "waked up from rx interrupt": 5
+
+=== 2. PMD power management: pause (rte_power_ethdev_pmgmt_queue_enable PAUSE) ===
+$ dpdk-l3fwd-power -l 1 --no-pci --no-huge -m 256 --vdev=net_tap0,iface=ch22tap0 -- -p 0x1 --config='(0,0,1)' --pmd-mgmt=pause --max-empty-polls=64 --pause-duration=100 --parse-ptype
+  CPU over 3 s (5 bursts of 2 frames arrive meanwhile):
+    dpdk-l3fwd-powe   101.0% CPU
+  log lines "waked up from rx interrupt": 0
+  log: L3FWD_POWER: Selected operation mode: pmd mgmt
+  log: PMD power mgmt mode is enabled
+  log: Pause duration configured
+
+=== 3. monitor and scale: what this VM cannot do ===
+$ dpdk-l3fwd-power -l 1 --no-pci --no-huge -m 256 --vdev=net_tap0,iface=ch22tap0 -- -p 0x1 --config='(0,0,1)' --pmd-mgmt=monitor --parse-ptype
+  (exited early) last lines of its log:
+    
+    Initializing rx queues on lcore 1 ... rxq=0,0,0 EAL: Error - exiting with code: 1
+    rte_power_ethdev_pmgmt_queue_enable: err=-95, port=0
+    Port 0: softly parse packet type info
+$ dpdk-l3fwd-power -l 1 --no-pci --no-huge -m 256 --vdev=net_tap0,iface=ch22tap0 -- -p 0x1 --config='(0,0,1)' --pmd-mgmt=scale --parse-ptype
+  (exited early) last lines of its log:
+    
+    Initializing rx queues on lcore 1 ... rxq=0,0,0 EAL: Error - exiting with code: 1
+    rte_power_ethdev_pmgmt_queue_enable: err=-95, port=0
+    Port 0: softly parse packet type info
+
+=== 4. Noisy neighbour: testpmd io on net_null, forwarding lcore 1 (CPU 1) ===
+  quiet:                                      median  56.08  min  48.53  max  56.76 Mpps
+  busy loop pinned to CPU 1 (taskset -c 1):   median  26.80  min  24.63  max  27.51 Mpps
+  --forward-mode=noisy, 64 MB, 16 rd+wr/pkt:  median   3.08  min   2.80  max   3.09 Mpps
+
+=== 8. Latency percentiles: quiet, then with a busy loop on the receiver's CPU ===
+$ ./latency_hist -l 0-1 --no-pci --no-huge -m 128 --file-prefix=ch22-lat --vdev=net_ring0 -- --rate 200000 --hist
+latency_hist: 200000 pkt/s for 3 s, generator lcore 0 -> net_ring -> receiver lcore 1; dynfield offset 96
+sent 596260, received 596260, dropped at tx 0 (+0 during warm-up), generator late 11516 times, slots skipped after generator stalls 3740
+RESULT rate=200000 sent=596260 rx=596260 drops=0 p99_us=24.27
+from INTENDED send time  n=556332   mean     2.60 us  p50     0.76  p90     0.95  p99    24.27  p99.9    388.36  max   1413.94 us
+  bucket (us)                 count  log10 bar
+  [    0.379,     0.759)     328601  ##################################
+  [    0.759,     1.517)     205943  ################################
+  [    1.517,     3.034)       2623  #####################
+  [    3.034,     6.068)       2838  #####################
+  [    6.068,    12.136)       5156  #######################
+  [   12.136,    24.273)       5678  #######################
+  [   24.273,    48.545)       1722  ####################
+  [   48.545,    97.090)       1032  ###################
+  [   97.090,   194.181)       1115  ###################
+  [  194.181,   388.361)       1129  ###################
+  [  388.361,   776.723)        398  ################
+  [  776.723,  1553.446)         97  ############
+from ACTUAL send time    n=556332   mean     2.07 us  p50     0.71  p90     0.85  p99     9.10  p99.9    388.36  max   1413.91 us
+
+$ taskset -c 1 sh -c 'while :; do :; done' &     # the noisy neighbour
+$ ./latency_hist -l 0-1 --no-pci --no-huge -m 128 --file-prefix=ch22-lat --vdev=net_ring0 -- --rate 200000 --hist
+latency_hist: 200000 pkt/s for 3 s, generator lcore 0 -> net_ring -> receiver lcore 1; dynfield offset 96
+sent 600000, received 600000, dropped at tx 0 (+0 during warm-up), generator late 7798 times, slots skipped after generator stalls 0
+RESULT rate=200000 sent=600000 rx=600000 drops=0 p99_us=4271.98
+from INTENDED send time  n=560000   mean  1022.86 us  p50    72.82  p90  3495.25  p99  4271.98  p99.9   4271.98  max   4816.86 us
+  bucket (us)                 count  log10 bar
+  [    0.379,     0.759)     108152  ###############################
+  [    0.759,     1.517)     160405  ################################
+  [    1.517,     3.034)       1725  ####################
+  [    3.034,     6.068)       1426  ###################
+  [    6.068,    12.136)       2370  #####################
+  [   12.136,    24.273)       2443  #####################
+  [   24.273,    48.545)       1850  ####################
+  [   48.545,    97.090)       3627  ######################
+  [   97.090,   194.181)       6913  ########################
+  [  194.181,   388.361)      13898  #########################
+  [  388.361,   776.723)      27518  ###########################
+  [  776.723,  1553.446)      54976  #############################
+  [ 1553.446,  3106.892)     109986  ###############################
+  [ 3106.892,  6213.784)      64711  #############################
+from ACTUAL send time    n=560000   mean  1022.67 us  p50    72.82  p90  3495.25  p99  4271.98  p99.9   4271.98  max   4804.67 us
+
+$ ./latency_hist -l 0-1 --no-pci --no-huge -m 128 --file-prefix=ch22-lat --vdev=net_ring0 -- --rate 1000000 --hist
+latency_hist: 1000000 pkt/s for 3 s, generator lcore 0 -> net_ring -> receiver lcore 1; dynfield offset 96
+sent 2975798, received 2975798, dropped at tx 2546 (+0 during warm-up), generator late 76437 times, slots skipped after generator stalls 21656
+RESULT rate=1000000 sent=2975798 rx=2975798 drops=2546 p99_us=18.20
+from INTENDED send time  n=2775798  mean     3.28 us  p50     0.66  p90     0.85  p99    18.20  p99.9    631.09  max   2360.48 us
+  bucket (us)                 count  log10 bar
+  [    0.190,     0.379)       3632  ######################
+  [    0.379,     0.759)    2180406  #######################################
+  [    0.759,     1.517)     489867  ###################################
+  [    1.517,     3.034)      10190  #########################
+  [    3.034,     6.068)      16487  ##########################
+  [    6.068,    12.136)      27034  ###########################
+  [   12.136,    24.273)      30270  ###########################
+  [   24.273,    48.545)       5182  #######################
+  [   48.545,    97.090)       2765  #####################
+  [   97.090,   194.181)       2734  #####################
+  [  194.181,   388.361)       2999  #####################
+  [  388.361,   776.723)       1927  ####################
+  [  776.723,  1553.446)        715  ##################
+  [ 1553.446,  3106.892)       1590  ####################
+from ACTUAL send time    n=2775798  mean     3.00 us  p50     0.66  p90     0.85  p99     4.93  p99.9    631.09  max   2360.45 us
+
+$ taskset -c 1 sh -c 'while :; do :; done' &     # the noisy neighbour
+$ ./latency_hist -l 0-1 --no-pci --no-huge -m 128 --file-prefix=ch22-lat --vdev=net_ring0 -- --rate 1000000 --hist
+latency_hist: 1000000 pkt/s for 3 s, generator lcore 0 -> net_ring -> receiver lcore 1; dynfield offset 96
+sent 1856082, received 1856082, dropped at tx 1043666 (+69629 during warm-up), generator late 75494 times, slots skipped after generator stalls 30623
+RESULT rate=1000000 sent=1856082 rx=1856082 drops=1043666 p99_us=4271.98
+from INTENDED send time  n=1738891  mean   728.66 us  p50     0.66  p90  3883.61  p99  4271.98  p99.9   7767.23  max   8020.59 us
+  bucket (us)                 count  log10 bar
+  [    0.190,     0.379)          7  ######
+  [    0.379,     0.759)    1278202  #####################################
+  [    0.759,     1.517)      41968  ############################
+  [    1.517,     3.034)       5142  #######################
+  [    3.034,     6.068)       8716  ########################
+  [    6.068,    12.136)      12846  #########################
+  [   12.136,    24.273)      18538  ##########################
+  [   24.273,    48.545)      12138  #########################
+  [   48.545,    97.090)       4184  ######################
+  [   97.090,   194.181)        601  #################
+  [  194.181,   388.361)        585  #################
+  [  388.361,   776.723)        580  #################
+  [  776.723,  1553.446)        400  ################
+  [ 1553.446,  3106.892)      26063  ###########################
+  [ 3106.892,  6213.784)     325852  ##################################
+  [ 6213.784, 12427.567)       3069  #####################
+from ACTUAL send time    n=1738891  mean   728.35 us  p50     0.66  p90  3883.61  p99  4271.98  p99.9   7767.23  max   8003.97 us
+
+--- find the noise source: isolation_check.sh while latency_hist runs (hog still on)
+$ ./isolation_check.sh 30566 3
+== 1. Kernel isolation settings ==
+  /sys/devices/system/cpu/isolated:    
+  /sys/devices/system/cpu/nohz_full:   (missing: kernel without NO_HZ_FULL)
+  /proc/irq/default_smp_affinity:      f
+  kernel cmdline isolcpus:             (not set)
+  kernel cmdline nohz_full:            (not set)
+  kernel cmdline rcu_nocbs:            (not set)
+  kernel cmdline irqaffinity:          (not set)
+
+== threads of PID 30566 (latency_hist) ==
+  tid 30566    cpu 0   %cpu 90.2   latency_hist
+  tid 30567    cpu 3   %cpu 0.0    dpdk-intr
+  tid 30568    cpu 2   %cpu 0.0    dpdk-mp-msg
+  tid 30569    cpu 1   %cpu 48.9   dpdk-worker1
+  tid 30570    cpu 2   %cpu 0.0    dpdk-telemet-v2
+  busy (polling) CPUs: 0 1 
+
+== 2. Interrupts per CPU during 3s (rows with any activity) ==
+  irq           CPU0      CPU1      CPU2      CPU3  name
+  36:              0         0         0         3  PCI-MSIX-0000:00:02.0 1-edge virtio1-re
+  48:             16         0         0         0  PCI-MSIX-0000:00:08.0 1-edge virtio7-in
+  49:              0        18         0         0  PCI-MSIX-0000:00:08.0 2-edge virtio7-ou
+  LOC:           752       752       844      1386  Local timer interrupts
+  RES:             0         0        43        66  Rescheduling interrupts
+  CAL:             0         0      1053       895  Function call interrupts
+  TLB:             0         0        22        16  TLB shootdowns
+  (LOC = local timer ticks: ~250/s or ~1000/s per busy CPU unless nohz_full stops them)
+
+== 3. Other threads that used CPU during the 3s window, on the watched CPUs ==
+  cpu   pid      tid        %cpu  command
+  0     112      112         0.7  claude
+  1     30563    30563      50.0  sh
+  (%cpu = CPU time used in the window; cpu = where the thread was at the end of it,
+   so a thread that migrated away during the window is listed under its new CPU.
+   Kernel threads such as kworker/N, ksoftirqd/N, rcuc/N belong to CPU N.)
+
+== 4. Steal time per CPU during 3s (time the hypervisor ran someone else) ==
+  cpu0   steal   0.00%  (user 100.0% system   0.0% idle   0.0%)
+  cpu1   steal   0.00%  (user 100.0% system   0.0% idle   0.0%)
+  cpu2   steal   0.00%  (user  15.9% system   1.6% idle  81.8%)
+  cpu3   steal   0.00%  (user  26.7% system   0.3% idle  72.3%)
+
+Deeper checks on a real host: 'rtla osnoise top -c <cpus>' and 'rtla hwlat' (not installed here).
+
+=== 9. Zero-loss throughput search ===
+$ ./loss_search.sh
+DUT: net_ring loopback, receiver spends 400 TSC cycles per packet (~5.9 Mpps if never interrupted)
+
+NDR (no-drop rate, RFC 2544 throughput): pass = every trial loses <= 0 ppm; 5 trials x 1 s per probe; [100000, 12000000] pps
+probe   rate (pps)  drops per trial                                p99 (us)  verdict
+    1      6050000   1382989 793566 745688 756780 784700            2330.17  FAIL (worst 241204 ppm) -> lower
+    2      3075000   0 0 0 0 527                                      16.69  FAIL (worst 172 ppm) -> lower
+    3      1587500   0 18729 0 1397 0                                218.45  FAIL (worst 12122 ppm) -> lower
+    4       843750   1688 0 5480 0 234                                97.09  FAIL (worst 6508 ppm) -> lower
+    5       471875   726 0 0 0 0                                      22.76  FAIL (worst 1539 ppm) -> lower
+    6       285937   0 0 0 0 0                                        27.31  PASS (worst 0 ppm) -> higher
+NDR (no-drop rate, RFC 2544 throughput) = 285937 pps (0.29 Mpps), interval now [285937, 471875]
+
+PDR (partial-drop rate, loss <= 0.5%): pass = every trial loses <= 5000 ppm; 5 trials x 1 s per probe; [100000, 12000000] pps
+probe   rate (pps)  drops per trial                                p99 (us)  verdict
+    1      6050000   696211 736467 747500 787408 814907              267.00  FAIL (worst 143770 ppm) -> lower
+    2      3075000   0 1650 1869 0 0                                  21.24  PASS (worst 612 ppm) -> higher
+    3      4562500   23426 111143 0 0 32519                          267.00  FAIL (worst 24938 ppm) -> lower
+    4      3818750   24182 11991 0 0 0                                72.82  FAIL (worst 6470 ppm) -> lower
+    5      3446875   0 512 0 0 5697                                   39.44  PASS (worst 1666 ppm) -> higher
+    6      3632812   12125 0 0 0 0                                    19.72  PASS (worst 3410 ppm) -> higher
+PDR (partial-drop rate, loss <= 0.5%) = 3632812 pps (3.63 Mpps), interval now [3632812, 3818750]
+
+=== 10. gdb sampling profiler on testpmd ===
+$ ./pmp_profile.sh 20 0.1
+testpmd pid 26715, threads:
+  tid 26715    cpu 0   dpdk-testpmd
+  tid 26718    cpu 3   dpdk-intr
+  tid 26719    cpu 2   dpdk-mp-msg
+  tid 26722    cpu 1   dpdk-worker1
+  tid 26723    cpu 2   dpdk-telemet-v2
+took 20 samples in 6.2 s
+
+flat profile of dpdk-worker1 (20 samples)
+   self% total%  function
+      0%   100%  start_thread
+      0%   100%  start_pkt_forward_on_core
+      0%   100%  run_pkt_fwd_on_lcore
+      0%   100%  pkt_burst_io_forward
+      0%   100%  eal_worker_thread_loop
+      0%   100%  eal_thread_loop
+      0%   100%  clone3
+     45%    55%  eth_null_tx
+     45%    45%  eth_null_rx
+     10%    10%  rte_pktmbuf_free_bulk
+
+folded stacks (flamegraph.pl input: 'frames count'):
+  clone3;start_thread;eal_worker_thread_loop;eal_thread_loop;start_pkt_forward_on_core;run_pkt_fwd_on_lcore;pkt_burst_io_forward;eth_null_tx 9
+  clone3;start_thread;eal_worker_thread_loop;eal_thread_loop;start_pkt_forward_on_core;run_pkt_fwd_on_lcore;pkt_burst_io_forward;eth_null_rx 9
+  clone3;start_thread;eal_worker_thread_loop;eal_thread_loop;start_pkt_forward_on_core;run_pkt_fwd_on_lcore;pkt_burst_io_forward;eth_null_tx;rte_pktmbuf_free_bulk 2
+
+=== 11. Exercise 1 solution: mini_l2fwd with prefetch (net_ring pair) ===
+$ ./mini_l2fwd_prefetch -l 0 --no-pci --no-huge -m 128 --file-prefix=ch22-ex1 --vdev=net_ring0 --vdev=net_ring1 -- --inject 2000 --seconds 1 --prefetch 1
+port 0 has MAC 00:00:00:00:00:00; default_mac_addr_set -> -95 (Operation not supported), using 02:00:00:00:10:00 in software
+port 0 MAC 02:00:00:00:10:00
+port 1 has MAC 00:00:00:00:00:00; default_mac_addr_set -> -95 (Operation not supported), using 02:00:00:00:10:01 in software
+port 1 MAC 02:00:00:00:10:01
+TSC 2.70 GHz, drain period 100 us = 270000 cycles
+injected 1023 frames into port 0
+t=1s   port 0: rx=39655136  tx=39655136  dropped=0   full-flushes=1239223  timer-flushes=0        buffered=0
+t=1s   port 1: rx=39655136  tx=39655136  dropped=0   full-flushes=1239223  timer-flushes=0        buffered=0
+final  port 0: rx=39655136  tx=39655136  dropped=0   full-flushes=1239223  timer-flushes=0        buffered=0
+final  port 1: rx=39655136  tx=39655136  dropped=0   full-flushes=1239223  timer-flushes=0        buffered=0
+frame waiting on port 0: src 02:00:00:00:10:00 dst 02:00:00:00:00:00
+frame waiting on port 1: none
+
+5 runs each, alternating, 1 s each; Mpps = port 0 rx in the final line:
+  --prefetch 0: runs 34.61 27.35 33.79 24.85 26.38  -> median 27.35 Mpps (min 24.85, max 34.61)
+  --prefetch 1: runs 35.71 40.16 33.42 34.05 41.27  -> median 35.71 Mpps (min 33.42, max 41.27)
+
+done

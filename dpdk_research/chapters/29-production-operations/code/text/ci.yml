@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Chapter 29: a CI job for a DPDK application (TEXT ONLY; GitHub Actions
+# syntax, the same steps work in GitLab CI or Jenkins). No NIC, no
+# hugepages, no root: net_pcap + --no-huge + --in-memory.
+name: dataplane-ci
+on: [push, pull_request]
+jobs:
+  build-test:
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        dpdk: ["25.11", "26.11"]          # previous and current LTS
+        sanitizer: ["", "address,undefined"]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install DPDK ${{ matrix.dpdk }} (cached)
+        run: ./ci/install_dpdk.sh ${{ matrix.dpdk }}
+      - name: Build (-Werror, optional sanitizers)
+        # EXTRA_CFLAGS, not CFLAGS: a command-line CFLAGS would override the
+        # Makefile's CFLAGS (and its pkg-config --cflags libdpdk) entirely.
+        run: make EXTRA_CFLAGS="-O1 -Werror ${{ matrix.sanitizer && format('-fsanitize={0}', matrix.sanitizer) || '' }}"
+      - name: Golden-pcap regression
+        run: ./golden_pcap_test.sh
+      - name: Fuzz corpus and regression inputs (bounded)
+        run: |
+          ./fuzz_replay regress
+          timeout 300 ./fuzz_replay corpus 2000000
+      - name: Keep the evidence when it fails
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with: { name: failure-${{ matrix.dpdk }}, path: "crash.bin\n*.pcap" }

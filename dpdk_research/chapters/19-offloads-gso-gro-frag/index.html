@@ -1,0 +1,1739 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>19 Offloads, Timestamps and Packet Transforms | DPDK from Zero to Expert</title>
+<meta name="description" content="The ethdev offload capability model, RX checksum flags, TX checksum and TSO requests, tunnel recipes, buffer split, hardware timestamps and PTP, and the software fallbacks: GSO, GRO, IP fragmentation and reassembly.">
+<link rel="stylesheet" href="../../assets/course.css">
+<style>
+  /* ---- chapter 19 specific ---- */
+  svg text.mono, svg .mono { font-variant-ligatures: none; }
+  .w-scroll > svg { min-width: 580px; }
+  #w-who .w-scroll > svg { min-width: 660px; }
+  @media (max-width: 640px) { .w-scroll::after { content: "\2190 scroll \2192"; display: block; text-align: center; font-size: .75rem; color: var(--text-muted, inherit); } }
+  .w-msg { font-size: .88rem; padding: .45rem .9rem; border-top: 1px solid var(--border); min-height: 2.4em; }
+  .controls input[type="range"] { width: 8.5rem; }
+  .controls select { font: inherit; font-size: .85rem; padding: .15rem .3rem; border: 1px solid var(--border-strong); border-radius: 4px; background: var(--surface); color: var(--text); }
+  .bitcell { cursor: pointer; }
+  .bitcell rect { fill: var(--surface-2); stroke: var(--border-strong); stroke-width: 1; transition: fill .15s; }
+  .bitcell.on rect { fill: var(--c3-soft); stroke: var(--c3); stroke-width: 2; }
+  .bitcell.ip.on rect { fill: var(--c1-soft); stroke: var(--c1); }
+  .bitcell.l4.on rect { fill: var(--c5-soft); stroke: var(--c5); }
+  .bitcell:hover rect { stroke: var(--accent); stroke-width: 2; }
+  .bitcell:focus { outline: none; }
+  .bitcell:focus rect { stroke: var(--accent); stroke-width: 3; }
+  .verdict { font-weight: 700; }
+  .verdict.good { fill: var(--c2); }
+  .verdict.bad { fill: var(--c4); }
+  .verdict.unk { fill: var(--c7); }
+  .verdict.none { fill: var(--c3); }
+  .fld { fill: var(--surface-2); stroke: var(--border-strong); stroke-width: 1; }
+  .fld.set { fill: var(--c3-soft); stroke: var(--c3); stroke-width: 2; }
+  .stage.active { stroke: var(--accent); stroke-width: 3; }
+  .seg-hdr { fill: var(--c1-soft); stroke: var(--c1); stroke-width: 1.2; }
+  .seg-pay { fill: var(--c3-soft); stroke: var(--c3); stroke-width: 1.2; }
+  .seg-pay.alt { fill: var(--c2-soft); stroke: var(--c2); }
+  .seg-pay.alt2 { fill: var(--c5-soft); stroke: var(--c5); }
+  .seg-pay.alt3 { fill: var(--c6-soft); stroke: var(--c6); }
+  .seg-pay.alt4 { fill: var(--c4-soft); stroke: var(--c4); }
+  .seg-pay.alt5 { fill: var(--c7-soft); stroke: var(--c7); }
+  .ptp-line { stroke: var(--svg-stroke); stroke-width: 2; }
+  .ptp-msg { stroke-width: 2.2; fill: none; }
+  .ptp-msg.ev { stroke: var(--c4); }
+  .ptp-msg.gen { stroke: var(--c7); stroke-dasharray: 5 4; }
+  .ptp-dot { fill: var(--c4); }
+  .ptp-tick { fill: var(--accent); }
+  .refbadge { fill: var(--c4); }
+  .refbadge-t { fill: #fff; font-weight: 700; font-size: 13px; text-anchor: middle; dominant-baseline: central; }
+  .ptr { stroke: var(--c5); stroke-width: 1.6; fill: none; stroke-dasharray: 4 3; }
+  .slot-empty { fill: var(--surface-2); stroke: var(--border-strong); stroke-dasharray: 4 3; }
+  .chk-list { columns: 2; column-gap: 2rem; }
+  @media (max-width: 640px) { .chk-list { columns: 1; } }
+  .mono-sm { font-family: var(--font-mono); font-size: .82rem; }
+</style>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <button class="btn small toc-toggle" type="button" aria-label="Table of contents">&#9776;</button>
+  <a class="brand" href="../../index.html"><span>DPDK</span> Zero to Expert</a>
+  <span class="crumb">Chapter 19 &middot; Offloads, Timestamps and Packet Transforms</span>
+  <button class="btn small theme-toggle" type="button">Theme</button>
+  <div class="progress-bar"></div>
+</header>
+
+<div class="page">
+  <nav class="sidebar" data-auto-toc aria-label="On this page"></nav>
+
+  <main id="main" class="content">
+    <nav class="chapter-nav" aria-label="Chapter navigation">
+      <a class="prev" href="../18-lpm-fib-acl/index.html"><span class="dir">&larr; Previous</span><span class="ttl">18 &middot; Routing and Classification: LPM, RIB, FIB, ACL and l3fwd</span></a>
+      <a class="index" href="../../index.html">Course index</a>
+      <a class="next" href="../20-rte-flow-steering/index.html"><span class="dir">Next &rarr;</span><span class="ttl">20 &middot; rte_flow: Classifying and Steering Traffic in Hardware</span></a>
+    </nav>
+
+    <header class="chapter-header">
+      <div class="chapter-kicker">Chapter 19</div>
+      <h1>Offloads, Timestamps and Packet Transforms: Checksums, TSO, PTP, GSO, GRO and IP Fragmentation</h1>
+      <p class="chapter-subtitle">A NIC can verify and fill in checksums, cut a 64&nbsp;KB TCP send into wire-sized segments, insert VLAN tags, split headers from payload and timestamp packets to the nanosecond. This chapter shows how a DPDK application asks for that work through the mbuf, how to find out which port can do what, and how the <code>gso</code>, <code>gro</code> and <code>ip_frag</code> libraries do the same jobs in software when the hardware cannot.</p>
+      <ul class="meta-row">
+        <li><span class="badge level-advanced">Advanced</span></li>
+        <li><span class="badge">~120 min</span></li>
+        <li><span class="badge">Prerequisites: ch10, ch12</span></li>
+        <li><span class="tag api">rte_eth_tx_prepare</span></li>
+        <li><span class="tag api">rte_gso_segment</span></li>
+        <li><span class="tag api">rte_gro_reassemble_burst</span></li>
+        <li><span class="tag api">rte_ipv4_fragment_packet</span></li>
+        <li><span class="tag api">rte_eth_timesync_*</span></li>
+      </ul>
+    </header>
+
+    <section class="objectives">
+      <div class="box-title">Learning objectives</div>
+      <ul>
+        <li>Read a port's offload capabilities, tell per-port from per-queue offloads, and enable only what the port supports (and see <code>rte_eth_dev_configure()</code> refuse the rest).</li>
+        <li>Decode the Rx checksum bits in <code>ol_flags</code> (GOOD, BAD, NONE, UNKNOWN) and decide what the application must do for each.</li>
+        <li>Request Tx checksum offload and TSO by filling <code>l2_len</code>, <code>l3_len</code>, <code>l4_len</code>, <code>tso_segsz</code>, <code>ol_flags</code> and the pseudo-header checksum, and explain what <code>rte_eth_tx_prepare()</code> adds.</li>
+        <li>Write the mbuf recipe for a VXLAN tunnel offload, and explain why a non-standard VXLAN port needs <code>rte_eth_dev_udp_tunnel_port_add()</code>.</li>
+        <li>Describe buffer split, multi-mempool Rx and hardware IP reassembly at the struct level, and probe for them.</li>
+        <li>Explain the IEEE 1588 (PTP) exchange and its offset and delay formulas, use the ethdev timesync API and Rx timestamps, and run the PTP software relay sample with hand-built frames.</li>
+        <li>Use <code>rte_gso_segment()</code>, <code>rte_gro_reassemble_burst()</code>, the GRO context, <code>rte_ipv4_fragment_packet()</code> and the reassembly table, including ownership, refcounts, timeouts and the death row.</li>
+      </ul>
+    </section>
+
+    <section class="tools-box">
+      <div class="box-title">Tools for this chapter</div>
+      <ul>
+        <li><code>net_tap</code>: the one PMD here that emulates checksum offload, Rx checksum verification and TSO (in software, behind the same API a NIC uses).</li>
+        <li><code>net_af_packet</code> on a veth pair: kernel Rx timestamps and VLAN insertion as offloads.</li>
+        <li><code>net_null</code>, <code>net_ring</code>: ports with almost no offloads, to see the "not supported" paths.</li>
+        <li>Python raw sockets (<code>cap.py</code>, <code>inject.py</code>, <code>ptp_inject.py</code>, run with <code>python3 -I</code>): verify checksums on the kernel side and inject hand-made frames. There is no tcpdump, scapy or ptp4l on this machine.</li>
+        <li><code>$DPDK_SRC/build/examples/dpdk-ptp_tap_relay_sw</code>: the PTP software transparent clock sample (added in 26.07, present in 26.11).</li>
+        <li><code>code/run.sh</code>: builds and runs everything below in about 25 seconds (needs root for tap and veth).</li>
+      </ul>
+    </section>
+
+    <!-- ===================================================== 1 -->
+    <h2 id="who-does-what"><span class="sec-num">1</span>Work the NIC can do for you</h2>
+    <p>Every packet a router or a load balancer forwards needs some routine work that has nothing to do with the application's real job. On receive, someone should check the IP and TCP/UDP checksums. On transmit, someone must compute them. A TCP sender wants to hand over 64&nbsp;KB at once, but the wire takes at most an MTU (typically 1500 bytes) per frame, so someone must cut the data into segments and give each one a correct header. A host on a VLAN must add a 4-byte tag to every frame. A time-synchronisation daemon needs to know <em>exactly</em> when a frame left or arrived.</p>
+    <p>Modern NICs can do all of this in hardware, at line rate, for free from the CPU's point of view. Handing a job to the NIC is called an <span class="key-term">offload</span>. In the Linux kernel, offloads are mostly invisible: the stack checks <code>ethtool -k</code> features and uses them. In DPDK there is no stack, so <strong>your application asks for each offload explicitly</strong>, in two places:</p>
+    <ol>
+      <li><strong>Once per port (or queue)</strong>, at configuration time: "enable Tx IPv4 checksum offload on this port". This lives in <code>struct rte_eth_conf</code> and <code>struct rte_eth_rxconf</code>/<code>rte_eth_txconf</code> (ch8, ch12).</li>
+      <li><strong>Once per packet</strong>, in the mbuf: "for <em>this</em> packet, compute the IP and UDP checksums; the IP header starts 14 bytes in and is 20 bytes long". This lives in <code>m-&gt;ol_flags</code> and the length fields you met in ch7.</li>
+    </ol>
+    <p>On the receive side the direction is reversed: the NIC writes into the mbuf what it found (checksum status, packet type, VLAN tag, RSS hash, timestamp) and the application reads it.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x">
+      <svg viewBox="0 0 720 300" role="img" aria-labelledby="f1t" style="min-width:560px">
+        <title id="f1t">Offload points on the receive and transmit paths between the application, the mbuf and the NIC</title>
+        <text class="svg-title" x="20" y="22">Receive: the NIC reports</text>
+        <rect class="svg-box c4" x="20" y="40" width="150" height="90"/>
+        <text class="svg-label center bold" x="95" y="62">NIC (Rx)</text>
+        <text class="svg-label center small" x="95" y="84">parse headers</text>
+        <text class="svg-label center small" x="95" y="100">verify checksums</text>
+        <text class="svg-label center small" x="95" y="116">strip VLAN, stamp time</text>
+        <path class="svg-arrow c4" d="M170,85 L246,85"/>
+        <rect class="svg-box c3" x="250" y="40" width="230" height="90"/>
+        <text class="svg-label center bold" x="365" y="60">mbuf metadata</text>
+        <text class="svg-label center small mono" x="365" y="80">ol_flags: RX_*_CKSUM_*</text>
+        <text class="svg-label center small mono" x="365" y="96">packet_type, vlan_tci</text>
+        <text class="svg-label center small mono" x="365" y="112">hash.rss, ts dynfield</text>
+        <path class="svg-arrow c3" d="M480,85 L556,85"/>
+        <rect class="svg-box c1" x="560" y="40" width="140" height="90"/>
+        <text class="svg-label center bold" x="630" y="72">application</text>
+        <text class="svg-label center small" x="630" y="94">reads, decides</text>
+
+        <text class="svg-title" x="20" y="172">Transmit: the application requests</text>
+        <rect class="svg-box c1" x="20" y="190" width="140" height="90"/>
+        <text class="svg-label center bold" x="90" y="222">application</text>
+        <text class="svg-label center small" x="90" y="244">fills metadata</text>
+        <path class="svg-arrow c1" d="M160,235 L246,235"/>
+        <rect class="svg-box c3" x="250" y="190" width="230" height="90"/>
+        <text class="svg-label center bold" x="365" y="210">mbuf metadata</text>
+        <text class="svg-label center small mono" x="365" y="230">ol_flags: TX_*_CKSUM</text>
+        <text class="svg-label center small mono" x="365" y="246">l2_len l3_len l4_len</text>
+        <text class="svg-label center small mono" x="365" y="262">tso_segsz, vlan_tci</text>
+        <path class="svg-arrow c3" d="M480,235 L556,235"/>
+        <rect class="svg-box c4" x="560" y="190" width="140" height="90"/>
+        <text class="svg-label center bold" x="630" y="212">NIC (Tx)</text>
+        <text class="svg-label center small" x="630" y="234">fill checksums</text>
+        <text class="svg-label center small" x="630" y="250">segment (TSO)</text>
+        <text class="svg-label center small" x="630" y="266">insert VLAN tag</text>
+      </svg>
+      </div>
+      <figcaption><span class="fig-num"></span>Offloads are a contract written in mbuf metadata. On Rx the NIC writes flags and fields and the application reads them; on Tx the application writes them and the PMD translates them into descriptor bits for the NIC. The port must also have the offload enabled at configure time.</figcaption>
+    </figure>
+
+    <p>When the hardware cannot do a job, DPDK has software libraries that do the same transformation on mbufs: <code>lib/gso</code> (segmentation), <code>lib/gro</code> (merging), <code>lib/ip_frag</code> (IP fragmentation and reassembly) and the checksum helpers from ch10. Part&nbsp;B of this chapter covers them. They also teach you what the hardware does, because they do it in plain C you can read.</p>
+
+    <div class="callout note"><div class="callout-title">What "offload" means on a virtual PMD</div><p>We have no physical NIC here. <code>net_tap</code> implements the offload API in software inside the PMD (<span class="src-path">drivers/net/tap/rte_eth_tap.c</span>): when you request Tx checksum offload it computes the checksums itself just before <code>writev()</code>, and for TSO it calls <code>rte_gso_segment()</code>. The <em>application code</em> is exactly what you would write for a real NIC, which is the point: you can test your offload logic here and run it unchanged on hardware.</p></div>
+
+    <!-- ===================================================== 2 -->
+    <h2 id="capabilities"><span class="sec-num">2</span>The capability model</h2>
+    <p>Before asking for an offload you must know the port can do it. <code>rte_eth_dev_info_get()</code> fills <code>struct rte_eth_dev_info</code>, which has four 64-bit masks:</p>
+    <div class="table-wrap">
+      <table class="compact">
+        <thead><tr><th>Field</th><th>Meaning</th></tr></thead>
+        <tbody>
+          <tr><td><code>rx_offload_capa</code></td><td>every Rx offload the port supports (per-port <em>and</em> per-queue ones)</td></tr>
+          <tr><td><code>rx_queue_offload_capa</code></td><td>the subset that can be switched on for one queue and off for another</td></tr>
+          <tr><td><code>tx_offload_capa</code></td><td>every Tx offload the port supports</td></tr>
+          <tr><td><code>tx_queue_offload_capa</code></td><td>the per-queue subset for Tx</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>Each bit is one <code>RTE_ETH_RX_OFFLOAD_*</code> or <code>RTE_ETH_TX_OFFLOAD_*</code> constant from <span class="src-path">lib/ethdev/rte_ethdev.h</span>, and <code>rte_eth_dev_rx_offload_name()</code> / <code>rte_eth_dev_tx_offload_name()</code> turn a single bit into its name ("IPV4_CKSUM", "TCP_TSO", ...). The rules from the ethdev guide fit in one picture:</p>
+
+    <figure class="diagram">
+      <div class="scroll-x">
+      <svg viewBox="0 0 720 260" role="img" aria-labelledby="f2t" style="min-width:560px">
+        <title id="f2t">Port capabilities are the union of per-queue and pure per-port offloads</title>
+        <rect class="svg-box c7" x="20" y="20" width="430" height="220" rx="16"/>
+        <text class="svg-label bold" x="36" y="44">rx_offload_capa (port capabilities)</text>
+        <rect class="svg-box c5" x="40" y="62" width="210" height="160" rx="12"/>
+        <text class="svg-label bold" x="54" y="84">rx_queue_offload_capa</text>
+        <text class="svg-label small" x="54" y="104">per-queue offloads:</text>
+        <text class="svg-label small mono" x="54" y="124">IPV4_CKSUM UDP_CKSUM</text>
+        <text class="svg-label small mono" x="54" y="142">TCP_CKSUM SCATTER</text>
+        <text class="svg-label small" x="54" y="166">queue 0 on, queue 1 off: OK</text>
+        <text class="svg-label small" x="54" y="184">set in rxconf.offloads</text>
+        <text class="svg-label small muted" x="54" y="208">(net_tap: all of them)</text>
+        <rect class="svg-box c4" x="265" y="62" width="170" height="160" rx="12"/>
+        <text class="svg-label bold" x="279" y="84">pure per-port</text>
+        <text class="svg-label small mono" x="279" y="108">e.g. VLAN_STRIP,</text>
+        <text class="svg-label small mono" x="279" y="126">TIMESTAMP</text>
+        <text class="svg-label small" x="279" y="150">all queues or none</text>
+        <text class="svg-label small" x="279" y="168">set in rxmode.offloads</text>
+        <text class="svg-label small muted" x="279" y="208">(net_af_packet)</text>
+        <rect class="svg-box c1" x="480" y="20" width="220" height="220"/>
+        <text class="svg-label bold" x="494" y="44">Configuration rules</text>
+        <text class="svg-label small" x="494" y="70">1. everything requested must be</text>
+        <text class="svg-label small" x="510" y="86">inside the capa mask, or</text>
+        <text class="svg-label small" x="510" y="102">configure fails with -EINVAL</text>
+        <text class="svg-label small" x="494" y="126">2. port-level offloads apply</text>
+        <text class="svg-label small" x="510" y="142">to every queue</text>
+        <text class="svg-label small" x="494" y="166">3. a queue may only ADD</text>
+        <text class="svg-label small" x="510" y="182">per-queue offloads</text>
+        <text class="svg-label small" x="494" y="206">4. anything not requested</text>
+        <text class="svg-label small" x="510" y="222">is off</text>
+      </svg>
+      </div>
+      <figcaption><span class="fig-num"></span>Port capabilities = per-queue capabilities + pure per-port capabilities. Port-level offloads (<code>rxmode.offloads</code>, <code>txmode.offloads</code>) are on for all queues; a queue's <code>offloads</code> field can only add per-queue ones. Source: <span class="src-path">doc/guides/prog_guide/ethdev/ethdev.rst</span>, "Per-Port and Per-Queue Offloads".</figcaption>
+    </figure>
+
+    <p>The safe pattern, used by every sample application, is <strong>"want &amp; capa"</strong>: compute the set you would like, AND it with the capability mask, enable the result, and remember what you got so the data path knows whether to do the work in software.</p>
+
+    <h3 id="offload-caps-code">offload_caps.c: four PMDs side by side</h3>
+    <p>The program walks every port, prints its capabilities by name (a <code>*</code> marks a per-queue one), then deliberately asks for an offload the port does not have, and then probes the optional ethdev APIs this chapter introduces later: hardware IP reassembly, buffer-split header types, UDP tunnel ports, buffer-split and multi-mempool queues.</p>
+    <div class="code-block">
+      <div class="code-head"><span class="file">code/offload_caps.c (excerpt)</span><span class="lang">C</span></div>
+<pre data-lines><code class="language-c">	/* --- 3. ask for an offload the port does not advertise ------------ */
+	struct rte_eth_conf bad = {0};
+	bad.rxmode.offloads = RTE_ETH_RX_OFFLOAD_TIMESTAMP;
+	if (di.rx_offload_capa &amp; RTE_ETH_RX_OFFLOAD_TIMESTAMP)
+		bad.rxmode.offloads = RTE_ETH_RX_OFFLOAD_TCP_LRO;
+	rc = rte_eth_dev_configure(port, 1, 1, &amp;bad);
+	printf("  configure(rx %s) -&gt; %s\n",
+	       rte_eth_dev_rx_offload_name(bad.rxmode.offloads), rc_str(rc));
+
+	/* --- 4. the correct pattern: request (wanted &amp; capa) --------------- */
+	uint64_t want_rx = RTE_ETH_RX_OFFLOAD_CHECKSUM;
+	uint64_t want_tx = RTE_ETH_TX_OFFLOAD_IPV4_CKSUM |
+			   RTE_ETH_TX_OFFLOAD_UDP_CKSUM |
+			   RTE_ETH_TX_OFFLOAD_TCP_CKSUM |
+			   RTE_ETH_TX_OFFLOAD_MULTI_SEGS;
+	struct rte_eth_conf conf = {0};
+	conf.rxmode.offloads = want_rx &amp; di.rx_offload_capa;
+	conf.txmode.offloads = want_tx &amp; di.tx_offload_capa;
+	rc = rte_eth_dev_configure(port, 1, 1, &amp;conf);
+	printf("  configure(rx 0x%" PRIx64 ", tx 0x%" PRIx64 ") -&gt; %s\n",
+	       conf.rxmode.offloads, conf.txmode.offloads, rc_str(rc));
+	if (rc != 0)
+		return;</code></pre>
+    </div>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt (section 1, three of four ports; net_ring omitted)</span></div>
+<pre><span class="prompt">$ </span><span class="cmd">./offload_caps -l 0 --no-pci --no-huge -m 128 --file-prefix=ch19-caps --vdev=net_null0 --vdev=net_ring0 --vdev=net_tap0,iface=ch19tap0 --vdev=net_af_packet0,iface=ch19a</span>
+ports: 4   ('*' = also settable per queue)
+
+=== port 0: net_null0 (driver net_null) ===
+  RX capa : (none)
+  TX capa : MT_LOCKFREE MULTI_SEGS
+  buffer split: max_nseg=0 multi_pools=0 offset_allowed=0 selective_rx=0; max_rx_mempools=0
+<span class="dim">ETHDEV: Ethdev port_id=0 does not support Rx offloads TIMESTAMP</span>
+<span class="hl">  configure(rx TIMESTAMP) -&gt; -22 (Invalid argument)</span>
+  configure(rx 0x0, tx 0x8000) -&gt; 0 (ok)
+  ip_reassembly_capability_get -&gt; -95 (Operation not supported)
+  buffer_split_get_supported_hdr_ptypes -&gt; -95 (Operation not supported)
+  udp_tunnel_port_add(VXLAN, 4790) -&gt; -95 (Operation not supported)
+<span class="dim">ETHDEV: Requested Rx segments 2 exceed supported 0</span>
+  rx_queue_setup(BUFFER_SPLIT, 2 segs) -&gt; -22 (Invalid argument)
+<span class="dim">ETHDEV: Too many Rx mempools 2 vs maximum 0</span>
+  rx_queue_setup(rx_mempools, 2 pools) -&gt; -22 (Invalid argument)
+  rx_queue_setup(single pool) -&gt; 0 (ok)
+
+...
+=== port 2: net_tap0 (driver net_tap) ===
+  RX capa : IPV4_CKSUM* UDP_CKSUM* TCP_CKSUM* SCATTER*
+  TX capa : IPV4_CKSUM* UDP_CKSUM* TCP_CKSUM* TCP_TSO*
+             MULTI_SEGS*
+  buffer split: max_nseg=0 multi_pools=0 offset_allowed=0 selective_rx=0; max_rx_mempools=0
+<span class="dim">ETHDEV: Ethdev port_id=2 does not support Rx offloads TIMESTAMP</span>
+<span class="hl">  configure(rx TIMESTAMP) -&gt; -22 (Invalid argument)</span>
+  configure(rx 0xe, tx 0x800e) -&gt; 0 (ok)
+  ip_reassembly_capability_get -&gt; -95 (Operation not supported)
+  buffer_split_get_supported_hdr_ptypes -&gt; -95 (Operation not supported)
+  udp_tunnel_port_add(VXLAN, 4790) -&gt; -95 (Operation not supported)
+<span class="dim">ETHDEV: Requested Rx segments 2 exceed supported 0</span>
+  rx_queue_setup(BUFFER_SPLIT, 2 segs) -&gt; -22 (Invalid argument)
+<span class="dim">ETHDEV: Too many Rx mempools 2 vs maximum 0</span>
+  rx_queue_setup(rx_mempools, 2 pools) -&gt; -22 (Invalid argument)
+  rx_queue_setup(single pool) -&gt; 0 (ok)
+
+=== port 3: net_af_packet0 (driver net_af_packet) ===
+<span class="hl">  RX capa : VLAN_STRIP SCATTER TIMESTAMP</span>
+  TX capa : VLAN_INSERT MULTI_SEGS
+  buffer split: max_nseg=0 multi_pools=0 offset_allowed=0 selective_rx=0; max_rx_mempools=0
+<span class="dim">ETHDEV: Ethdev port_id=3 does not support Rx offloads TCP_LRO</span>
+<span class="hl">  configure(rx TCP_LRO) -&gt; -22 (Invalid argument)</span>
+  configure(rx 0x0, tx 0x8000) -&gt; 0 (ok)
+  ip_reassembly_capability_get -&gt; -95 (Operation not supported)
+  buffer_split_get_supported_hdr_ptypes -&gt; -95 (Operation not supported)
+  udp_tunnel_port_add(VXLAN, 4790) -&gt; -95 (Operation not supported)
+<span class="dim">ETHDEV: Requested Rx segments 2 exceed supported 0</span>
+  rx_queue_setup(BUFFER_SPLIT, 2 segs) -&gt; -22 (Invalid argument)
+<span class="dim">ETHDEV: Too many Rx mempools 2 vs maximum 0</span>
+  rx_queue_setup(rx_mempools, 2 pools) -&gt; -22 (Invalid argument)
+  rx_queue_setup(single pool) -&gt; 0 (ok)
+</pre>
+    </div>
+    <p class="output-caption">What to notice: net_null offers almost nothing; net_tap offers checksums and TSO, all per queue; net_af_packet offers VLAN strip/insert and Rx timestamps as pure per-port offloads. Like net_tap's checksums, af_packet's VLAN "offloads" are software behind the offload API: the PMD calls <code>rte_vlan_insert()</code> itself on Tx, and the stripped tag on Rx comes from the kernel's packet-socket auxdata (<span class="src-path">drivers/net/af_packet/rte_eth_af_packet.c</span>). Asking for an unsupported Rx offload makes <code>rte_eth_dev_configure()</code> return <code>-22</code> (<code>-EINVAL</code>) and log which bit was refused. The "optional" APIs return <code>-95</code> (<code>-ENOTSUP</code>) on every virtual PMD: the PMD has no callback for them. A buffer-split queue fails earlier, in the ethdev layer, because <code>rx_seg_capa.max_nseg</code> is 0.</p>
+
+    <div class="callout tip"><div class="callout-title">Tip: ask the port, then remember the answer</div><p>Keep the enabled mask (<code>conf.txmode.offloads</code>) in your per-port state. The fast path then branches once per burst: "port has IPV4_CKSUM offload? set the flag; otherwise call <code>rte_ipv4_cksum()</code>". Setting a Tx flag on a port that did not enable the offload is undefined behaviour: some PMDs ignore it, some send garbage.</p></div>
+
+    <!-- ===================================================== 3 -->
+    <h2 id="rx-cksum"><span class="sec-num">3</span>Rx checksum flags</h2>
+    <p>With <code>RTE_ETH_RX_OFFLOAD_IPV4_CKSUM</code>, <code>_UDP_CKSUM</code> and <code>_TCP_CKSUM</code> enabled (the shorthand <code>RTE_ETH_RX_OFFLOAD_CHECKSUM</code> is all three), the NIC verifies checksums on arrival and reports the result in <code>m-&gt;ol_flags</code>. The inner (or only) IP checksum and the inner L4 checksum each get <strong>two bits</strong>, which encode four states:</p>
+    <div class="table-wrap">
+      <table class="compact">
+        <thead><tr><th>State</th><th>IP bits (4, 7)</th><th>L4 bits (3, 8)</th><th>Meaning</th><th>What the app should do</th></tr></thead>
+        <tbody>
+          <tr><td>UNKNOWN</td><td><code>00</code></td><td><code>00</code></td><td>the NIC did not check (offload off, or packet not parsed)</td><td>verify in software if you care</td></tr>
+          <tr><td>BAD</td><td>bit 4</td><td>bit 3</td><td>checksum is wrong</td><td>drop or count it</td></tr>
+          <tr><td>GOOD</td><td>bit 7</td><td>bit 8</td><td>checksum is right</td><td>trust it, skip software check</td></tr>
+          <tr><td>NONE</td><td>bits 4+7</td><td>bits 3+8</td><td>checksum field is not valid, but the data is (e.g. UDP checksum 0 in IPv4, or a VM peer that never computed it)</td><td>accept; recompute if you forward it</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>Always compare against the masks, never test a single bit: <code>(ol &amp; RTE_MBUF_F_RX_IP_CKSUM_MASK) == RTE_MBUF_F_RX_IP_CKSUM_GOOD</code>. Testing <code>ol &amp; RTE_MBUF_F_RX_IP_CKSUM_GOOD</code> alone is also true for NONE. The values are in <span class="src-path">lib/mbuf/rte_mbuf_core.h</span>.</p>
+    <p>Tunnelled packets add <strong>outer</strong> flags, which follow different rules. The outer IP checksum has a single bit, <code>RTE_MBUF_F_RX_OUTER_IP_CKSUM_BAD</code> (bit 5): it can only say "bad"; there is no outer "good". The outer L4 checksum has its own two-bit field, <code>RTE_MBUF_F_RX_OUTER_L4_CKSUM_MASK</code> (bits 21 and 22), whose four states are <code>UNKNOWN</code> (00), <code>BAD</code> (bit 21), <code>GOOD</code> (bit 22) and <code>INVALID</code> (both bits), not NONE. The decoder below shows only the low 11 bits (10..0), so it covers bit 5 but not the outer L4 field.</p>
+
+    <div class="widget" id="w-rxflags">
+      <div class="widget-head"><span class="widget-title">Rx checksum flag decoder</span><span class="badge">interactive</span></div>
+      <div class="widget-body">
+        <div class="scroll-x w-scroll"><svg viewBox="0 0 640 230" role="img" aria-label="The low 11 bits (10..0) of ol_flags; click a bit to toggle it and see the decoded IP and L4 checksum state"></svg></div>
+      </div>
+      <div class="controls">
+        <span class="small muted">presets (real values from rx_cksum on):</span>
+        <button class="btn small" type="button" data-v="0x180">udp-good 0x180</button>
+        <button class="btn small" type="button" data-v="0x110">udp-badIP 0x110</button>
+        <button class="btn small" type="button" data-v="0x088">udp-badL4 0x088</button>
+        <button class="btn small" type="button" data-v="0x188">udp-zero 0x188</button>
+        <button class="btn small" type="button" data-v="0x000">offload off 0x000</button>
+      </div>
+      <div class="w-msg" id="rxflags-msg"></div>
+    </div>
+
+    <h3 id="rx-cksum-run">rx_cksum.c: five hand-made frames, offload off and on</h3>
+    <p><code>inject.py</code> writes five frames into the kernel side of a tap interface with an <code>AF_PACKET</code> socket, so the DPDK <code>net_tap</code> port receives them: a good UDP datagram, one with a corrupted IP checksum, one with a corrupted UDP checksum, one with UDP checksum 0, and a good TCP segment. Each payload starts with a label. The receive loop decodes the two states:</p>
+    <div class="code-block">
+      <div class="code-head"><span class="file">code/rx_cksum.c (excerpt)</span><span class="lang">C</span></div>
+<pre data-lines><code class="language-c">static const char *
+ip_state(uint64_t f)
+{
+	switch (f &amp; RTE_MBUF_F_RX_IP_CKSUM_MASK) {
+	case RTE_MBUF_F_RX_IP_CKSUM_GOOD: return "GOOD";
+	case RTE_MBUF_F_RX_IP_CKSUM_BAD:  return "BAD";
+	case RTE_MBUF_F_RX_IP_CKSUM_NONE: return "NONE";
+	default:                          return "UNKNOWN";
+	}
+}
+
+	struct rte_eth_conf conf = {0};
+	if (on)  /* request only what the port can do */
+		conf.rxmode.offloads = RTE_ETH_RX_OFFLOAD_CHECKSUM &amp; di.rx_offload_capa;
+	printf("RX checksum offload %s (rxmode.offloads=0x%" PRIx64 ")\n",
+	       on ? "ON" : "OFF", conf.rxmode.offloads);</code></pre>
+    </div>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt (section 3)</span></div>
+<pre><span class="prompt">$ </span><span class="cmd">./rx_cksum -l 0 --no-pci --no-huge -m 128 --file-prefix=ch19-rx --vdev=net_tap0,iface=ch19tap2 -- off &amp;</span>
+inject.py: sent 5 frames on ch19tap2
+RX checksum offload OFF (rxmode.offloads=0x0)
+  udp-good   ptype=L2_ETHER L3_IPV4 L4_UDP      ol_flags=0x000  IP=UNKNOWN L4=UNKNOWN
+  udp-badIP  ptype=L2_ETHER L3_IPV4 L4_UDP      ol_flags=0x000  IP=UNKNOWN L4=UNKNOWN
+  udp-badL4  ptype=L2_ETHER L3_IPV4 L4_UDP      ol_flags=0x000  IP=UNKNOWN L4=UNKNOWN
+  udp-zero   ptype=L2_ETHER L3_IPV4 L4_UDP      ol_flags=0x000  IP=UNKNOWN L4=UNKNOWN
+  tcp-good   ptype=L2_ETHER L3_IPV4 L4_TCP      ol_flags=0x000  IP=UNKNOWN L4=UNKNOWN
+  (0 other frames from the kernel ignored)
+
+<span class="prompt">$ </span><span class="cmd">./rx_cksum -l 0 --no-pci --no-huge -m 128 --file-prefix=ch19-rx --vdev=net_tap0,iface=ch19tap2 -- on &amp;</span>
+inject.py: sent 5 frames on ch19tap2
+RX checksum offload ON (rxmode.offloads=0xe)
+  udp-good   ptype=L2_ETHER L3_IPV4 L4_UDP      ol_flags=0x180  IP=<span class="ok">GOOD</span>    L4=<span class="ok">GOOD</span>
+<span class="hl">  udp-badIP  ptype=L2_ETHER L3_IPV4 L4_UDP      ol_flags=0x110  IP=<span class="err">BAD</span>     L4=GOOD</span>
+<span class="hl">  udp-badL4  ptype=L2_ETHER L3_IPV4 L4_UDP      ol_flags=0x088  IP=GOOD    L4=<span class="err">BAD</span></span>
+<span class="hl">  udp-zero   ptype=L2_ETHER L3_IPV4 L4_UDP      ol_flags=0x188  IP=GOOD    L4=NONE</span>
+  tcp-good   ptype=L2_ETHER L3_IPV4 L4_TCP      ol_flags=0x180  IP=<span class="ok">GOOD</span>    L4=<span class="ok">GOOD</span>
+  (0 other frames from the kernel ignored)</pre>
+    </div>
+    <p class="output-caption">With the offload off, every packet says UNKNOWN, including the broken ones: the PMD promises nothing. With it on, <code>net_tap</code> (<code>tap_verify_csum()</code>, doing in software what a NIC does in hardware) reports BAD exactly where <code>inject.py</code> corrupted a checksum, and NONE for the UDP datagram that carried no checksum. <code>packet_type</code> is filled in both cases, because tap always runs <code>rte_net_get_ptype()</code>.</p>
+
+    <div class="callout pitfall"><div class="callout-title">Pitfall: a BAD flag does not drop the packet</div><p>The NIC delivers bad-checksum packets with the flag set; dropping them is your job. Forwarding them unchanged spreads corruption, and an application that recomputes checksums on Tx "repairs" a corrupted packet into a valid-looking one.</p></div>
+
+    <!-- ===================================================== 4 -->
+    <h2 id="tx-cksum"><span class="sec-num">4</span>Tx checksum offload and tx_prepare</h2>
+    <p>To have the NIC fill in checksums for a packet you must tell it four things, all in the mbuf:</p>
+    <ol>
+      <li><strong>Which checksums</strong>: <code>RTE_MBUF_F_TX_IP_CKSUM</code> for the IPv4 header, and one L4 value: <code>RTE_MBUF_F_TX_UDP_CKSUM</code> or <code>RTE_MBUF_F_TX_TCP_CKSUM</code> (they share a 2-bit field, <code>RTE_MBUF_F_TX_L4_MASK</code>).</li>
+      <li><strong>Which IP version</strong>: <code>RTE_MBUF_F_TX_IPV4</code> or <code>RTE_MBUF_F_TX_IPV6</code>. Required whenever an L4 flag or TSO is set.</li>
+      <li><strong>Where the headers are</strong>: <code>m-&gt;l2_len</code> (14 for plain Ethernet, 18 with a VLAN tag), <code>m-&gt;l3_len</code> (20 for IPv4 without options), and for TSO <code>m-&gt;l4_len</code>. The NIC does not parse the packet to find them.</li>
+      <li><strong>A prepared packet</strong>: the IPv4 <code>hdr_checksum</code> set to 0, and the L4 checksum field seeded with the <span class="key-term">pseudo-header checksum</span> (source and destination address, protocol, length) &mdash; <code>rte_ipv4_phdr_cksum(ip, ol_flags)</code> or <code>rte_ipv6_phdr_cksum()</code>. Intel-style NICs add the L4 header and payload to that seed. For TSO the length is left out of the seed (the NIC does not know each segment's length in advance); <code>rte_ipv4_phdr_cksum()</code> does this when <code>ol_flags</code> contains <code>RTE_MBUF_F_TX_TCP_SEG</code>.</li>
+    </ol>
+    <p>Step&nbsp;4 depends on the NIC. Some want the pseudo-header seed, some want zero, some have limits on segment count or header length. That is the job of <code>rte_eth_tx_prepare(port, queue, pkts, n)</code>: it calls the PMD's <code>tx_pkt_prepare</code> callback, which checks each packet and fixes it up for <em>this</em> hardware, and returns how many packets at the start of the array are OK (on failure <code>rte_errno</code> says why). Intel PMDs implement it with two public helpers you can call yourself:</p>
+    <ul>
+      <li><code>rte_validate_tx_offload(m)</code> (<span class="src-path">lib/mbuf/rte_mbuf.h</span>): flag consistency checks, e.g. TSO needs <code>tso_segsz != 0</code> and, for IPv4, <code>IP_CKSUM</code>.</li>
+      <li><code>rte_net_intel_cksum_prepare(m)</code> (<span class="src-path">lib/net/rte_net.h</span>): zeroes the IP checksum and writes the pseudo-header seed into the L4 checksum field.</li>
+    </ul>
+    <p>A PMD with nothing to prepare (net_tap, net_af_packet, net_null) has no callback; ethdev then installs a dummy that returns <code>n</code>. Calling <code>rte_eth_tx_prepare()</code> unconditionally before <code>rte_eth_tx_burst()</code> is therefore portable and nearly free.</p>
+
+    <div class="widget" id="w-who">
+      <div class="widget-head"><span class="widget-title">Who does what: one TSO packet from the app to the wire</span><span class="badge">interactive</span></div>
+      <div class="widget-body">
+        <div class="scroll-x w-scroll"><svg viewBox="0 0 680 290" role="img" aria-label="Step-through of a 3054-byte TCP packet: mbuf fields, tx_prepare, PMD descriptors, NIC segmentation into three frames"></svg></div>
+      </div>
+    </div>
+
+    <h3 id="txoff-code">txoff.c: proof on the kernel side</h3>
+    <p><code>txoff</code> builds Ethernet/IPv4/UDP and TCP packets whose IP checksum is 0 and whose L4 checksum holds only the pseudo-header seed, sets the flags and lengths, and sends them on <code>net_tap</code>. <code>cap.py</code> is an <code>AF_PACKET</code> socket on the kernel side of the tap: it recomputes both checksums of every frame that arrives, so it shows whether the "NIC" really did the work.</p>
+    <div class="code-block">
+      <div class="code-head"><span class="file">code/txoff.c (excerpt: build and request)</span><span class="lang">C</span></div>
+<pre data-lines><code class="language-c">	ip-&gt;hdr_checksum = 0;          /* NOT computed: the "NIC" does it */
+
+	if (tcp) {
+		struct rte_tcp_hdr *t = (struct rte_tcp_hdr *)(ip + 1);
+		memset(t, 0, sizeof(*t));
+		t-&gt;src_port = rte_cpu_to_be_16(5555);
+		t-&gt;dst_port = rte_cpu_to_be_16(7777);
+		t-&gt;sent_seq = rte_cpu_to_be_32(1000);
+		t-&gt;data_off = (sizeof(*t) / 4) &lt;&lt; 4;
+		t-&gt;tcp_flags = RTE_TCP_ACK_FLAG | RTE_TCP_PSH_FLAG;
+		t-&gt;rx_win = rte_cpu_to_be_16(0xffff);
+		/* For TSO the pseudo-header sum is taken WITHOUT the length:
+		 * rte_ipv4_phdr_cksum() leaves it out when TCP_SEG is set. */
+		t-&gt;cksum = rte_ipv4_phdr_cksum(ip, ol_flags);
+	} else {
+		struct rte_udp_hdr *u = (struct rte_udp_hdr *)(ip + 1);
+		u-&gt;src_port = rte_cpu_to_be_16(5555);
+		u-&gt;dst_port = rte_cpu_to_be_16(9999);
+		u-&gt;dgram_len = rte_cpu_to_be_16(sizeof(*u) + paylen);
+		/* Seed the L4 checksum with the pseudo-header sum only. */
+		u-&gt;dgram_cksum = rte_ipv4_phdr_cksum(ip, ol_flags);
+	}
+	memset(p + RTE_ETHER_HDR_LEN + 20 + l4, 'A', paylen);
+
+	/* The offload "request": lengths tell the NIC where headers are. */
+	m-&gt;l2_len = RTE_ETHER_HDR_LEN;
+	m-&gt;l3_len = 20;
+	m-&gt;l4_len = l4;
+	m-&gt;ol_flags = ol_flags;
+	return m;</code></pre>
+    </div>
+    <div class="code-block">
+      <div class="code-head"><span class="file">code/txoff.c (excerpt: the three packets)</span><span class="lang">C</span></div>
+<pre data-lines><code class="language-c">	send_one("A: UDP, IP+UDP cksum offload",
+		 build(0, 32, RTE_MBUF_F_TX_IPV4 | RTE_MBUF_F_TX_IP_CKSUM |
+			      RTE_MBUF_F_TX_UDP_CKSUM));
+	rte_delay_ms(200);
+	send_one("B: UDP, same bytes, NO offload flags", build(0, 32, 0));
+	rte_delay_ms(200);
+	struct rte_mbuf *t = build(1, 3000, RTE_MBUF_F_TX_IPV4 |
+				  RTE_MBUF_F_TX_IP_CKSUM | RTE_MBUF_F_TX_TCP_SEG);
+	t-&gt;tso_segsz = 1000;           /* TCP payload bytes per segment (MSS) */
+	send_one("C: TCP 3000 B, TCP_SEG tso_segsz=1000", t);</code></pre>
+    </div>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt (section 2a)</span></div>
+<pre><span class="prompt">$ </span><span class="cmd">./txoff -l 0 --no-pci --no-huge -m 128 --file-prefix=ch19-tx --vdev=net_tap0,iface=ch19tap1 &amp;</span>
+tx_offload_capa=0x802e want=0x2e missing=0x0
+queue setup order: tx first
+rte_validate_tx_offload(TCP_SEG, tso_segsz=0)   -&gt; -22
+rte_validate_tx_offload(TCP_SEG, no IP_CKSUM)   -&gt; -22
+rte_validate_tx_offload(ok flags, l3_len=0)     -&gt; 0
+rte_net_intel_cksum_prepare -&gt; 0, UDP cksum field 0x1234 -&gt; 0x1662 (pseudo-header sum)
+A: UDP, IP+UDP cksum offload             pkt_len=   74 ol_flags=0xf0000000000000 prepare=1 sent=1
+B: UDP, same bytes, NO offload flags     pkt_len=   74 ol_flags=0x0              prepare=1 sent=1
+C: TCP 3000 B, TCP_SEG tso_segsz=1000    pkt_len= 3054 ol_flags=0xc4000000000000 prepare=1 sent=1
+port stats: opackets=5 obytes=3310 oerrors=0
+<span class="dim">--- kernel side (python3 -I cap.py ch19tap1 5) ---</span>
+<span class="dim">cap.py: listening on ch19tap1 for 5 s</span>
+captured UDP len=74 ip_id=7 ip_csum=valid l4_csum=valid
+<span class="hl">captured UDP len=74 ip_id=7 ip_csum=<span class="err">INVALID</span> l4_csum=<span class="err">INVALID</span></span>
+<span class="hl">captured TCP len=1054 ip_id=7 seq=1000 ip_csum=valid l4_csum=valid</span>
+<span class="hl">captured TCP len=1054 ip_id=8 seq=2000 ip_csum=valid l4_csum=valid</span>
+<span class="hl">captured TCP len=1054 ip_id=9 seq=3000 ip_csum=valid l4_csum=valid</span>
+</pre>
+    </div>
+    <p class="output-caption">Packet A left DPDK with IP checksum 0 and arrived with both checksums valid: the offload filled them in. Packet B has the same bytes but no flags and arrives invalid: nothing magic happens without the request. Packet C, one 3054-byte mbuf, arrived as three 1054-byte frames with sequence numbers 1000, 2000, 3000, incrementing IP ids and valid checksums: that is TSO. The first lines show <code>rte_validate_tx_offload()</code> rejecting TSO without an MSS or without the IPv4 checksum flag, and that it does <em>not</em> check the length fields (<code>l3_len=0</code> passes).</p>
+
+    <h3 id="tso">TSO in more detail, and a net_tap trap</h3>
+    <p><span class="key-term">TSO</span> (TCP segmentation offload) needs <code>RTE_ETH_TX_OFFLOAD_TCP_TSO</code> on the port and, per packet, <code>RTE_MBUF_F_TX_TCP_SEG</code>, <code>RTE_MBUF_F_TX_IPV4</code>/<code>IPV6</code>, <code>l2_len</code>, <code>l3_len</code>, <code>l4_len</code> (TCP header length, options included) and <code>tso_segsz</code>, the payload bytes per segment (the MSS, not the frame size). The NIC copies the headers onto each segment, sets the sequence number, IP total length and IP id, clears FIN/PSH on all but the last segment and computes every checksum. UDP has an equivalent (<code>RTE_ETH_TX_OFFLOAD_UDP_TSO</code>, <code>RTE_MBUF_F_TX_UDP_SEG</code>), which produces IP fragments of one big datagram.</p>
+    <p>While writing this chapter, TSO on <code>net_tap</code> failed at first: <code>tx_burst</code> returned 0 and <code>oerrors</code> went up. The cause is in the PMD: net_tap uses one kernel file descriptor for Rx queue N and Tx queue N, and only the queue-setup call that <em>creates</em> that descriptor initialises the Tx GSO context that implements TSO (<code>tap_setup_queue()</code> in <span class="src-path">drivers/net/tap/rte_eth_tap.c</span>). Set up the Rx queue first and the GSO context stays zeroed, so <code>rte_gso_segment()</code> returns <code>-EINVAL</code>. <code>txoff rxfirst</code> reproduces it:</p>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt (section 2b)</span></div>
+<pre><span class="prompt">$ </span><span class="cmd">./txoff -l 0 --no-pci --no-huge -m 128 --file-prefix=ch19-tx --vdev=net_tap0,iface=ch19tap1 -- rxfirst &amp;</span>
+tx_offload_capa=0x802e want=0x2e missing=0x0
+<span class="hl">queue setup order: rx first</span>
+rte_validate_tx_offload(TCP_SEG, tso_segsz=0)   -&gt; -22
+rte_validate_tx_offload(TCP_SEG, no IP_CKSUM)   -&gt; -22
+rte_validate_tx_offload(ok flags, l3_len=0)     -&gt; 0
+rte_net_intel_cksum_prepare -&gt; 0, UDP cksum field 0x1234 -&gt; 0x1662 (pseudo-header sum)
+A: UDP, IP+UDP cksum offload             pkt_len=   74 ol_flags=0xf0000000000000 prepare=1 sent=1
+B: UDP, same bytes, NO offload flags     pkt_len=   74 ol_flags=0x0              prepare=1 sent=1
+<span class="hl">C: TCP 3000 B, TCP_SEG tso_segsz=1000    pkt_len= 3054 ol_flags=0xc4000000000000 prepare=1 sent=0</span>
+<span class="hl">port stats: opackets=2 obytes=148 oerrors=1</span>
+<span class="dim">--- kernel side (python3 -I cap.py ch19tap1 5) ---</span>
+<span class="dim">cap.py: listening on ch19tap1 for 5 s</span>
+captured UDP len=74 ip_id=7 ip_csum=valid l4_csum=valid
+captured UDP len=74 ip_id=7 ip_csum=<span class="err">INVALID</span> l4_csum=<span class="err">INVALID</span>
+</pre>
+    </div>
+    <p class="output-caption">Same program, only the queue setup order differs: checksum offload still works, TSO does not (<code>sent=0</code>, <code>oerrors=1</code>, no TCP frames on the kernel side). All examples in this chapter set up Tx queues before Rx queues on tap.</p>
+
+    <h3 id="tunnels">Tunnel recipes and udp_tunnel_port_add</h3>
+    <p>For an encapsulated packet (ch10 built a VXLAN frame by hand) the NIC must know two sets of headers. The mbuf has <code>outer_l2_len</code> and <code>outer_l3_len</code> for the outer Ethernet and IP headers, and the meaning of <code>l2_len</code> changes: it covers <em>everything between the outer IP header and the inner IP header</em>, i.e. outer UDP + VXLAN + inner Ethernet.</p>
+    <figure class="diagram">
+      <div class="scroll-x">
+      <svg viewBox="0 0 720 170" role="img" aria-labelledby="f3t" style="min-width:560px">
+        <title id="f3t">Length fields for a VXLAN packet with checksum offload and TSO</title>
+        <rect class="svg-box c6" x="10" y="40" width="70" height="44"/><text class="svg-label center small" x="45" y="62">outer Eth 14</text>
+        <rect class="svg-box c6" x="80" y="40" width="80" height="44"/><text class="svg-label center small" x="120" y="62">outer IPv4 20</text>
+        <rect class="svg-box c5" x="160" y="40" width="60" height="44"/><text class="svg-label center small" x="190" y="62">UDP 8</text>
+        <rect class="svg-box c5" x="220" y="40" width="70" height="44"/><text class="svg-label center small" x="255" y="62">VXLAN 8</text>
+        <rect class="svg-box c5" x="290" y="40" width="80" height="44"/><text class="svg-label center small" x="330" y="62">inner Eth 14</text>
+        <rect class="svg-box c1" x="370" y="40" width="80" height="44"/><text class="svg-label center small" x="410" y="62">inner IPv4 20</text>
+        <rect class="svg-box c1" x="450" y="40" width="70" height="44"/><text class="svg-label center small" x="485" y="62">TCP 20</text>
+        <rect class="svg-box c3" x="520" y="40" width="190" height="44"/><text class="svg-label center small" x="615" y="62">payload (segmented by tso_segsz)</text>
+        <path class="svg-arrow both c6" d="M12,100 L78,100"/><text class="svg-label center small mono" x="45" y="118">outer_l2_len</text>
+        <path class="svg-arrow both c6" d="M82,100 L158,100"/><text class="svg-label center small mono" x="120" y="138">outer_l3_len</text>
+        <path class="svg-arrow both c5" d="M162,100 L368,100"/><text class="svg-label center small mono" x="265" y="118">l2_len = 8 + 8 + 14 = 30</text>
+        <path class="svg-arrow both c1" d="M372,100 L448,100"/><text class="svg-label center small mono" x="410" y="118">l3_len</text>
+        <path class="svg-arrow both c1" d="M452,100 L518,100"/><text class="svg-label center small mono" x="485" y="138">l4_len</text>
+        <text class="svg-label small" x="10" y="24">ol_flags: OUTER_IPV4 | OUTER_IP_CKSUM | [OUTER_UDP_CKSUM] | TUNNEL_VXLAN | IPV4 | IP_CKSUM | TCP_SEG</text>
+      </svg>
+      </div>
+      <figcaption><span class="fig-num"></span>VXLAN offload recipe (from <span class="src-path">doc/guides/prog_guide/mbuf_lib.rst</span>, "Meta Information"). Zero the outer and inner IP checksums, seed the inner TCP checksum with <code>rte_ipv4_phdr_cksum()</code>. The port needs <code>OUTER_IPV4_CKSUM</code> and, for TSO, <code>VXLAN_TNL_TSO</code> (or the generic <code>UDP_TNL_TSO</code>).</figcaption>
+    </figure>
+    <p>How does the NIC know that UDP port 4789 means VXLAN? It has a parser table of "UDP port &rarr; tunnel type". The IANA ports are usually pre-loaded; a deployment that uses another port (Linux defaulted to 8472 for years) must register it with <code>rte_eth_dev_udp_tunnel_port_add(port, &amp;(struct rte_eth_udp_tunnel){ .udp_port = 4790, .prot_type = RTE_ETH_TUNNEL_TYPE_VXLAN })</code>. Until then, the NIC sees ordinary UDP: Rx <code>packet_type</code> stops at <code>L4_UDP</code>, inner checksums are not verified, RSS hashes on the outer header only, and rte_flow rules with VXLAN items (ch20) do not match. On our PMDs the call returns <code>-ENOTSUP</code> (section&nbsp;1 output).</p>
+
+    <!-- ===================================================== 5 -->
+    <h2 id="other-offloads"><span class="sec-num">5</span>The rest of the offload menu</h2>
+    <div class="table-wrap">
+      <table class="compact">
+        <thead><tr><th>Offload (RTE_ETH_..._OFFLOAD_)</th><th>Per-packet side</th><th>Notes</th></tr></thead>
+        <tbody>
+          <tr><td>Rx <code>VLAN_STRIP</code></td><td><code>RTE_MBUF_F_RX_VLAN | RX_VLAN_STRIPPED</code>, tag in <code>vlan_tci</code></td><td>the tag is removed from the data; <code>QINQ_STRIP</code> for the outer tag (<code>vlan_tci_outer</code>)</td></tr>
+          <tr><td>Tx <code>VLAN_INSERT</code></td><td><code>RTE_MBUF_F_TX_VLAN</code> + <code>vlan_tci</code></td><td>software fallback: <code>rte_vlan_insert(&amp;m)</code>; exercise&nbsp;1</td></tr>
+          <tr><td>Rx <code>SCATTER</code></td><td>multi-segment mbufs on Rx</td><td>needed when frames are larger than one mbuf data room (jumbo frames)</td></tr>
+          <tr><td>Tx <code>MULTI_SEGS</code></td><td>chained mbufs on Tx</td><td>without it a PMD may assume <code>nb_segs == 1</code></td></tr>
+          <tr><td>Tx <code>MBUF_FAST_FREE</code></td><td>none</td><td>promise: all mbufs of a queue come from one pool and have refcnt 1, so the PMD can bulk-free without checks. Never with indirect mbufs (GSO, ip_frag)</td></tr>
+          <tr><td>Rx <code>RSS_HASH</code></td><td><code>RTE_MBUF_F_RX_RSS_HASH</code>, <code>hash.rss</code></td><td>ch15; reuse it as a flow-table hash (ch17)</td></tr>
+          <tr><td>Rx <code>TCP_LRO</code></td><td>merged TCP segments, <code>RTE_MBUF_F_RX_LRO</code>, <code>tso_segsz</code></td><td>the hardware cousin of GRO; bad for routers (changes packets you forward)</td></tr>
+          <tr><td>Rx <code>TIMESTAMP</code></td><td>dynamic field + flag</td><td>section&nbsp;7</td></tr>
+          <tr><td>Tx <code>SEND_ON_TIMESTAMP</code></td><td>dynamic field <code>rte_dynfield_timestamp</code> + Tx flag</td><td>the NIC holds the packet until the given time (time-based scheduling)</td></tr>
+          <tr><td>Rx <code>KEEP_CRC</code></td><td>the 4-byte FCS stays in the data</td><td></td></tr>
+          <tr><td>Rx/Tx <code>SECURITY</code></td><td>inline IPsec/MACsec</td><td>ch26</td></tr>
+          <tr><td>Rx <code>BUFFER_SPLIT</code></td><td>header and payload in different mbufs</td><td>section&nbsp;6</td></tr>
+          <tr><td>Tx <code>MT_LOCKFREE</code></td><td>none</td><td>several lcores may call <code>tx_burst</code> on one queue (net_null has it)</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>The full matrix of which driver supports which feature is generated from the files in <span class="src-path">doc/guides/nics/features/*.ini</span> (for example <span class="src-path">doc/guides/nics/features/tap.ini</span>), described in <span class="src-path">doc/guides/nics/features.rst</span>. Check it before buying a NIC for a design that depends on an offload (ch23 has the qualification checklist).</p>
+
+    <!-- ===================================================== 6 -->
+    <h2 id="buffer-split"><span class="sec-num">6</span>Buffer split, multi-mempool Rx and hardware reassembly</h2>
+    <p>Three newer Rx features change <em>where</em> packet data lands. All three return an error on every virtual PMD here, so this section is about the structures; the probes in section&nbsp;2 show the real return codes.</p>
+    <h3 id="split">Buffer split</h3>
+    <p>With <code>RTE_ETH_RX_OFFLOAD_BUFFER_SPLIT</code> the NIC writes the first bytes of each frame (the headers) into an mbuf from one pool and the rest (the payload) into an mbuf from another, chained together. Why? The headers can go into small mbufs in fast memory that the CPU touches, while the payload goes into large buffers in memory the CPU never reads: GPU memory (gpudev, ch27), an external buffer the application owns, or simply a pool sized for jumbo frames. The split point is given per segment either as a byte <code>length</code> or as a protocol boundary in <code>proto_hdr</code>.</p>
+    <figure class="diagram">
+      <div class="scroll-x">
+      <svg viewBox="0 0 720 250" role="img" aria-labelledby="f4t" style="min-width:560px">
+        <title id="f4t">Buffer split: one frame split into a header mbuf from a small pool and a payload mbuf from a large pool</title>
+        <text class="svg-label bold" x="20" y="24">received frame</text>
+        <rect class="seg-hdr" x="20" y="34" width="150" height="34"/><text class="svg-label center small" x="95" y="51">Eth+IPv4+UDP 42 B</text>
+        <rect class="seg-pay" x="170" y="34" width="420" height="34"/><text class="svg-label center small" x="380" y="51">payload 1458 B</text>
+        <path class="svg-arrow c1" d="M95,70 L95,128"/>
+        <path class="svg-arrow c3" d="M380,70 L470,128"/>
+        <rect class="svg-box c2" x="20" y="132" width="230" height="96"/>
+        <text class="svg-label bold" x="32" y="152">rx_seg[0].split</text>
+        <text class="svg-label small mono" x="32" y="172">.mp = hdr_pool (128 B)</text>
+        <text class="svg-label small mono" x="32" y="190">.proto_hdr = ETHER|IPV4|UDP</text>
+        <text class="svg-label small" x="32" y="214">mbuf 1: data_len 42</text>
+        <rect class="svg-box c2" x="330" y="132" width="250" height="96"/>
+        <text class="svg-label bold" x="342" y="152">rx_seg[1].split</text>
+        <text class="svg-label small mono" x="342" y="172">.mp = data_pool (2 KB)</text>
+        <text class="svg-label small mono" x="342" y="190">.length = 0 (the rest)</text>
+        <text class="svg-label small" x="342" y="214">mbuf 2: data_len 1458</text>
+        <path class="svg-arrow c7" d="M250,180 L326,180"/><text class="svg-label center small" x="288" y="172">next</text>
+        <rect class="svg-box c1" x="596" y="132" width="118" height="110"/>
+        <text class="svg-label center small" x="655" y="156">rxconf:</text>
+        <text class="svg-label center small mono" x="655" y="178">rx_seg,</text>
+        <text class="svg-label center small mono" x="655" y="192">rx_nseg = 2</text>
+        <text class="svg-label center small mono" x="655" y="206">mb_pool=NULL</text>
+        <text class="svg-label center small mono" x="655" y="220">offloads |=</text>
+        <text class="svg-label center small mono" x="655" y="234">BUFFER_SPLIT</text>
+      </svg>
+      </div>
+      <figcaption><span class="fig-num"></span>Buffer split at the struct level. <code>union rte_eth_rxseg</code> holds a <code>struct rte_eth_rxseg_split</code> (<code>mp</code>, <code>length</code>, <code>offset</code>, <code>proto_hdr</code>). The queue is set up with <code>mb_pool = NULL</code> and <code>rx_conf-&gt;rx_seg</code>/<code>rx_nseg</code>. Since 26.07 a segment with <code>mp = NULL</code> is discarded ("selective Rx", if <code>rx_seg_capa.selective_rx</code>).</figcaption>
+    </figure>
+    <p>The capability side is <code>dev_info.rx_seg_capa</code> (<code>max_nseg</code>, <code>multi_pools</code>, <code>offset_allowed</code>, <code>offset_align_log2</code>, <code>selective_rx</code>) and <code>rte_eth_buffer_split_get_supported_hdr_ptypes()</code>, which lists the <code>RTE_PTYPE_*</code> values usable in <code>proto_hdr</code>. The setup in <code>offload_caps.c</code>:</p>
+    <div class="code-block">
+      <div class="code-head"><span class="file">code/offload_caps.c (excerpt)</span><span class="lang">C</span></div>
+<pre data-lines><code class="language-c">	union rte_eth_rxseg seg[2];
+	memset(seg, 0, sizeof(seg));
+	seg[0].split.mp = hdr_mp;
+	seg[0].split.proto_hdr = RTE_PTYPE_L2_ETHER | RTE_PTYPE_L3_IPV4 |
+				 RTE_PTYPE_L4_UDP;
+	seg[1].split.mp = mp;          /* the rest of the packet */
+	struct rte_eth_rxconf rxq = di.default_rxconf;
+	rxq.offloads = RTE_ETH_RX_OFFLOAD_BUFFER_SPLIT;
+	rxq.rx_seg = seg;
+	rxq.rx_nseg = 2;
+	rc = rte_eth_rx_queue_setup(port, 0, 256, SOCKET_ID_ANY, &amp;rxq, NULL);
+	printf("  rx_queue_setup(BUFFER_SPLIT, 2 segs) -&gt; %s\n", rc_str(rc));
+
+	/* Multi-mempool Rx: two pools of different sizes for one queue. */
+	struct rte_mempool *pools[2] = { hdr_mp, mp };
+	rxq = di.default_rxconf;
+	rxq.rx_mempools = pools;
+	rxq.rx_nmempool = 2;
+	rc = rte_eth_rx_queue_setup(port, 0, 256, SOCKET_ID_ANY, &amp;rxq, NULL);
+	printf("  rx_queue_setup(rx_mempools, 2 pools) -&gt; %s\n", rc_str(rc));</code></pre>
+    </div>
+    <h3 id="multi-mempool">Multi-mempool Rx</h3>
+    <p>A different idea with a similar shape: give one Rx queue <em>several</em> pools of different buffer sizes (<code>rxconf.rx_mempools</code>, <code>rx_nmempool</code>, up to <code>dev_info.max_rx_mempools</code>), and the NIC picks, per packet, the smallest buffer that fits. 64-byte ACKs no longer pin 2&nbsp;KB buffers. On our PMDs <code>max_rx_mempools</code> is 0 and ethdev refuses with "Too many Rx mempools 2 vs maximum 0".</p>
+    <h3 id="hw-reassembly">Hardware vs software IP reassembly</h3>
+    <p>Some NICs (inline IPsec NICs, mostly) can reassemble IP fragments themselves. The API is a sequence: <code>rte_eth_ip_reassembly_capability_get()</code> returns the limits (<code>struct rte_eth_ip_reassembly_params</code>: <code>timeout_ms</code>, <code>max_frags</code>, <code>flags</code> = <code>RTE_ETH_DEV_REASSEMBLY_F_IPV4</code>/<code>_IPV6</code>); <code>rte_eth_ip_reassembly_conf_set()</code> enables it with values at or below those limits, after configure and before start; <code>rte_eth_ip_reassembly_conf_get()</code> reads back the configuration currently in force. In 26.11 the <code>rte_eth_ip_reassembly_*</code> calls (and <code>rte_eth_buffer_split_get_supported_hdr_ptypes()</code>) were promoted from experimental to stable, so no <code>ALLOW_EXPERIMENTAL_API</code> is needed. Because the hardware can give up (timeout, too many fragments), the PMD registers a dynamic flag and field with <code>rte_eth_ip_reassembly_dynfield_register()</code>: an mbuf with the "incomplete" flag carries the fragments it has, and the application finishes the job in software with <code>lib/ip_frag</code> (section&nbsp;10). Every PMD here returns <code>-ENOTSUP</code> for the first call, so software reassembly is the only path.</p>
+
+    <!-- ===================================================== 7 -->
+    <h2 id="timestamps"><span class="sec-num">7</span>Timestamps and PTP</h2>
+    <h3 id="rx-ts">Rx timestamps</h3>
+    <p>"When did this packet arrive?" matters for latency measurement, for pcapng captures (ch16) and for clock synchronisation. If you call <code>rte_rdtsc()</code> after <code>rte_eth_rx_burst()</code> returns, you measure when <em>you</em> saw it: possibly microseconds after the NIC did. With <code>RTE_ETH_RX_OFFLOAD_TIMESTAMP</code> the PMD stamps each mbuf at reception time instead. The stamp lives in a <span class="key-term">dynamic field</span> (ch7): the PMD calls <code>rte_mbuf_dyn_rx_timestamp_register(&amp;offset, &amp;flag)</code>, which registers the field <code>RTE_MBUF_DYNFIELD_TIMESTAMP_NAME</code> (type <code>rte_mbuf_timestamp_t</code>, a <code>uint64_t</code>) and an Rx flag; the application calls the same function (or <code>rte_mbuf_dynfield_lookup()</code>) to get the same offset, and reads <code>*RTE_MBUF_DYNFIELD(m, offset, rte_mbuf_timestamp_t *)</code> when <code>m-&gt;ol_flags &amp; flag</code>.</p>
+    <p>The unit is device-specific: often NIC clock ticks. <code>rte_eth_read_clock(port, &amp;ticks)</code> reads the same clock now, so you can relate stamps to the present (the header comment in <span class="src-path">lib/ethdev/rte_ethdev.h</span> shows how to measure its frequency against <code>rte_delay_ms()</code>). net_af_packet reports nanoseconds of the kernel's <code>CLOCK_REALTIME</code>, taken by the kernel when the frame entered the packet socket.</p>
+
+    <h3 id="ptp-math">IEEE 1588 in four timestamps</h3>
+    <p>The <span class="key-term">Precision Time Protocol</span> (PTP, IEEE 1588) synchronises a <span class="key-term">time receiver</span> clock (the follower) to a <span class="key-term">time transmitter</span> clock (the leader) over the network. These are the IEEE 1588g-2022 names; DPDK uses them too (<code>struct ptpv2_time_receiver_ordinary</code> in ptpclient.c), while older texts and <code>ptp4l</code> still say "slave" and "master". PTP never assumes the clocks agree; instead it measures. The transmitter sends <strong>Sync</strong> and notes when it left: <var>t1</var> (transmitter clock). The receiver notes when it arrived: <var>t2</var> (receiver clock). In "two-step" mode the transmitter cannot put <var>t1</var> into the Sync itself (it is only known after transmission), so it sends <var>t1</var> in a <strong>Follow_Up</strong>. The receiver then sends <strong>Delay_Req</strong> at <var>t3</var> (receiver clock), the transmitter receives it at <var>t4</var> (transmitter clock) and returns <var>t4</var> in <strong>Delay_Resp</strong>. With <var>o</var> = receiver &minus; transmitter offset and path delays <var>d<sub>tr</sub></var> (transmitter to receiver), <var>d<sub>rt</sub></var> (receiver to transmitter):</p>
+    <div class="box">
+      <p class="mono-sm">t2 &minus; t1 = d<sub>tr</sub> + o &nbsp;&nbsp;&nbsp; t4 &minus; t3 = d<sub>rt</sub> &minus; o</p>
+      <p class="mono-sm">offset = ((t2 &minus; t1) &minus; (t4 &minus; t3)) / 2 &nbsp;&nbsp; mean path delay = ((t2 &minus; t1) + (t4 &minus; t3)) / 2</p>
+      <p>These are exact only if <var>d<sub>tr</sub></var> = <var>d<sub>rt</sub></var>. Any asymmetry becomes an offset error of (<var>d<sub>tr</sub></var> &minus; <var>d<sub>rt</sub></var>)/2, and PTP cannot detect it. Drag the sliders below and watch the error.</p>
+    </div>
+
+    <div class="widget" id="w-ptp">
+      <div class="widget-head"><span class="widget-title">PTP exchange: t1..t4 and path asymmetry</span><span class="badge">interactive</span></div>
+      <div class="widget-body">
+        <div class="scroll-x w-scroll"><svg viewBox="0 0 640 300" role="img" aria-label="Time transmitter and time receiver timelines with Sync, Follow_Up, Delay_Req and Delay_Resp messages; sliders change the path delays and the true offset"></svg></div>
+        <div class="stat-row">
+          <div class="stat"><div class="stat-label">true offset</div><div class="stat-value" id="ptp-true">0</div></div>
+          <div class="stat"><div class="stat-label">measured offset</div><div class="stat-value" id="ptp-off">0</div></div>
+          <div class="stat"><div class="stat-label">measured delay</div><div class="stat-value" id="ptp-del">0</div></div>
+          <div class="stat"><div class="stat-label">error</div><div class="stat-value" id="ptp-err">0</div></div>
+        </div>
+      </div>
+      <div class="controls">
+        <label>transmitter&rarr;receiver delay <input type="range" id="ptp-dms" min="10" max="90" value="40"> <output id="ptp-dms-o"></output></label>
+        <label>receiver&rarr;transmitter delay <input type="range" id="ptp-dsm" min="10" max="90" value="40"> <output id="ptp-dsm-o"></output></label>
+        <label>true offset <input type="range" id="ptp-o" min="-40" max="40" value="15"> <output id="ptp-o-o"></output></label>
+      </div>
+    </div>
+
+    <p>Where the stamps are taken decides the accuracy. A stamp taken by software after <code>rx_burst</code> includes DMA, ring and polling delay that varies from packet to packet. <strong>Hardware timestamping</strong> latches <var>t1</var>..<var>t4</var> in the MAC/PHY as the frame's start crosses the wire, giving nanosecond accuracy. A switch in the path adds queueing delay; a <span class="key-term">transparent clock</span> measures how long each event message stayed inside it (the residence time) and adds that to the message's <code>correctionField</code>, which the time receiver subtracts.</p>
+
+    <h3 id="timesync-api">The ethdev timesync API</h3>
+    <div class="table-wrap">
+      <table class="compact">
+        <thead><tr><th>Call</th><th>Purpose</th></tr></thead>
+        <tbody>
+          <tr><td><code>rte_eth_timesync_enable(port)</code> / <code>_disable</code></td><td>turn on IEEE 1588 stamping of PTP frames in the NIC</td></tr>
+          <tr><td><code>rte_eth_timesync_read_rx_timestamp(port, &amp;ts, flags)</code></td><td>read the latched Rx stamp of the last PTP frame (<code>flags</code> is device-specific: the Rx timesync register index on i40e, 0 on igb/ixgbe; the stamped mbuf carries <code>RTE_MBUF_F_RX_IEEE1588_PTP | RTE_MBUF_F_RX_IEEE1588_TMST</code>)</td></tr>
+          <tr><td><code>rte_eth_timesync_read_tx_timestamp(port, &amp;ts)</code></td><td>read the Tx stamp of a frame sent with <code>RTE_MBUF_F_TX_IEEE1588_TMST</code> (poll until it is ready)</td></tr>
+          <tr><td><code>rte_eth_timesync_read_time</code> / <code>write_time</code></td><td>read or set the NIC's PTP clock</td></tr>
+          <tr><td><code>rte_eth_timesync_adjust_time(port, delta_ns)</code></td><td>step the NIC clock</td></tr>
+          <tr><td><code>rte_eth_timesync_adjust_freq(port, ppm)</code></td><td>slew its frequency: the servo's output, in ppm with a 16-bit fraction ("scaled ppm", as the kernel's <code>adjfine</code>)</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p><span class="src-path">examples/ptpclient/ptpclient.c</span> is a minimal time receiver built on these calls; testpmd has an <code>ieee1588</code> forwarding mode that prints the stamps. None of our PMDs has a PTP clock:</p>
+    <div class="code-block">
+      <div class="code-head"><span class="file">code/timesync_probe.c (excerpt)</span><span class="lang">C</span></div>
+<pre data-lines><code class="language-c">	int rc = rte_mbuf_dyn_rx_timestamp_register(&amp;off, &amp;flag);
+	printf("\nrx timestamp dynfield: rc=%d offset=%d flag=0x%" PRIx64
+	       " (lookup by name: offset %d)\n", rc, off, flag,
+	       rte_mbuf_dynfield_lookup(RTE_MBUF_DYNFIELD_TIMESTAMP_NAME, NULL));
+	printf("waiting for frames on port %u ...\n", ts_port);
+
+	int got = 0;
+	uint64_t end = rte_get_tsc_cycles() + 6 * rte_get_tsc_hz();
+	while (got &lt; 3 &amp;&amp; rte_get_tsc_cycles() &lt; end) {
+		struct rte_mbuf *b[8];
+		uint16_t nb = rte_eth_rx_burst(ts_port, 0, b, 8);
+		struct timespec now;
+		clock_gettime(CLOCK_REALTIME, &amp;now);
+		uint64_t now_ns = (uint64_t)now.tv_sec * 1000000000ULL + now.tv_nsec;
+		for (uint16_t i = 0; i &lt; nb; i++) {
+			struct rte_mbuf *m = b[i];
+			uint16_t et = rte_be_to_cpu_16(*rte_pktmbuf_mtod_offset(m,
+					uint16_t *, 12));
+			if (et == 0x88f7 &amp;&amp; (m-&gt;ol_flags &amp; flag)) {
+				uint64_t t = *RTE_MBUF_DYNFIELD(m, off, rte_mbuf_timestamp_t *);</code></pre>
+    </div>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt (section 6a)</span></div>
+<pre><span class="prompt">$ </span><span class="cmd">./timesync_probe -l 0 --no-pci --no-huge -m 128 --file-prefix=ch19-ts --vdev=net_null0 --vdev=net_tap0,iface=ch19tap3 --vdev=net_af_packet0,iface=ch19c &amp;</span>
+<span class="hl">ptp_inject.py: sent 3 Sync frames on ch19d</span>
+port 0 net_null0       RX TIMESTAMP capa=0
+  timesync_enable=-95 (Operation not supported) read_time=-95 (Operation not supported) adjust_time=-95 (Operation not supported)
+  read_rx_timestamp=-95 (Operation not supported) read_clock=-95 (Operation not supported)
+port 1 net_tap0        RX TIMESTAMP capa=0
+  timesync_enable=-95 (Operation not supported) read_time=-95 (Operation not supported) adjust_time=-95 (Operation not supported)
+  read_rx_timestamp=-95 (Operation not supported) read_clock=-95 (Operation not supported)
+<span class="hl">port 2 net_af_packet0  RX TIMESTAMP capa=1</span>
+  timesync_enable=-95 (Operation not supported) read_time=-95 (Operation not supported) adjust_time=-95 (Operation not supported)
+  read_rx_timestamp=-95 (Operation not supported) read_clock=-95 (Operation not supported)
+
+rx timestamp dynfield: rc=0 offset=96 flag=0x800000 (lookup by name: offset 96)
+<span class="hl">waiting for frames on port 2 ...</span>
+<span class="hl">  frame 1: len=58 ethertype=0x88f7 stamp=1796348907.237848704 (kernel stamped it 3 us before the app saw it)</span>
+<span class="hl">  frame 2: len=58 ethertype=0x88f7 stamp=1796348907.287997461 (kernel stamped it 1 us before the app saw it)</span>
+<span class="hl">  frame 3: len=58 ethertype=0x88f7 stamp=1796348907.338111198 (kernel stamped it 1 us before the app saw it)</span></pre>
+    </div>
+    <p class="output-caption">Every timesync call returns <code>-ENOTSUP</code> (Linux has a PTP hardware clock API, but no software PMD here maps to one). net_af_packet does offer Rx timestamps: <code>ptp_inject.py</code> sent three PTP Sync frames on the peer veth, and each arrived with a kernel stamp that was a microsecond or so older than the moment the application looked. Those are software stamps on a VM: good to microseconds, not nanoseconds.</p>
+
+    <h3 id="ptp-relay">A software transparent clock: dpdk-ptp_tap_relay_sw</h3>
+    <p>Added in 26.07 (and present in 26.11), <span class="src-path">examples/ptp_tap_relay_sw/</span> sits between a DPDK port (the "physical" side, where the PTP time transmitter is) and a net_tap interface (where <code>ptp4l -S</code> would run as the time receiver). It forwards every frame both ways. For PTP <strong>event</strong> messages (Sync, Delay_Req, Pdelay_*) it takes a <code>CLOCK_MONOTONIC</code> stamp after <code>rx_burst</code> and another just before <code>tx_burst</code>, and adds the difference to <code>correctionField</code> with <code>rte_ptp_add_correction()</code> from <span class="src-path">lib/net/rte_ptp.h</span> (also introduced in 26.07) (the field holds nanoseconds &times; 2<sup>16</sup>). <strong>General</strong> messages (Follow_Up, Delay_Resp) pass untouched.</p>
+    <p>We have neither a PTP time transmitter nor ptp4l, so <code>ptp_inject.py</code> plays both: it builds PTPv2 layer-2 frames (EtherType 0x88F7, destination 01:1B:19:00:00:00) with a 34-byte header, sends Sync + Follow_Up into the veth peer of the relay's af_packet port, sends Delay_Req into the tap, and captures what comes out on the opposite sides.</p>
+    <div class="code-block">
+      <div class="code-head"><span class="file">code/ptp_inject.py (excerpt)</span><span class="lang">Python</span></div>
+<pre data-lines><code>def ptp(msg_type, seq, src_mac, two_step=False, origin_ns=0):
+    """Ether header + 34-byte PTP common header + 10-byte timestamp."""
+    flags = 0x0200 if two_step else 0          # twoStepFlag
+    sec, ns = divmod(origin_ns, 10**9)
+    body = struct.pack('!HIi', sec &gt;&gt; 32, sec &amp; 0xffffffff, ns)
+    hdr = struct.pack('!BBHBBHqI8sHHBb',
+                      msg_type &amp; 0x0f,          # transportSpecific=0 | messageType
+                      2,                        # versionPTP = 2
+                      34 + len(body),           # messageLength
+                      0, 0,                     # domainNumber, minorSdoId
+                      flags,
+                      0,                        # correctionField (ns &lt;&lt; 16)
+                      0,                        # messageTypeSpecific
+                      src_mac[:3] + b'\xff\xfe' + src_mac[3:],   # clockIdentity (EUI-64)
+                      1,                        # portNumber
+                      seq,                      # sequenceId
+                      {0: 0, 1: 1, 8: 2, 9: 3}.get(msg_type, 5),  # controlField
+                      0)                        # logMessageInterval
+    return PTP_MCAST + src_mac + b'\x88\xf7' + hdr + body</code></pre>
+    </div>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt (section 6b)</span></div>
+<pre><span class="prompt">$ </span><span class="cmd">$DPDK_SRC/build/examples/dpdk-ptp_tap_relay_sw -l 1-2 --no-pci --no-huge -m 256 --file-prefix=ch19-ptp --vdev=net_af_packet0,iface=ch19va --vdev=net_tap0,iface=ch19tap4 -- -p 0 -t 1 -T 3 &amp;</span>
+<span class="prompt">$ </span><span class="cmd">python3 -I ptp_inject.py relay ch19vb ch19tap4</span>
+sent 3 x (Sync + Follow_Up) on ch19vb and 3 x Delay_Req on ch19tap4
+what came out of the relay:
+<span class="hl">  TAP  got Sync      seq=0 correctionField=108855296 (= 1.661 us residence)</span>
+  TAP  got Follow_Up seq=0 correctionField=0 (= 0.000 us residence)
+<span class="hl">  TAP  got Sync      seq=1 correctionField=32374784 (= 0.494 us residence)</span>
+  TAP  got Follow_Up seq=1 correctionField=0 (= 0.000 us residence)
+<span class="hl">  TAP  got Sync      seq=2 correctionField=10813440 (= 0.165 us residence)</span>
+  TAP  got Follow_Up seq=2 correctionField=0 (= 0.000 us residence)
+<span class="hl">  PHY  got Delay_Req seq=0 correctionField=2228224 (= 0.034 us residence)</span>
+<span class="hl">  PHY  got Delay_Req seq=1 correctionField=3801088 (= 0.058 us residence)</span>
+<span class="hl">  PHY  got Delay_Req seq=2 correctionField=3080192 (= 0.047 us residence)</span>
+[PTP-SW] Initializing PHY port 0...
+[PTP-SW] Initializing TAP port 1...
+[PTP-SW] PTP Software Relay ready
+[PTP-SW]   PHY port:     0
+[PTP-SW]   TAP port:     1
+[PTP-SW]   Stats every:  3 seconds
+[PTP-SW]   Correction:   Transparent Clock (SW timestamps)
+[PTP-SW] 
+[PTP-SW] Run ptp4l:  ptp4l -i dtap0 -m -s -S
+[PTP-SW] Relay loop started on lcore 1
+[PTP-SW]   PHY port 0  &lt;--&gt;  TAP port 1
+[PTP-SW]   Correction field updates: enabled for event messages
+[PTP-SW] === Statistics ===
+[PTP-SW]   PHY RX total:   6
+[PTP-SW]   PHY RX PTP:     6
+[PTP-SW]   TAP TX:         6
+[PTP-SW]   TAP RX total:   3
+[PTP-SW]   TAP RX PTP:     3
+[PTP-SW]   PHY TX:         3
+<span class="hl">[PTP-SW]   Corrections:    6</span>
+[PTP-SW] Stopping ports...</pre>
+    </div>
+    <p class="output-caption">All 6 frames from the "network" reached the tap and all 3 Delay_Req went the other way. Only the event messages (Sync, Delay_Req) got a non-zero <code>correctionField</code>: 108855296 / 65536 = 1661&nbsp;ns (1.661&nbsp;&micro;s) of residence for the first Sync in this run (the field holds ns &times; 2<sup>16</sup>; values vary between runs). Follow_Up was left alone. Note how small these numbers are: the relay stamps after <code>rx_burst</code> returns, so the time the frame spent in the kernel and in the af_packet ring before that is not counted. The sample's Limitations section notes that software timestamps have microsecond-class jitter; hardware stamps remove these blind spots.</p>
+
+    <div class="callout warning"><div class="callout-title">Not measured here</div><p>We did not run a PTP servo: ptp4l is not installed and no PMD here exposes a PTP clock, so this chapter shows no synchronisation accuracy numbers. The sample's guide quotes 500&ndash;1000&nbsp;ns RMS with a hardware-stamped time transmitter; that is their measurement, not ours.</p></div>
+
+    <!-- ===================================================== 8 -->
+    <h2 id="gso"><span class="sec-num">8</span>GSO: segmentation in software</h2>
+    <p>When the port has no TSO, or you need segments in memory (to encrypt each one, to put them on a ring, to count them), <code>lib/gso</code> does the NIC's job in software. You describe the job once in a <code>struct rte_gso_ctx</code> (<span class="src-path">lib/gso/rte_gso.h</span>):</p>
+    <div class="table-wrap">
+      <table class="compact">
+        <thead><tr><th>Field</th><th>Meaning</th></tr></thead>
+        <tbody>
+          <tr><td><code>direct_pool</code></td><td>pool for the small mbufs that hold each segment's copy of the headers</td></tr>
+          <tr><td><code>indirect_pool</code></td><td>pool for indirect mbufs (data room 0 is enough) that point into the original payload</td></tr>
+          <tr><td><code>gso_types</code></td><td>which kinds to segment, using the Tx offload bits: <code>RTE_ETH_TX_OFFLOAD_TCP_TSO</code>, <code>_UDP_TSO</code>, <code>_VXLAN_TNL_TSO</code>, <code>_GRE_TNL_TSO</code></td></tr>
+          <tr><td><code>gso_size</code></td><td>maximum size of an output <em>frame</em>, headers included (e.g. 1514). Not the MSS, unlike <code>tso_segsz</code>!</td></tr>
+          <tr><td><code>flag</code></td><td><code>RTE_GSO_FLAG_IPID_FIXED</code> keeps the same IP id on every segment; 0 increments it</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p><code>rte_gso_segment(pkt, &amp;ctx, out, n_out)</code> reads <code>pkt-&gt;ol_flags</code> (it needs <code>RTE_MBUF_F_TX_TCP_SEG</code> or <code>_UDP_SEG</code> plus the IP version and tunnel flags) and the length fields, and returns the number of segments (or 0 if the packet already fits, or a negative errno). Each output segment is a two-mbuf chain: a direct mbuf with the headers (sequence number, IP total length and id updated) and an indirect mbuf attached to the original at the right offset. No payload byte is copied.</p>
+    <figure class="diagram">
+      <div class="scroll-x">
+      <svg viewBox="0 0 720 230" role="img" aria-labelledby="f5t" style="min-width:560px">
+        <title id="f5t">A GSO segment is a direct header mbuf chained to an indirect mbuf that points into the original packet's buffer</title>
+        <text class="svg-label bold" x="20" y="22">original mbuf (refcnt 1 &rarr; 1 + number of segments)</text>
+        <rect class="seg-hdr" x="20" y="32" width="60" height="34"/><text class="svg-label center small" x="50" y="49">hdrs</text>
+        <rect class="seg-pay" x="80" y="32" width="120" height="34"/><text class="svg-label center small" x="140" y="49">1460 B</text>
+        <rect class="seg-pay alt" x="200" y="32" width="120" height="34"/><text class="svg-label center small" x="260" y="49">1460 B</text>
+        <rect class="seg-pay alt2" x="320" y="32" width="120" height="34"/><text class="svg-label center small" x="380" y="49">1460 B</text>
+        <text class="svg-label small" x="450" y="49">... 700 B</text>
+        <g>
+          <rect class="seg-hdr" x="40" y="140" width="60" height="34"/><text class="svg-label center small" x="70" y="157">hdrs'</text>
+          <rect class="svg-box c7 dashed" x="104" y="140" width="80" height="34"/><text class="svg-label center small" x="144" y="157">indirect</text>
+          <text class="svg-label center small" x="112" y="194">segment 0 (direct + indirect)</text>
+          <path class="ptr" d="M144,138 C144,100 140,90 140,70"/>
+        </g>
+        <g>
+          <rect class="seg-hdr" x="290" y="140" width="60" height="34"/><text class="svg-label center small" x="320" y="157">hdrs'</text>
+          <rect class="svg-box c7 dashed" x="354" y="140" width="80" height="34"/><text class="svg-label center small" x="394" y="157">indirect</text>
+          <text class="svg-label center small" x="362" y="194">segment 1</text>
+          <path class="ptr" d="M394,138 C394,100 262,92 260,70"/>
+        </g>
+        <path class="svg-arrow c7 dashed" d="M50,68 C50,100 66,110 70,136"/>
+        <text class="svg-label small" x="520" y="140">hdrs' = copied headers,</text>
+        <text class="svg-label small" x="520" y="158">seq, ip id, length fixed</text>
+        <text class="svg-label small" x="520" y="182">checksums: NOT computed;</text>
+        <text class="svg-label small" x="520" y="200">set offload flags or fix</text>
+      </svg>
+      </div>
+      <figcaption><span class="fig-num"></span>Zero-copy segmentation. Every indirect mbuf holds a reference to the original, so freeing the original only drops its own reference. The same structure is used by <code>rte_ipv4_fragment_packet()</code> (section&nbsp;10). Never enable <code>MBUF_FAST_FREE</code> on a queue that sends indirect mbufs.</figcaption>
+    </figure>
+    <div class="code-block">
+      <div class="code-head"><span class="file">code/gso_gro.c (excerpt: Part 1)</span><span class="lang">C</span></div>
+<pre data-lines><code class="language-c">	struct rte_gso_ctx gso = {
+		.direct_pool = direct, .indirect_pool = indirect,
+		.gso_types = RTE_ETH_TX_OFFLOAD_TCP_TSO,
+		.gso_size = 1514,     /* max size of an output frame, headers incl. */
+		.flag = 0,            /* 0 = increment IP id per segment */
+	};
+	struct rte_mbuf *segs[MAXSEG];
+	printf("input: len=%u refcnt=%u ol_flags has TCP_SEG=%d\n", big-&gt;pkt_len,
+	       rte_mbuf_refcnt_read(big), !!(big-&gt;ol_flags &amp; RTE_MBUF_F_TX_TCP_SEG));
+	int n = rte_gso_segment(big, &amp;gso, segs, MAXSEG);
+	printf("rte_gso_segment -&gt; %d segments (MSS = 1514 - 54 = 1460)\n", n);
+	if (n &lt;= 0)
+		rte_exit(EXIT_FAILURE, "gso failed: %d\n", n);
+	for (int i = 0; i &lt; n; i++) {
+		char tag[16];
+		snprintf(tag, sizeof(tag), "seg %d", i);
+		show(tag, segs[i]);
+	}
+	printf("seg 0: first mbuf %s (%u B headers), second mbuf %s -&gt; original\n",
+	       RTE_MBUF_DIRECT(segs[0]) ? "direct" : "indirect", segs[0]-&gt;data_len,
+	       RTE_MBUF_DIRECT(segs[0]-&gt;next) ? "direct" : "indirect");
+	printf("input refcnt now %u (1 + %d indirect references)\n",
+	       rte_mbuf_refcnt_read(big), n);
+	rte_pktmbuf_free(big);  /* GSO never frees the input: we drop our ref */
+	printf("after freeing the input: refcnt %u, data lives on in segments\n",</code></pre>
+    </div>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt (section 4, Part 1)</span></div>
+<pre><span class="prompt">$ </span><span class="cmd">./gso_gro -l 0 --no-pci --no-huge -m 128 --file-prefix=ch19-gso</span>
+=== Part 1: GSO ===
+input: len=8054 refcnt=1 ol_flags has TCP_SEG=1
+rte_gso_segment -&gt; 6 segments (MSS = 1514 - 54 = 1460)
+  seg 0   len=1514 nb_segs= 2 ip_id=101 seq=1000 flags=A
+  seg 1   len=1514 nb_segs= 2 ip_id=102 seq=2460 flags=A
+  seg 2   len=1514 nb_segs= 2 ip_id=103 seq=3920 flags=A
+  seg 3   len=1514 nb_segs= 2 ip_id=104 seq=5380 flags=A
+  seg 4   len=1514 nb_segs= 2 ip_id=105 seq=6840 flags=A
+<span class="hl">  seg 5   len= 754 nb_segs= 2 ip_id=106 seq=8300 flags=AP</span>
+seg 0: first mbuf direct (54 B headers), second mbuf indirect -&gt; original
+<span class="hl">input refcnt now 7 (1 + 6 indirect references)</span>
+after freeing the input: refcnt 6, data lives on in segments
+</pre>
+    </div>
+    <p class="output-caption">8000 bytes of payload at 1460 per segment = 5 full segments (7300 bytes) + 700 bytes: 6 frames, the last one 54 + 700 = 754 bytes. IP ids count up from the original's, only the last segment keeps the PSH flag, and the input's refcnt went from 1 to 7. <strong>Ownership rule:</strong> <code>rte_gso_segment()</code> never frees the input packet; the caller drops its own reference with <code>rte_pktmbuf_free()</code> and the payload stays alive until the last segment is freed (by the PMD after transmission).</p>
+
+    <div class="callout pitfall"><div class="callout-title">Pitfall: GSO does not compute checksums</div><p>The segments keep the input's offload flags minus <code>TCP_SEG</code>. If you set <code>RTE_MBUF_F_TX_IP_CKSUM | RTE_MBUF_F_TX_TCP_CKSUM</code> on the input and the port has those offloads, the NIC fixes each segment. If not, compute them per segment in software (<code>rte_ipv4_cksum()</code>, <code>rte_ipv4_udptcp_cksum_mbuf()</code>, which handles chained mbufs).</p></div>
+
+    <!-- ===================================================== 9 -->
+    <h2 id="gro"><span class="sec-num">9</span>GRO: merging on receive</h2>
+    <p><span class="key-term">GRO</span> (generic receive offload) is the reverse: it merges consecutive TCP segments of one flow into one big packet, so the rest of the pipeline handles one packet instead of many. It is useful in an application that terminates TCP or inspects payload (a proxy, a vhost backend handing packets to a VM), and harmful in a pure forwarder, which should send exactly what it received. GRO decides by <code>m-&gt;packet_type</code> (so it must be set: by the PMD with ptype support, or by you with <code>rte_net_get_ptype()</code>) and by <code>l2_len</code>/<code>l3_len</code>/<code>l4_len</code>. Two segments merge when they belong to the same flow (MACs, IPs, ports, ACK number), the sequence numbers are contiguous, and (when the DF bit is clear) the IP ids are consecutive. Only pure-ACK segments start a flow; PSH or FIN segments can be appended but cause a flush.</p>
+    <h3 id="gro-modes">Lightweight and heavyweight mode</h3>
+    <ul>
+      <li><strong>Lightweight</strong>: <code>rte_gro_reassemble_burst(pkts, n, &amp;param)</code>. Builds a temporary table on the stack, merges what it can <em>within this burst</em>, and writes the results back into <code>pkts</code>; returns the new count. Nothing is held between calls, so no added latency. <code>struct rte_gro_param</code>: <code>gro_types</code> (<code>RTE_GRO_TCP_IPV4</code>, <code>RTE_GRO_TCP_IPV6</code>, <code>RTE_GRO_UDP_IPV4</code>, <code>RTE_GRO_IPV4_VXLAN_TCP_IPV4</code>, ...), <code>max_flow_num</code>, <code>max_item_per_flow</code>.</li>
+      <li><strong>Heavyweight</strong>: <code>ctx = rte_gro_ctx_create(&amp;param)</code>, then <code>rte_gro_reassemble(pkts, n, ctx)</code> <em>keeps</em> mergeable packets in the context across bursts and returns only the ones it could not use. Packets leave with <code>rte_gro_timeout_flush(ctx, timeout_cycles, types, out, max)</code>, which returns those older than the timeout (a timeout of 0 flushes everything). <code>rte_gro_get_pkt_count(ctx)</code> tells you how many are held. Better merging, at the cost of latency you choose.</li>
+    </ul>
+
+    <div class="widget" id="w-gro">
+      <div class="widget-head"><span class="widget-title">GRO accordion: one burst, then a stalled flow</span><span class="badge">interactive</span></div>
+      <div class="widget-body">
+        <div class="scroll-x w-scroll"><svg viewBox="0 0 640 262" role="img" aria-label="Six TCP segments enter a GRO table one by one; each merges with at most one neighbour. Final steps: a heavyweight GRO context holds a flow with a missing segment until rte_gro_timeout_flush releases it"></svg></div>
+      </div>
+      <div class="controls">
+        <label>arrival order
+          <select id="gro-order">
+            <option value="0,1,2,3,4,5">in order 0 1 2 3 4 5</option>
+            <option value="3,0,5,1,4,2" selected>shuffled 3 0 5 1 4 2 (as in gso_gro.c)</option>
+            <option value="5,4,3,2,1,0">reversed 5 4 3 2 1 0</option>
+            <option value="1,3,5,0,2,4">odd first 1 3 5 0 2 4</option>
+          </select>
+        </label>
+        <button class="btn small" type="button" id="gro-rand">random order</button>
+      </div>
+    </div>
+
+    <div class="code-block">
+      <div class="code-head"><span class="file">code/gso_gro.c (excerpt: Part 3, heavyweight)</span><span class="lang">C</span></div>
+<pre data-lines><code class="language-c">	struct rte_gro_param hp = { .gro_types = RTE_GRO_TCP_IPV4,
+		.max_flow_num = 8, .max_item_per_flow = 8, .socket_id = 0 };
+	void *ctx = rte_gro_ctx_create(&amp;hp);
+	if (ctx == NULL)
+		rte_exit(EXIT_FAILURE, "gro ctx\n");
+
+	/* flow A (port 1111): 3 x 1000 B in order -&gt; mergeable.
+	 * flow B (port 2222): seq 1000 and 3000 -&gt; the 2000 segment is missing. */
+	const uint8_t A = RTE_TCP_ACK_FLAG;  /* only pure ACK starts a GRO flow */
+	struct rte_mbuf *rx[8] = {
+		make_tcp(1000, 1000, 1111, A), make_tcp(1000, 1000, 2222, A),
+		make_tcp(1000, 2000, 1111, A), make_tcp(1000, 3000, 2222, A),
+		make_tcp(1000, 3000, 1111, A),
+	};
+	for (int i = 0; i &lt; 5; i++)
+		rx[i]-&gt;ol_flags = 0;           /* these are RX packets */
+	uint16_t left = rte_gro_reassemble(rx, 5, ctx);
+	printf("rte_gro_reassemble(5 pkts) returned %u unprocessed; table holds %" PRIu64 "\n",
+	       left, rte_gro_get_pkt_count(ctx));
+
+	/* Packets stay in the table until they are older than timeout_cycles.
+	 * A timeout of 0 means "flush everything now". */
+	struct rte_mbuf *fl[8];
+	uint64_t hz = rte_get_tsc_hz();
+	uint16_t nf = rte_gro_timeout_flush(ctx, hz /* 1 s */, RTE_GRO_TCP_IPV4, fl, 8);
+	printf("timeout_flush(1 s) right away -&gt; %u packets (too young)\n", nf);
+	rte_delay_ms(20);
+	nf = rte_gro_timeout_flush(ctx, hz / 100 /* 10 ms */, RTE_GRO_TCP_IPV4, fl, 8);
+	printf("after 20 ms, timeout_flush(10 ms) -&gt; %u packets:\n", nf);</code></pre>
+    </div>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt (section 4, Parts 2 and 3)</span></div>
+<pre>=== Part 2: GRO lightweight (one burst) ===
+burst order: seg0 seg1 seg2 seg3 seg4 seg5
+<span class="hl">rte_gro_reassemble_burst: 6 in -&gt; 1 out</span>
+  merged  len=8054 nb_segs=12 ip_id=101 seq=1000 flags=AP
+burst order: seg3 seg0 seg5 seg1 seg4 seg2
+<span class="hl">rte_gro_reassemble_burst: 6 in -&gt; 3 out</span>
+  merged  len=4434 nb_segs= 6 ip_id=103 seq=3920 flags=A
+  merged  len=2974 nb_segs= 4 ip_id=101 seq=1000 flags=A
+  merged  len= 754 nb_segs= 2 ip_id=106 seq=8300 flags=AP
+
+=== Part 3: GRO heavyweight (context + timeout flush) ===
+rte_gro_reassemble(5 pkts) returned 0 unprocessed; table holds 3
+timeout_flush(1 s) right away -&gt; 0 packets (too young)
+after 20 ms, timeout_flush(10 ms) -&gt; 3 packets:
+<span class="hl">  flow sport=1111 len=3054 nb_segs=3 seq=1000</span>
+<span class="hl">  flow sport=2222 len=1054 nb_segs=1 seq=1000</span>
+<span class="hl">  flow sport=2222 len=1054 nb_segs=1 seq=3000</span>
+table now holds 0
+
+mempool check: direct in use=0 indirect in use=0
+</pre>
+    </div>
+    <p class="output-caption">In order, the six GSO segments merge back into the original 8054-byte packet (now a 12-mbuf chain: GRO links, it does not copy). Shuffled, the same six give 3 packets: GRO merges each arrival with at most one neighbour and never merges two already-merged items, which the widget above reproduces. In heavyweight mode, flow 1111 (three in-order segments) became one 3054-byte packet, flow 2222 kept its two pieces apart because the segment at seq 2000 never came, and nothing left the table until it was older than the flush timeout.</p>
+
+    <!-- ===================================================== 10 -->
+    <h2 id="ipfrag"><span class="sec-num">10</span>IP fragmentation and reassembly</h2>
+    <p>An IP datagram larger than the next link's MTU must be fragmented (IPv4 routers may do it if DF is clear; in IPv6 only the sender may). <code>lib/ip_frag</code> provides both directions (<span class="src-path">lib/ip_frag/rte_ip_frag.h</span>):</p>
+    <ul>
+      <li><code>rte_ipv4_fragment_packet(in, out, n_out, mtu, direct_pool, indirect_pool)</code>: the input mbuf must start at the IPv4 header (strip or <code>rte_pktmbuf_adj()</code> the L2 header first, and prepend a new one to each fragment afterwards). Returns the number of fragments or a negative errno (<code>-ENOTSUP</code> if DF is set, <code>-EINVAL</code> if the MTU is too small, <code>-ENOMEM</code>). Fragment payloads are multiples of 8 bytes. Same zero-copy structure as GSO. <strong>The fragments' IP checksum is left 0</strong>: compute it, or request <code>RTE_MBUF_F_TX_IP_CKSUM</code>.</li>
+      <li><code>rte_ipv6_fragment_packet()</code>: same, inserting an 8-byte Fragment extension header (exercise&nbsp;2).</li>
+      <li><code>rte_ip_frag_table_create(bucket_num, bucket_entries, max_entries, max_cycles, socket)</code>: a hash table of datagrams being reassembled, keyed by (src, dst, id); <code>max_cycles</code> is the timeout in TSC cycles.</li>
+      <li><code>rte_ipv4_frag_reassemble_packet(tbl, &amp;dr, frag, now_tsc, ip_hdr)</code>: feed one fragment (with <code>l2_len</code>/<code>l3_len</code> set). Returns NULL while incomplete, the reassembled chained mbuf when the last piece arrives.</li>
+      <li>The <span class="key-term">death row</span> (<code>struct rte_ip_frag_death_row</code>): mbufs the table decided to drop (timed out, duplicate, table full) are not freed inline but parked there, and <code>rte_ip_frag_free_death_row(&amp;dr, prefetch)</code> frees them when the fast path chooses. <code>rte_ip_frag_table_del_expired_entries()</code> sweeps timed-out entries. Since DPDK 26.07 (<span class="src-path">doc/guides/rel_notes/release_26_07.rst</span>, <code>ip_frag_process()</code> in <span class="src-path">lib/ip_frag/ip_frag_internal.c</span>) an exact duplicate fragment is tolerated: only the duplicate mbuf goes to the death row and the entry keeps collecting. An overlapping fragment, or one that would make the datagram larger than 65535 bytes, is rejected on arrival and the <em>whole</em> datagram is discarded: every stored fragment goes to the death row with it.</li>
+    </ul>
+
+    <div class="widget" id="w-frag">
+      <div class="widget-head"><span class="widget-title">Fragmentation with indirect mbufs, then out-of-order reassembly</span><span class="badge">interactive</span></div>
+      <div class="widget-body">
+        <div class="scroll-x w-scroll"><svg viewBox="0 0 640 280" role="img" aria-label="A 4028-byte datagram fragmented into three direct plus indirect mbuf chains, refcount badge, and a reassembly table filling out of order"></svg></div>
+      </div>
+    </div>
+
+    <div class="code-block">
+      <div class="code-head"><span class="file">code/frag_reasm.c (excerpt)</span><span class="lang">C</span></div>
+<pre data-lines><code class="language-c">static struct rte_mbuf *
+make_dgram(uint16_t plen, uint16_t id, int df)
+{
+	struct rte_mbuf *m = rte_pktmbuf_alloc(direct);
+	if (m == NULL)
+		rte_exit(EXIT_FAILURE, "alloc: %s\n", rte_strerror(rte_errno));
+	struct rte_ipv4_hdr *ip = (struct rte_ipv4_hdr *)rte_pktmbuf_append(m,
+			sizeof(*ip) + sizeof(struct rte_udp_hdr) + plen);
+	if (ip == NULL)
+		rte_exit(EXIT_FAILURE, "append failed\n");
+	memset(ip, 0, sizeof(*ip));
+	ip-&gt;version_ihl = RTE_IPV4_VHL_DEF;
+	ip-&gt;time_to_live = 64;
+	ip-&gt;next_proto_id = IPPROTO_UDP;
+	ip-&gt;total_length = rte_cpu_to_be_16(m-&gt;pkt_len);
+	ip-&gt;packet_id = rte_cpu_to_be_16(id);
+	ip-&gt;fragment_offset = df ? rte_cpu_to_be_16(RTE_IPV4_HDR_DF_FLAG) : 0;
+	ip-&gt;src_addr = rte_cpu_to_be_32(RTE_IPV4(10, 19, 0, 1));
+	ip-&gt;dst_addr = rte_cpu_to_be_32(RTE_IPV4(10, 19, 0, 2));
+	struct rte_udp_hdr *udp = (struct rte_udp_hdr *)(ip + 1);
+	udp-&gt;src_port = rte_cpu_to_be_16(1000);
+	udp-&gt;dst_port = rte_cpu_to_be_16(2000);
+	udp-&gt;dgram_len = rte_cpu_to_be_16(sizeof(*udp) + plen);
+	for (uint16_t i = 0; i &lt; plen; i++)     /* recognisable payload */
+		((uint8_t *)(udp + 1))[i] = (uint8_t)i;
+	ip-&gt;hdr_checksum = rte_ipv4_cksum(ip);
+	return m;
+}
+feed(struct rte_ip_frag_tbl *tbl, struct rte_ip_frag_death_row *dr,
+     struct rte_mbuf *f, uint64_t now)
+{
+	struct rte_ipv4_hdr *ip = rte_pktmbuf_mtod(f, struct rte_ipv4_hdr *);
+	f-&gt;l2_len = 0;                       /* data starts at the IP header */
+	f-&gt;l3_len = rte_ipv4_hdr_len(ip);
+	return rte_ipv4_frag_reassemble_packet(tbl, dr, f, now, ip);
+}</code></pre>
+    </div>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt (section 5)</span></div>
+<pre><span class="prompt">$ </span><span class="cmd">./frag_reasm -l 0 --no-pci --no-huge -m 128 --file-prefix=ch19-frag</span>
+=== Part 1: fragment ===
+<span class="hl">with DF set: rte_ipv4_fragment_packet -&gt; -95 (Operation not supported)</span>
+original: pkt_len=4028 nb_segs=1 refcnt=1
+rte_ipv4_fragment_packet(mtu 1500) -&gt; 3 fragments, original refcnt 4
+  frag 0: pkt_len=1500 segs=2 [direct+indirect] off=   0 MF=1 id=42 cksum=0x0000
+  frag 1: pkt_len=1500 segs=2 [direct+indirect] off=1480 MF=1 id=42 cksum=0x0000
+  frag 2: pkt_len=1068 segs=2 [direct+indirect] off=2960 MF=0 id=42 cksum=0x0000
+
+=== Part 2: reassemble out of order ===
+<span class="dim">IPFRAG: rte_ip_frag_table_create: allocated of 131200 bytes at socket -1</span>
+  feed frag 2 -&gt; pending
+  feed frag 0 -&gt; pending
+<span class="hl">  feed frag 1 -&gt; REASSEMBLED</span>
+  result: pkt_len=4028 nb_segs=6 total_length=4028 frag_off=0x0000 payload intact (first byte 0)
+
+=== Part 3: a lost fragment, timeout and death row ===
+id 43: fed frags 0 and 2, frag 1 lost; mbufs in use: direct=3 indirect=2
+t+50 ms:  del_expired_entries -&gt; death row holds 0 mbufs
+<span class="hl">t+200 ms: del_expired_entries -&gt; death row holds 2 mbufs (the 2 stored fragments)</span>
+rte_ip_frag_free_death_row -&gt; death row 0; in use: direct=0 indirect=0
+final in use: direct=0 indirect=0</pre>
+    </div>
+    <p class="output-caption">With DF set fragmentation is refused (<code>-95</code>). Without it, 4028 bytes at MTU 1500 give 1480 + 1480 + 1048 bytes of IP payload, offsets 0, 1480, 2960 (always multiples of 8), MF set on all but the last, and checksum 0 on each. Fed in the order 2, 0, 1 the table returns the datagram on the last missing piece, as a 6-mbuf chain whose payload is byte-for-byte intact. In Part&nbsp;3 a lost fragment leaves an entry that only goes away when it is older than the 100&nbsp;ms timeout; its two stored fragments go to the death row and are freed there, and every pool ends at zero mbufs in use.</p>
+
+    <div class="callout tip"><div class="callout-title">Where reassembly fits in a forwarder</div><p>Reassemble only what is addressed to you (an IPsec gateway, a tunnel endpoint, a DNS server); a router forwards fragments as they are. <span class="src-path">examples/ip_reassembly/</span> and <span class="src-path">examples/ip_fragmentation/</span> are the full samples, with one table per lcore (the table is not thread-safe) and the death row freed once per burst.</p></div>
+
+    <!-- ===================================================== 11 -->
+    <h2 id="matrix"><span class="sec-num">11</span>What works where</h2>
+    <div class="table-wrap">
+      <table class="compact">
+        <thead><tr><th>Feature</th><th>net_null</th><th>net_ring</th><th>net_tap</th><th>net_af_packet</th><th>Real NICs</th></tr></thead>
+        <tbody>
+          <tr><td>Rx checksum flags</td><td>no</td><td>no</td><td>yes (software)</td><td>no</td><td>almost all</td></tr>
+          <tr><td>Tx IPv4/UDP/TCP checksum</td><td>no</td><td>no</td><td>yes (software)</td><td>no</td><td>almost all</td></tr>
+          <tr><td>TCP TSO</td><td>no</td><td>no</td><td>yes, via lib/gso (Tx queue set up first)</td><td>no</td><td>most</td></tr>
+          <tr><td>VLAN strip / insert</td><td>no</td><td>no</td><td>no</td><td>yes (software in PMD + kernel)</td><td>almost all</td></tr>
+          <tr><td>Rx timestamp</td><td>no</td><td>no</td><td>no</td><td>yes (kernel, ns)</td><td>many</td></tr>
+          <tr><td>IEEE 1588 timesync</td><td>ENOTSUP</td><td>ENOTSUP</td><td>ENOTSUP</td><td>ENOTSUP</td><td>i40e, ice, ixgbe, igb/igc, cnxk, hns3, dpaa2, ... (mlx5: Rx timestamps + read_clock instead)</td></tr>
+          <tr><td>buffer split / multi-mempool</td><td>EINVAL</td><td>EINVAL</td><td>EINVAL</td><td>EINVAL</td><td>mlx5, ice, cnxk, bnxt</td></tr>
+          <tr><td>IP reassembly offload</td><td>ENOTSUP</td><td>ENOTSUP</td><td>ENOTSUP</td><td>ENOTSUP</td><td>cnxk cn10k/cn20k (with inline IPsec)</td></tr>
+          <tr><td>UDP tunnel port add</td><td>ENOTSUP</td><td>ENOTSUP</td><td>ENOTSUP</td><td>ENOTSUP</td><td>i40e, ice, mlx5, ...</td></tr>
+          <tr><td>lib/gso, lib/gro, lib/ip_frag</td><td colspan="5">software, PMD-independent: work everywhere</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="small muted">Virtual PMD columns are the measured results of <code>offload_caps</code>, <code>timesync_probe</code>, <code>txoff</code> and <code>rx_cksum</code> above. The "Real NICs" column is from <span class="src-path">doc/guides/nics/features/*.ini</span>, not tested here.</p>
+
+    <!-- ===================================================== PITFALLS -->
+    <h2 id="pitfalls">Common pitfalls</h2>
+    <ul>
+      <li><strong>One bad fragment kills the datagram (26.07+)</strong>: an overlapping or oversized fragment makes <code>ip_frag</code> drop every fragment it already stored for that datagram onto the death row, while an exact duplicate costs only itself. If the death row suddenly fills with several mbufs per datagram, look for overlapping fragments, not for timeouts.</li>
+      <li><strong><code>rte_eth_dev_configure()</code> returns -22 and logs "does not support Rx offloads X"</strong>: you requested a bit outside <code>rx_offload_capa</code>. Use <code>want &amp; dev_info.rx_offload_capa</code>.</li>
+      <li><strong>Checksums arrive wrong although the flag is set</strong>: missing <code>l2_len</code>/<code>l3_len</code>, or the L4 field not seeded with the pseudo-header sum, or the port offload not enabled at configure time. Call <code>rte_eth_tx_prepare()</code>, and check the kernel side as <code>cap.py</code> does.</li>
+      <li><strong>Testing <code>ol_flags &amp; RTE_MBUF_F_RX_IP_CKSUM_GOOD</code></strong>: also true for NONE (both bits set). Mask first, then compare.</li>
+      <li><strong>Treating UNKNOWN as GOOD</strong>: UNKNOWN means "not checked", for example because the offload is off (section&nbsp;3 output).</li>
+      <li><strong><code>tso_segsz</code> vs <code>gso_size</code></strong>: <code>tso_segsz</code> is payload per segment (MSS); <code>rte_gso_ctx.gso_size</code> is the whole output frame including headers. Mixing them up gives segments 54 bytes too big or too small.</li>
+      <li><strong>TSO on net_tap returns 0 from tx_burst</strong>: the Rx queue was set up before the Tx queue, so the PMD's GSO context was never initialised (section&nbsp;4).</li>
+      <li><strong>Freeing the input after GSO or fragmentation "corrupts" segments</strong>: it does not, it only drops your reference; but <em>modifying</em> the input's payload afterwards changes every segment that points into it.</li>
+      <li><strong>MBUF_FAST_FREE with indirect mbufs</strong>: the PMD bulk-returns mbufs to one pool assuming refcnt 1; GSO and ip_frag output breaks that promise and leaks or double-frees.</li>
+      <li><strong>GRO merges nothing</strong>: <code>packet_type</code> not set, or segments carry PSH/FIN, or IP ids are not consecutive with DF clear.</li>
+      <li><strong>Fragments rejected by the receiver</strong>: <code>rte_ipv4_fragment_packet()</code> leaves the IP checksum at 0; <code>rte_ipv6_fragment_packet()</code> writes id 0 in every Fragment header.</li>
+      <li><strong>Reassembly table grows and mbufs run out</strong>: you never call <code>rte_ip_frag_free_death_row()</code>, or the timeout is far longer than your traffic needs.</li>
+      <li><strong>26.11 API change</strong>: <code>rte_eth_dev_get_name_by_port(port, name, size)</code> now takes the buffer size; old two-argument code no longer compiles (we hit it in <code>offload_caps.c</code>).</li>
+    </ul>
+
+    <!-- ===================================================== CHECK -->
+    <h2 id="check">Check your understanding</h2>
+    <div class="quiz" data-quiz>
+      <div class="quiz-head">Five questions</div>
+      <div class="q" data-answer="2" data-explain="Bits 4 and 7 are both set: that is RTE_MBUF_F_RX_IP_CKSUM_NONE (valid data, invalid checksum field). Bits 3 and 8 together are L4 NONE.">
+        <div class="q-text">A packet arrives with <code>ol_flags &amp; 0xfff == 0x198</code>. What is the IP checksum state?</div>
+        <div class="q-opts">
+          <button class="q-opt">GOOD</button>
+          <button class="q-opt">BAD</button>
+          <button class="q-opt">NONE</button>
+          <button class="q-opt">UNKNOWN</button>
+        </div>
+      </div>
+      <div class="q" data-answer="1" data-explain="tso_segsz is the MSS: 3000 / 1000 = 3 segments, each 54 + 1000 = 1054 bytes on the wire, exactly what cap.py captured.">
+        <div class="q-text">A 3054-byte TCP/IPv4 packet (54 B of headers) is sent with <code>RTE_MBUF_F_TX_TCP_SEG</code> and <code>tso_segsz = 1000</code>. What leaves the NIC?</div>
+        <div class="q-opts">
+          <button class="q-opt">4 frames of up to 1000 bytes</button>
+          <button class="q-opt">3 frames of 1054 bytes</button>
+          <button class="q-opt">3 frames of 1000 bytes</button>
+        </div>
+      </div>
+      <div class="q" data-answer="0" data-explain="Each fragment holds one indirect mbuf attached to the original, and the caller still holds its own reference: 1 + 3 = 4.">
+        <div class="q-text">After <code>rte_ipv4_fragment_packet()</code> produced 3 fragments, what is the input mbuf's refcnt (before you free it)?</div>
+        <div class="q-opts">
+          <button class="q-opt">4</button>
+          <button class="q-opt">1</button>
+          <button class="q-opt">0, the library freed it</button>
+        </div>
+      </div>
+      <div class="q" data-answer="1" data-explain="offset = ((t2-t1)-(t4-t3))/2 = (d_tr - d_rt)/2 + o. A 20 us asymmetry gives a 10 us error that PTP cannot see.">
+        <div class="q-text">The transmitter-to-receiver path takes 50&nbsp;&micro;s and the receiver-to-transmitter path 30&nbsp;&micro;s. By how much is PTP's offset estimate wrong?</div>
+        <div class="q-opts">
+          <button class="q-opt">0, the four timestamps cancel it</button>
+          <button class="q-opt">10 &micro;s</button>
+          <button class="q-opt">20 &micro;s</button>
+          <button class="q-opt">40 &micro;s</button>
+        </div>
+      </div>
+      <div class="q" data-answer="2" data-explain="Without the registration the NIC parser sees plain UDP to port 4790: inner headers are not classified, inner checksums not verified, rte_flow VXLAN items do not match.">
+        <div class="q-text">Your overlay uses VXLAN on UDP port 4790. What does <code>rte_eth_dev_udp_tunnel_port_add()</code> change?</div>
+        <div class="q-opts">
+          <button class="q-opt">It encapsulates outgoing packets in VXLAN</button>
+          <button class="q-opt">It opens a UDP socket on port 4790</button>
+          <button class="q-opt">It tells the NIC parser that UDP/4790 carries VXLAN, so it can parse and offload the inner headers</button>
+        </div>
+      </div>
+      <div class="controls"><button class="btn small quiz-reset" type="button">Reset</button></div>
+    </div>
+
+    <!-- ===================================================== EXERCISES -->
+    <h2 id="exercises">Exercises</h2>
+    <div class="exercise">
+      <div class="box-title">Exercise 1 <span class="tag easy">easy</span> VLAN insertion</div>
+      <p>Send a UDP packet tagged with VLAN 100, priority 5, on net_tap and check the tag on the kernel side. net_tap has no <code>VLAN_INSERT</code> capability, so write the code to use the offload when the port has it and <code>rte_vlan_insert()</code> otherwise, and run it on both net_tap and net_af_packet.</p>
+      <details><summary>Hint</summary><p><code>vlan_tci = (pcp &lt;&lt; 13) | vid</code>. With the offload, set <code>RTE_MBUF_F_TX_VLAN</code> and enable <code>RTE_ETH_TX_OFFLOAD_VLAN_INSERT</code>. The Linux kernel removes the tag before packet sockets see the frame and passes it as <code>PACKET_AUXDATA</code>; <code>cap.py</code> asks for it.</p></details>
+      <details><summary>Solution and output</summary>
+        <p>See <code>code/solutions/vlan_tx.c</code>.</p>
+        <div class="terminal"><div class="term-bar"><span class="title">code/expected_output.txt</span></div>
+<pre><span class="prompt">$ </span><span class="cmd">./vlan_tx -l 0 --no-pci --no-huge -m 128 --file-prefix=ch19-vlan --vdev=net_tap0,iface=ch19tap5 &amp;</span>
+<span class="hl">driver net_tap: VLAN_INSERT capa=0 -&gt; using software rte_vlan_insert()</span>
+sending pkt_len=64 (tag already in the data)
+sent 1
+<span class="dim">--- kernel side ---</span>
+<span class="dim">cap.py: listening on ch19tap5 for 3 s</span>
+<span class="hl">captured UDP len=60 ip_id=0 vlan=100 prio=5 (tag stripped by kernel) ip_csum=valid l4_csum=valid</span>
+
+=== Exercise 1 solution: vlan_tx on net_af_packet (VLAN_INSERT offload) ===
+<span class="prompt">$ </span><span class="cmd">./vlan_tx -l 0 --no-pci --no-huge -m 128 --file-prefix=ch19-vlan --vdev=net_af_packet0,iface=ch19e</span>
+<span class="hl">driver net_af_packet: VLAN_INSERT capa=1 -&gt; using the offload (RTE_MBUF_F_TX_VLAN)</span>
+sending pkt_len=60 (tag to be inserted by the driver)
+sent 1
+<span class="dim">--- kernel side (peer ch19f) ---</span>
+<span class="dim">cap.py: listening on ch19f for 3 s</span>
+<span class="hl">captured UDP len=60 ip_id=0 vlan=100 prio=5 (tag stripped by kernel) ip_csum=valid l4_csum=valid</span></pre></div>
+        <p>"Using the offload" on net_af_packet means using the offload <em>API</em>: the PMD itself calls <code>rte_vlan_insert()</code> in its Tx path, so the work is still software, just hidden behind the capability bit, much like net_tap's checksums.</p>
+      </details>
+    </div>
+    <div class="exercise">
+      <div class="box-title">Exercise 2 <span class="tag medium">medium</span> IPv6 fragmentation</div>
+      <p>Fragment a 4048-byte IPv6/UDP datagram at MTU 1500, deliver the fragments in reverse order to <code>rte_ipv6_frag_reassemble_packet()</code> and verify the payload. Compare with IPv4: where does the fragment information live, what is the per-fragment payload, which header field is missing?</p>
+      <details><summary>Hint</summary><p>Use <code>rte_ipv6_frag_get_ipv6_fragment_header()</code> to find the extension header; set <code>l3_len</code> to 40 + 8. 1500 &minus; 40 &minus; 8 = 1452, rounded down to a multiple of 8.</p></details>
+      <details><summary>Solution and output</summary>
+        <p>See <code>code/solutions/frag6.c</code>. Note <code>id=0x0</code>: the library does not choose a fragment identification for IPv6.</p>
+        <div class="terminal"><div class="term-bar"><span class="title">code/expected_output.txt</span></div>
+<pre><span class="prompt">$ </span><span class="cmd">./frag6 -l 0 --no-pci --no-huge -m 128 --file-prefix=ch19-frag6</span>
+original pkt_len=4048 -&gt; rte_ipv6_fragment_packet(mtu 1500) = 3, refcnt 4
+  frag 0: pkt_len=1496 next_hdr=44 frag_hdr.next=17 off=   0 M=1 id=0x0
+  frag 1: pkt_len=1496 next_hdr=44 frag_hdr.next=17 off=1448 M=1 id=0x0
+  frag 2: pkt_len=1160 next_hdr=44 frag_hdr.next=17 off=2896 M=0 id=0x0
+<span class="dim">IPFRAG: rte_ip_frag_table_create: allocated of 131200 bytes at socket -1</span>
+  feed frag 2 -&gt; pending
+  feed frag 1 -&gt; pending
+<span class="hl">  feed frag 0 -&gt; REASSEMBLED: pkt_len=4048 nb_segs=6 next_hdr=17 payload intact</span></pre></div>
+      </details>
+    </div>
+    <div class="exercise">
+      <div class="box-title">Exercise 3 <span class="tag medium">medium</span> UDP GSO</div>
+      <p>Make <code>gso_gro.c</code> segment an 8000-byte UDP datagram (<code>RTE_MBUF_F_TX_UDP_SEG</code>, <code>gso_types = RTE_ETH_TX_OFFLOAD_UDP_TSO</code>). Print each output's IP <code>fragment_offset</code> and MF bit. Why is the result IP fragments rather than separate UDP datagrams, and which GRO type (<code>RTE_GRO_UDP_IPV4</code>) merges them back?</p>
+      <details><summary>Hint</summary><p>UDP has no sequence numbers, so the only standard way to split one datagram is IP fragmentation: only the first piece carries the UDP header. Read <span class="src-path">lib/gso/gso_udp4.c</span>.</p></details>
+    </div>
+    <div class="exercise">
+      <div class="box-title">Exercise 4 <span class="tag stretch">stretch</span> Offload guard</div>
+      <p>Write <code>int check_tx_offloads(uint16_t port, const struct rte_mbuf *m)</code> that refuses a packet whose <code>ol_flags</code> request an offload the port did not enable (for example <code>RTE_MBUF_F_TX_TCP_SEG</code> without <code>RTE_ETH_TX_OFFLOAD_TCP_TSO</code> in <code>txmode.offloads</code>), and register it as a Tx callback (ch12, <code>rte_eth_add_tx_callback()</code>) in debug builds. Get the enabled set with <code>rte_eth_dev_conf_get()</code>.</p>
+    </div>
+
+    <!-- ===================================================== SUMMARY -->
+    <section class="summary-box">
+      <div class="box-title">Summary</div>
+      <ul>
+        <li>Offloads are requested twice: once per port/queue in the configuration (only bits inside <code>*_offload_capa</code>, or configure fails) and once per packet in <code>ol_flags</code> plus the length fields.</li>
+        <li>Rx checksum state is two bits per checksum: UNKNOWN, BAD, GOOD, NONE. Mask, then compare. A BAD packet is still delivered.</li>
+        <li>Tx checksum offload needs <code>l2_len</code>, <code>l3_len</code>, the IP version flag, a zero IP checksum and a pseudo-header seed; <code>rte_eth_tx_prepare()</code> applies the NIC-specific fix-ups and is free where none are needed.</li>
+        <li>TSO uses <code>tso_segsz</code> (MSS) and <code>l4_len</code>; tunnels add <code>outer_l2_len</code>/<code>outer_l3_len</code> and redefine <code>l2_len</code>; non-standard tunnel ports must be registered with <code>rte_eth_dev_udp_tunnel_port_add()</code>.</li>
+        <li>Buffer split, multi-mempool Rx and IP reassembly offload are described by <code>rte_eth_rxseg_split</code>, <code>rx_mempools</code> and <code>rte_eth_ip_reassembly_params</code>; none is available on virtual PMDs.</li>
+        <li>PTP needs four timestamps; asymmetric paths cause an invisible error of half the asymmetry; hardware stamps and transparent clocks (<code>correctionField</code>) are what make it precise. The timesync API is ENOTSUP here; af_packet gives kernel Rx stamps; <code>ptp_tap_relay_sw</code> shows a software transparent clock.</li>
+        <li><code>lib/gso</code>, <code>lib/gro</code> and <code>lib/ip_frag</code> do the same jobs in software with zero-copy indirect mbufs: mind the refcounts, the ownership of the input, checksums, timeouts and the death row.</li>
+      </ul>
+    </section>
+
+    <section class="references">
+      <h2 id="references">References</h2>
+      <ol>
+        <li>ethdev guide, "Hardware Offload" and "Per-Port and Per-Queue Offloads" <span class="src-path">doc/guides/prog_guide/ethdev/ethdev.rst</span></li>
+        <li>mbuf guide, "Meta Information" (offload recipes incl. VXLAN) <span class="src-path">doc/guides/prog_guide/mbuf_lib.rst</span></li>
+        <li>Offload bits and per-packet flags <span class="src-path">lib/ethdev/rte_ethdev.h</span>, <span class="src-path">lib/mbuf/rte_mbuf_core.h</span></li>
+        <li><code>rte_validate_tx_offload()</code> <span class="src-path">lib/mbuf/rte_mbuf.h</span>; <code>rte_net_intel_cksum_prepare()</code> <span class="src-path">lib/net/rte_net.h</span>; pseudo-header helpers <span class="src-path">lib/net/rte_ip4.h</span>, <span class="src-path">lib/net/rte_ip6.h</span></li>
+        <li>Timestamp dynamic field <span class="src-path">lib/mbuf/rte_mbuf_dyn.h</span>; PTP header and helpers <span class="src-path">lib/net/rte_ptp.h</span></li>
+        <li>GSO <span class="src-path">doc/guides/prog_guide/generic_segmentation_offload_lib.rst</span>, <span class="src-path">lib/gso/rte_gso.h</span>, <span class="src-path">lib/gso/rte_gso.c</span></li>
+        <li>GRO <span class="src-path">doc/guides/prog_guide/generic_receive_offload_lib.rst</span>, <span class="src-path">lib/gro/rte_gro.h</span>, <span class="src-path">lib/gro/gro_tcp4.c</span></li>
+        <li>IP fragmentation <span class="src-path">doc/guides/prog_guide/ip_fragment_reassembly_lib.rst</span>, <span class="src-path">lib/ip_frag/rte_ip_frag.h</span>, <span class="src-path">lib/ip_frag/rte_ipv6_fragmentation.c</span></li>
+        <li>Driver feature matrix <span class="src-path">doc/guides/nics/features.rst</span>, <span class="src-path">doc/guides/nics/features/tap.ini</span></li>
+        <li>net_tap offload emulation (checksums, TSO via GSO, the queue-fd sharing) <span class="src-path">drivers/net/tap/rte_eth_tap.c</span>; af_packet timestamps and VLAN <span class="src-path">drivers/net/af_packet/rte_eth_af_packet.c</span></li>
+        <li>PTP samples <span class="src-path">doc/guides/sample_app_ug/ptpclient.rst</span>, <span class="src-path">examples/ptpclient/ptpclient.c</span>, <span class="src-path">doc/guides/sample_app_ug/ptp_tap_relay_sw.rst</span>, <span class="src-path">examples/ptp_tap_relay_sw/ptp_tap_relay_sw.c</span></li>
+        <li>Fragmentation samples <span class="src-path">examples/ip_fragmentation/main.c</span>, <span class="src-path">examples/ip_reassembly/main.c</span></li>
+        <li>Course research notes: <code>research/05-ethdev.md</code> (offloads), <code>research/07-packet-processing-libs.md</code> (gso/gro/ip_frag)</li>
+      </ol>
+    </section>
+
+    <nav class="chapter-nav" aria-label="Chapter navigation">
+      <a class="prev" href="../18-lpm-fib-acl/index.html"><span class="dir">&larr; Previous</span><span class="ttl">18 &middot; Routing and Classification: LPM, RIB, FIB, ACL and l3fwd</span></a>
+      <a class="index" href="../../index.html">Course index</a>
+      <a class="next" href="../20-rte-flow-steering/index.html"><span class="dir">Next &rarr;</span><span class="ttl">20 &middot; rte_flow: Classifying and Steering Traffic in Hardware</span></a>
+    </nav>
+  </main>
+</div>
+<footer class="site-footer">DPDK from Zero to Expert: Building Fast Packet Processing in User Space &middot; DPDK 26.11</footer>
+
+<script src="../../assets/course.js"></script>
+<script>
+CourseJS.ready(function () {
+  var S = CourseJS.svg;
+
+  /* ============================================================
+   * Widget: RX checksum flag decoder
+   * ============================================================ */
+  (function () {
+    var root = document.getElementById('w-rxflags');
+    if (!root) return;
+    var svg = root.querySelector('svg');
+    var msg = document.getElementById('rxflags-msg');
+    var NAMES = {
+      0: 'RX_VLAN', 1: 'RX_RSS_HASH', 2: 'RX_FDIR', 3: 'L4_CKSUM bit A',
+      4: 'IP_CKSUM bit A', 5: 'OUTER_IP_CKSUM_BAD', 6: 'RX_VLAN_STRIPPED',
+      7: 'IP_CKSUM bit B', 8: 'L4_CKSUM bit B', 9: 'IEEE1588_PTP', 10: 'IEEE1588_TMST'
+    };
+    var value = 0x180;
+    var cells = [];
+    var CW = 52, X0 = 34, Y0 = 50;
+    S.text(svg, X0, 22, 'ol_flags, bits 10..0 (click a bit)', 'svg-label small bold');
+    for (var b = 10; b >= 0; b--) {
+      (function (bit) {
+        var x = X0 + (10 - bit) * CW;
+        var cls = 'bitcell' + ((bit === 4 || bit === 7) ? ' ip' : (bit === 3 || bit === 8) ? ' l4' : '');
+        var g = S.group(svg, cls, { tabindex: 0, role: 'button', 'aria-label': 'bit ' + bit + ' ' + NAMES[bit] });
+        S.rect(g, x, Y0, CW - 4, 34, null, { rx: 4 });
+        g.val = S.text(g, x + (CW - 4) / 2, Y0 + 17, '0', 'svg-label center bold mono');
+        S.text(g, x + (CW - 4) / 2, Y0 + 48, String(bit), 'svg-label center small muted');
+        g.addEventListener('click', function () { value ^= (1 << bit); draw(); });
+        g.addEventListener('keydown', function (e) {
+          if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); value ^= (1 << bit); draw(); }
+        });
+        cells[bit] = g;
+      })(b);
+    }
+    /* group brackets for the two 2-bit fields */
+    function bracket(bits, label, cls, y) {
+      bits.forEach(function (bit) {
+        var x = X0 + (10 - bit) * CW + (CW - 4) / 2;
+        S.line(svg, x, Y0 + 56, x, y, 'svg-line ' + cls);
+      });
+      var xs = bits.map(function (bit) { return X0 + (10 - bit) * CW + (CW - 4) / 2; });
+      S.line(svg, Math.min.apply(null, xs), y, Math.max.apply(null, xs), y, 'svg-line ' + cls);
+      S.text(svg, (Math.min.apply(null, xs) + Math.max.apply(null, xs)) / 2, y + 14, label, 'svg-label center small bold');
+    }
+    bracket([7, 4], 'IP checksum: bits 7,4', 'svg-stroke-c1', 120);
+    bracket([8, 3], 'L4 checksum: bits 8,3', 'svg-stroke-c5', 152);
+    var hex = S.text(svg, 20, 196, '', 'svg-label mono bold');
+    var ipT = S.text(svg, 220, 196, '', 'svg-label verdict');
+    var l4T = S.text(svg, 420, 196, '', 'svg-label verdict');
+    var other = S.text(svg, 20, 220, '', 'svg-label small muted');
+
+    function state(v, lo, hi) {
+      var a = (v >> lo) & 1, c = (v >> hi) & 1;
+      if (!a && !c) return 'UNKNOWN';
+      if (a && !c) return 'BAD';
+      if (!a && c) return 'GOOD';
+      return 'NONE';
+    }
+    var CLS = { UNKNOWN: 'unk', BAD: 'bad', GOOD: 'good', NONE: 'none' };
+    var ADV = {
+      UNKNOWN: 'not checked: verify in software if it matters',
+      BAD: 'checksum wrong: drop/count, never "fix" and forward',
+      GOOD: 'verified by the NIC: skip the software check',
+      NONE: 'data OK, checksum field not valid: accept, recompute when forwarding'
+    };
+    function draw() {
+      for (var b = 0; b <= 10; b++) {
+        var on = (value >> b) & 1;
+        cells[b].classList.toggle('on', !!on);
+        cells[b].val.textContent = on ? '1' : '0';
+      }
+      var ip = state(value, 4, 7), l4 = state(value, 3, 8);
+      hex.textContent = 'ol_flags & 0x7ff = 0x' + ('000' + value.toString(16)).slice(-3);
+      ipT.textContent = 'IP: ' + ip;
+      ipT.setAttribute('class', 'svg-label verdict ' + CLS[ip]);
+      l4T.textContent = 'L4: ' + l4;
+      l4T.setAttribute('class', 'svg-label verdict ' + CLS[l4]);
+      var o = [];
+      [0, 1, 2, 5, 6, 9, 10].forEach(function (b) { if ((value >> b) & 1) o.push('RTE_MBUF_F_' + NAMES[b]); });
+      other.textContent = o.length ? 'also set: ' + o.join(', ') : 'no other RX flags set';
+      msg.innerHTML = '<strong>IP</strong>: ' + ADV[ip] + '. <strong>L4</strong>: ' + ADV[l4] + '.' +
+        (((value >> 7) & 1) && ((value >> 4) & 1) ? ' Note: <code>ol_flags &amp; RTE_MBUF_F_RX_IP_CKSUM_GOOD</code> alone would be true here, although the state is NONE. Mask first.' : '');
+    }
+    CourseJS.$$('#w-rxflags button[data-v]').forEach(function (btn) {
+      btn.addEventListener('click', function () { value = parseInt(btn.getAttribute('data-v'), 16); draw(); });
+    });
+    draw();
+  })();
+
+  /* ============================================================
+   * Widget: Who does what (TSO step-through)
+   * ============================================================ */
+  (function () {
+    var root = document.getElementById('w-who');
+    if (!root) return;
+    var svg = root.querySelector('svg');
+    /* mbuf field panel */
+    S.text(svg, 14, 20, 'mbuf metadata (set by the app)', 'svg-label small bold');
+    var FIELDS = [['ol_flags', 'IPV4|IP_CKSUM|TCP_SEG'], ['l2_len', '14'], ['l3_len', '20'],
+                  ['l4_len', '20'], ['tso_segsz', '1000']];
+    var fld = FIELDS.map(function (f, i) {
+      var y = 30 + i * 26;
+      var r = S.rect(svg, 14, y, 210, 22, 'fld', { rx: 3 });
+      S.text(svg, 22, y + 15, f[0], 'svg-label small mono');
+      var v = S.text(svg, 216, y + 15, '0', 'svg-label small mono', i === 0 ? { 'text-anchor': 'end', style: 'font-size:9px' } : { 'text-anchor': 'end' });
+      return { r: r, v: v, val: f[1] };
+    });
+    /* the packet */
+    S.text(svg, 250, 20, 'one mbuf: 3054 bytes', 'svg-label small bold');
+    var hdr = S.rect(svg, 250, 30, 56, 34, 'seg-hdr', { rx: 2 });
+    S.text(svg, 278, 47, 'hdrs', 'svg-label center small');
+    var payX = 306, payW = 360;
+    ['', ' alt', ' alt2'].forEach(function (c, i) {
+      S.rect(svg, payX + i * payW / 3, 30, payW / 3, 34, 'seg-pay' + c, { rx: 0 });
+      S.text(svg, payX + i * payW / 3 + payW / 6, 47, '1000 B', 'svg-label center small');
+    });
+    var note = S.text(svg, 250, 84, 'IP cksum = 0, TCP cksum = pseudo-header sum (no length)', 'svg-label small muted');
+    /* stages */
+    var ST = [['tx_prepare', 250], ['PMD tx_burst', 400], ['NIC', 550]];
+    var stage = ST.map(function (s) {
+      var b = S.box(svg, s[1], 112, 120, 44, s[0], 'c' + (s[0] === 'NIC' ? 4 : 1));
+      b.rect.classList.add('stage');
+      return b;
+    });
+    S.arrow(svg, 224, 134, 246, 134, 'c3');
+    S.arrow(svg, 370, 134, 396, 134, 'c1');
+    S.arrow(svg, 520, 134, 546, 134, 'c1');
+    var stageNote = S.text(svg, 250, 176, '', 'svg-label small');
+    /* the wire */
+    S.line(svg, 14, 236, 666, 236, 'svg-line');
+    S.text(svg, 14, 228, 'wire', 'svg-label small muted');
+    var wire = S.group(svg);
+
+    function seg(i) {
+      var g = S.group(wire, 'svg-fade');
+      var x = 120 + i * 185;
+      S.rect(g, x, 244, 40, 30, 'seg-hdr', { rx: 2 });
+      S.text(g, x + 20, 259, 'hdr', 'svg-label center small');
+      S.rect(g, x + 40, 244, 120, 30, 'seg-pay' + ['', ' alt', ' alt2'][i], { rx: 0 });
+      S.text(g, x + 100, 259, 'seq ' + (1000 + 1000 * i) + ', id ' + (7 + i), 'svg-label center small');
+      g.ck = S.text(g, x + 80, 286, '', 'svg-label center small bold');
+      return g;
+    }
+
+    new CourseJS.Stepper(root, {
+      reset: function (ctx) {
+        fld.forEach(function (f) { f.r.setAttribute('class', 'fld'); f.v.textContent = '0'; });
+        stage.forEach(function (s) { s.rect.classList.remove('active'); });
+        stageNote.textContent = '';
+        S.clear(wire);
+        hdr.classList.remove('svg-highlight');
+        note.textContent = 'IP cksum = 0, TCP cksum = pseudo-header sum (no length)';
+        ctx.data.segs = [];
+      },
+      steps: [
+        { caption: 'The application built one 3054-byte TCP/IPv4 packet: 54 bytes of headers and 3000 bytes of payload. It left the IP checksum at 0 and seeded the TCP checksum with the pseudo-header sum, computed without the length because the NIC will choose segment lengths.' },
+        { caption: 'The request: <code>l2_len</code>, <code>l3_len</code>, <code>l4_len</code> say where the headers are, <code>tso_segsz</code> is the payload per segment (MSS), and <code>ol_flags</code> asks for IPv4 checksum + TCP segmentation. The port was configured with <code>RTE_ETH_TX_OFFLOAD_TCP_TSO</code> and <code>IPV4_CKSUM</code>.',
+          run: function () { fld.forEach(function (f) { f.r.setAttribute('class', 'fld set'); f.v.textContent = f.val; }); } },
+        { caption: '<code>rte_eth_tx_prepare()</code> calls the PMD\'s check: on an Intel NIC, <code>rte_validate_tx_offload()</code> (TSO needs <code>tso_segsz &gt; 0</code> and IP_CKSUM) and <code>rte_net_intel_cksum_prepare()</code> (re-seed the pseudo-header). On net_tap there is no callback, so it just returns 1.',
+          run: function (ctx, cur) { stage[0].rect.classList.add('active'); stageNote.textContent = 'checks flags, fixes checksum seeds; returns # of good packets'; } },
+        { caption: 'The PMD turns the metadata into descriptors: a <em>context descriptor</em> with header lengths and MSS, then data descriptors pointing at the mbuf\'s buffer. The CPU\'s work ends here.',
+          run: function () { stage[0].rect.classList.remove('active'); stage[1].rect.classList.add('active');
+            stageNote.textContent = 'context desc: L2=14 L3=20 L4=20 MSS=1000 | data desc: addr, len 3054'; },
+          predict: { question: 'How many frames will the NIC put on the wire?', options: ['1 frame of 3054 B', '3 frames of 1054 B', '4 frames of up to 1000 B'], answer: 1,
+            explain: 'tso_segsz is payload per segment: 3000 / 1000 = 3, and every segment gets its own 54-byte header copy.' } },
+        { caption: 'The NIC cuts the payload into 1000-byte pieces and replicates the headers on each: sequence number +1000 per segment, IP id +1, IP total length per segment, PSH/FIN only on the last.',
+          run: function (ctx) { stage[1].rect.classList.remove('active'); stage[2].rect.classList.add('active');
+            stageNote.textContent = 'segmentation: header replicated, seq/id/length rewritten';
+            for (var i = 0; i < 3; i++) ctx.data.segs.push(seg(i)); } },
+        { caption: 'Finally it computes the IP and TCP checksum of every segment. This is exactly what <code>cap.py</code> saw on the kernel side of net_tap: three 1054-byte frames, seq 1000/2000/3000, ids 7/8/9, all checksums valid.',
+          run: function (ctx) { stage[2].rect.classList.add('active'); stageNote.textContent = 'checksums computed per segment';
+            ctx.data.segs.forEach(function (g) { g.ck.textContent = 'IP ok, TCP ok'; g.ck.setAttribute('class', 'svg-label center small bold verdict good'); }); } }
+      ]
+    });
+  })();
+
+  /* ============================================================
+   * Widget: PTP exchange (animation + sliders)
+   * ============================================================ */
+  (function () {
+    var root = document.getElementById('w-ptp');
+    if (!root) return;
+    var svg = root.querySelector('svg');
+    var XM = 140, XS = 500, Y0 = 46, K = 0.68;     /* K px per us */
+    var dms = document.getElementById('ptp-dms'), dsm = document.getElementById('ptp-dsm'),
+        ofs = document.getElementById('ptp-o');
+    S.text(svg, XM, 18, 'time transmitter', 'svg-label center bold');
+    S.text(svg, XS, 18, 'time receiver', 'svg-label center bold');
+    S.text(svg, XM, 34, '(leader clock)', 'svg-label center small muted');
+    S.text(svg, XS, 34, '(follower clock = true + offset)', 'svg-label center small muted');
+    S.line(svg, XM, Y0, XM, 292, 'ptp-line');
+    S.line(svg, XS, Y0, XS, 292, 'ptp-line');
+    var layer = S.group(svg), dots = S.group(svg);
+    var msgs = [], total = 0;
+    function us(v) { return (v > 0 ? '+' : '') + v.toFixed(1) + ' µs'; }
+
+    function build() {
+      S.clear(layer); S.clear(dots);
+      var a = +dms.value, b = +dsm.value, o = +ofs.value;
+      /* true times (us) */
+      var sync = [0, a], fu = [12, 12 + a], dreq = [a + 50, a + 50 + b], dresp = [a + 50 + b + 12, a + 50 + b + 12 + a];
+      total = dresp[1] + 50;
+      var t1 = 0, t2 = a + o, t3 = a + 50 + o, t4 = a + 50 + b;
+      var M = [['Sync', sync, true, XM, XS, 'event'], ['Follow_Up (t1)', fu, false, XM, XS, 'general'],
+               ['Delay_Req', dreq, true, XS, XM, 'event'], ['Delay_Resp (t4)', dresp, false, XM, XS, 'general']];
+      msgs = M.map(function (m) {
+        var y1 = Y0 + m[1][0] * K, y2 = Y0 + m[1][1] * K;
+        var p = S.path(layer, 'M' + m[3] + ',' + y1 + ' L' + m[4] + ',' + y2, 'ptp-msg ' + (m[2] ? 'ev' : 'gen'));
+        /* event messages labelled near the sender, general ones near the receiver */
+        var f = m[2] ? 0.3 : 0.72;
+        var lx = CourseJS.lerp(m[3], m[4], f), ly = CourseJS.lerp(y1, y2, f) + (m[2] ? -7 : 14);
+        S.text(layer, lx, ly, m[0], 'svg-label center small bold');
+        var d = S.el('circle', { r: 5, 'class': 'ptp-dot', cx: m[3], cy: y1 }, dots);
+        d.style.opacity = 0;
+        return { from: m[1][0], to: m[1][1], x1: m[3], y1: y1, x2: m[4], y2: y2, dot: d };
+      });
+      function tick(x, y, label, left) {
+        S.el('circle', { cx: x, cy: y, r: 4, 'class': 'ptp-tick' }, layer);
+        S.text(layer, left ? x - 10 : x + 10, y + 4, label, 'svg-label small mono', left ? { 'text-anchor': 'end' } : null);
+      }
+      tick(XM, Y0 + sync[0] * K, 't1 = ' + t1.toFixed(0), true);
+      tick(XS, Y0 + sync[1] * K, 't2 = ' + t2.toFixed(0), false);
+      tick(XS, Y0 + dreq[0] * K, 't3 = ' + t3.toFixed(0), false);
+      tick(XM, Y0 + dreq[1] * K, 't4 = ' + t4.toFixed(0), true);
+      var mo = ((t2 - t1) - (t4 - t3)) / 2, md = ((t2 - t1) + (t4 - t3)) / 2;
+      document.getElementById('ptp-true').textContent = us(o);
+      document.getElementById('ptp-off').textContent = us(mo);
+      document.getElementById('ptp-del').textContent = md.toFixed(1) + ' µs';
+      var err = document.getElementById('ptp-err');
+      err.textContent = us(mo - o);
+      err.style.color = Math.abs(mo - o) > 0.01 ? 'var(--c4)' : 'var(--c2)';
+    }
+    CourseJS.bindRange(dms, '#ptp-dms-o', function (v) { return v + ' µs'; }, build);
+    CourseJS.bindRange(dsm, '#ptp-dsm-o', function (v) { return v + ' µs'; }, build);
+    CourseJS.bindRange(ofs, '#ptp-o-o', function (v) { return v + ' µs'; }, build);
+    build();
+    var t = 0;
+    new CourseJS.Animator({
+      root: root, autoplay: 'visible',
+      onReset: function () { t = 0; },
+      onFrame: function (dt) {
+        t += dt * 90;                     /* 90 simulated us per second */
+        if (t > total) t = 0;
+        msgs.forEach(function (m) {
+          if (t < m.from || t > m.to) { m.dot.style.opacity = 0; return; }
+          var k = (t - m.from) / (m.to - m.from);
+          m.dot.style.opacity = 1;
+          m.dot.setAttribute('cx', CourseJS.lerp(m.x1, m.x2, k));
+          m.dot.setAttribute('cy', CourseJS.lerp(m.y1, m.y2, k));
+        });
+      }
+    });
+  })();
+
+  /* ============================================================
+   * Widget: GRO accordion (rte_gro_reassemble_burst model)
+   * ============================================================ */
+  (function () {
+    var root = document.getElementById('w-gro');
+    if (!root) return;
+    var svg = root.querySelector('svg');
+    var sel = document.getElementById('gro-order');
+    /* the six GSO segments of gso_gro.c: seq start, payload length, ip id, PSH */
+    var SEG = [0, 1, 2, 3, 4, 5].map(function (i) {
+      return { i: i, seq: 1000 + 1460 * i, len: i < 5 ? 1460 : 700, id: 101 + i, psh: i === 5 };
+    });
+    var CLS = ['', ' alt', ' alt2', ' alt3', ' alt4', ' alt5'];
+    var X0 = 30, W = 580, SPAN = 8000;
+    function xs(seq) { return X0 + (seq - 1000) / SPAN * W; }
+    var hdrIn = S.text(svg, 14, 18, 'arriving segment', 'svg-label small bold');
+    var hdrTbl = S.text(svg, 14, 98, 'GRO table, one flow (items in insertion order)', 'svg-label small bold');
+    function headers(heavy) {
+      hdrIn.textContent = heavy ? 'input: 5 packets, 2 flows (gso_gro.c Part 3)' : 'arriving segment';
+      hdrTbl.textContent = heavy ? 'GRO context: two flows, three items' : 'GRO table, one flow (items in insertion order)';
+    }
+    for (var k = 0; k <= 8000; k += 2000) {
+      S.line(svg, xs(1000 + k), 104, xs(1000 + k), 240, 'svg-grid');
+      S.text(svg, xs(1000 + k), 254, 'seq ' + (1000 + k), 'svg-label center small muted');
+    }
+    var arr = S.group(svg), tbl = S.group(svg);
+    var order = [];
+    function parseOrder() { order = sel.value.split(',').map(Number); }
+    parseOrder();
+
+    /* one GRO insertion, following lib/gro/gro_tcp4.c + gro_tcp.h */
+    function insert(st, s) {
+      if (st.items.length === 0) {                  /* no flow yet */
+        if (s.psh) { st.unproc.push(s); return 'PSH segment cannot start a flow: returned unprocessed'; }
+        st.items.push({ segs: [s], seq: s.seq, end: s.seq + s.len, id: s.id, nm: 1 });
+        return 'new flow, new item';
+      }
+      for (var j = 0; j < st.items.length; j++) {
+        var it = st.items[j];
+        if (s.seq === it.end && s.id === it.id + 1) {
+          it.segs.push(s); it.end += s.len; it.id = s.id; it.nm++;
+          return 'appended to item ' + (j + 1);
+        }
+        if (s.seq + s.len === it.seq && s.id + it.nm === it.id) {
+          it.segs.unshift(s); it.seq = s.seq; it.id = s.id; it.nm++;
+          return 'prepended to item ' + (j + 1);
+        }
+      }
+      st.items.push({ segs: [s], seq: s.seq, end: s.seq + s.len, id: s.id, nm: 1 });
+      var why = '';
+      st.items.slice(0, -1).forEach(function (it) {
+        if (s.seq === it.end || s.seq + s.len === it.seq) why = ' (a neighbour exists, but its stored IP id does not match: an item that was prepended to stops growing)';
+      });
+      return 'no neighbour: new item' + why;
+    }
+    function drawArr(s) {
+      headers(false);
+      S.clear(arr);
+      if (!s) return;
+      S.rect(arr, xs(s.seq), 28, s.len / SPAN * W, 30, 'seg-pay' + CLS[s.i], { rx: 2 });
+      S.text(arr, xs(s.seq) + s.len / SPAN * W / 2, 43, 'seg' + s.i + ' id ' + s.id + (s.psh ? ' PSH' : ''), 'svg-label center small');
+    }
+    function drawTbl(st) {
+      S.clear(tbl);
+      st.items.forEach(function (it, j) {
+        var y = 110 + j * 30;
+        it.segs.forEach(function (s) {
+          S.rect(tbl, xs(s.seq), y, s.len / SPAN * W, 24, 'seg-pay' + CLS[s.i], { rx: 0 });
+          S.text(tbl, xs(s.seq) + s.len / SPAN * W / 2, y + 12, 'seg' + s.i, 'svg-label center small');
+        });
+        S.text(tbl, xs(it.end) + 6, y + 16, (54 + it.end - it.seq) + ' B', 'svg-label small mono');
+      });
+      if (st.unproc.length)
+        S.text(tbl, 14, 80, 'returned unprocessed: ' + st.unproc.map(function (s) { return 'seg' + s.i; }).join(', '), 'svg-label small bold');
+    }
+    var steps = [{ caption: '' }];
+    for (var n = 0; n < 6; n++) {
+      (function (n) {
+        steps.push({ caption: '', run: function (ctx, cur) {
+          var s = SEG[order[n]];
+          var what = insert(ctx.data, s);
+          if (cur) { drawArr(s); drawTbl(ctx.data); ctx.data.msg = 'seg' + s.i + ' (seq ' + s.seq + ', IP id ' + s.id + ') arrives: ' + what + '.'; }
+        } });
+      })(n);
+    }
+    steps.push({ caption: '', run: function (ctx, cur) {
+      if (!cur) return;
+      drawArr(null); drawTbl(ctx.data);
+      var out = ctx.data.unproc.length + ctx.data.items.length;
+      ctx.data.msg = 'Burst done: <strong>6 in &rarr; ' + out + ' out</strong> (unprocessed packets first, then one merged packet per item). For the in-order and shuffled orders compare with the real output of <code>gso_gro</code>; the other orders were checked against the library too.';
+    }, predict: { question: 'How many packets will rte_gro_reassemble_burst return for this order?', options: ['1', '2', '3', '4'], answer: 0,
+      explain: 'Follow the rule: a new segment merges with the first item it extends; items never merge with each other.' } });
+    var burstStep = steps[steps.length - 1];
+
+    /* Heavyweight mode, matching gso_gro.c Part 3: flow A (sport 1111) seq
+     * 1000/2000/3000, flow B (sport 2222) seq 1000 and 3000 with 2000 missing,
+     * 1000-byte payloads, held in a GRO context until rte_gro_timeout_flush. */
+    function drawHeavy(phase) {
+      S.clear(arr); S.clear(tbl); headers(true);
+      var w = 1000 / SPAN * W;
+      S.text(arr, 14, 40, 'heavyweight: rte_gro_reassemble(5 pkts, ctx) keeps them in the context', 'svg-label small');
+      function item(row, seq, n, cls, label) {
+        var y = 110 + row * 30;
+        for (var k = 0; k < n; k++) S.rect(tbl, xs(seq + k * 1000), y, w, 24, 'seg-pay' + cls, { rx: 0 });
+        S.text(tbl, xs(seq) + n * w / 2, y + 12, label, 'svg-label center small');
+        S.text(tbl, xs(4000) + 10, y + 16, (54 + n * 1000) + ' B' + (phase === 2 ? '  flushed' : '  held'), 'svg-label small mono');
+      }
+      item(0, 1000, 3, '', 'flow A sport 1111: 3 segs merged');
+      item(1, 1000, 1, ' alt', 'B seq 1000');
+      S.rect(tbl, xs(2000), 140, w, 24, 'svg-box', { rx: 0, 'stroke-dasharray': '4 3', fill: 'none' });
+      S.text(tbl, xs(2000) + w / 2, 152, 'seq 2000 lost', 'svg-label center small muted');
+      item(2, 3000, 1, ' alt', 'B seq 3000');
+      var note = phase === 0 ? 'table holds 3 items: nothing is returned yet'
+        : phase === 1 ? 'timeout_flush(1 s) right away: 0 packets (all too young)'
+        : 'after 20 ms, timeout_flush(10 ms): 3 packets out, table holds 0';
+      S.text(tbl, 14, 80, note, 'svg-label small bold');
+    }
+    steps.push({ caption: '', run: function (ctx, cur) {
+      if (!cur) return; drawHeavy(0);
+      ctx.data.msg = 'Heavyweight mode (<code>gso_gro</code> Part 3): <code>rte_gro_reassemble(pkts, 5, ctx)</code> returns 0 unprocessed and <em>keeps</em> everything. Flow A merges into one item; flow B has a gap (seq 2000 never arrives), so its two segments stay as two items waiting for the missing piece.';
+    } });
+    steps.push({ caption: '', run: function (ctx, cur) {
+      if (!cur) return; drawHeavy(1);
+      ctx.data.msg = '<code>rte_gro_timeout_flush(ctx, hz, RTE_GRO_TCP_IPV4, out, 8)</code> right away returns <strong>0</strong>: nothing is older than 1&nbsp;s yet. Without a flush the stalled flow B would wait forever.';
+    } });
+    steps.push({ caption: '', run: function (ctx, cur) {
+      if (!cur) return; drawHeavy(2);
+      ctx.data.msg = 'After 20&nbsp;ms, <code>rte_gro_timeout_flush(ctx, hz / 100, ...)</code> returns <strong>3 packets</strong>: flow A as one 3054-byte packet and flow B as two separate 1054-byte packets (the gap was never filled). The timeout is the latency you pay for better merging.';
+    } });
+    var stepper = new CourseJS.Stepper(root, {
+      reset: function (ctx) { ctx.data.items = []; ctx.data.unproc = []; drawArr(null); drawTbl(ctx.data); },
+      steps: steps,
+      onStep: function (i, ctx) {
+        var cap = root.querySelector('.stepper-caption');
+        if (i === 0) ctx.data.msg = 'Arrival order: ' + order.map(function (k) { return 'seg' + k; }).join(' ') + '. Step through to feed them to a lightweight GRO table, one at a time.';
+        if (cap) cap.innerHTML = '<span class="step-count">' + (i + 1) + '/' + steps.length + '</span>' + ctx.data.msg;
+      }
+    });
+    /* the right answer of the final predict depends on the chosen order */
+    function simulate() {
+      var st = { items: [], unproc: [] };
+      order.forEach(function (k) { insert(st, SEG[k]); });
+      return st.items.length + st.unproc.length;
+    }
+    function setPredict() {
+      burstStep.predict.answer = simulate() - 1;
+    }
+    setPredict();
+    sel.addEventListener('change', function () { parseOrder(); setPredict(); stepper.answered = {}; stepper.first(); });
+    document.getElementById('gro-rand').addEventListener('click', function () {
+      var a = [0, 1, 2, 3, 4, 5];
+      for (var i = 5; i > 0; i--) { var j = Math.floor(Math.random() * (i + 1)); var t = a[i]; a[i] = a[j]; a[j] = t; }
+      order = a; setPredict(); stepper.answered = {}; stepper.first();
+    });
+    stepper.first();
+  })();
+
+  /* ============================================================
+   * Widget: fragmentation with indirect mbufs + reassembly
+   * ============================================================ */
+  (function () {
+    var root = document.getElementById('w-frag');
+    if (!root) return;
+    var svg = root.querySelector('svg');
+    var X0 = 20, W = 560, TOT = 4028;
+    function px(b) { return X0 + b / TOT * W; }
+    S.text(svg, X0, 16, 'original datagram (direct mbuf, 4028 B, no L2 header)', 'svg-label small bold');
+    S.rect(svg, px(0), 24, px(20) - px(0), 30, 'seg-hdr', { rx: 0 });
+    var SL = [[20, 1480], [1500, 1480], [2980, 1048]];
+    var CL = ['', ' alt', ' alt2'];
+    SL.forEach(function (s, i) {
+      S.rect(svg, px(s[0]), 24, px(s[0] + s[1]) - px(s[0]), 30, 'seg-pay' + CL[i], { rx: 0 });
+      S.text(svg, (px(s[0]) + px(s[0] + s[1])) / 2, 39, 'off ' + (s[0] - 20) + ', ' + s[1] + ' B', 'svg-label center small');
+    });
+    var badge = S.group(svg);
+    S.el('circle', { cx: 612, cy: 39, r: 15, 'class': 'refbadge' }, badge);
+    var refT = S.text(badge, 612, 39, '1', 'refbadge-t');
+    S.text(svg, 612, 66, 'refcnt', 'svg-label center small');
+    var origGone = S.text(svg, 300, 74, '', 'svg-label center small bold');
+    S.text(svg, X0, 98, 'fragments (direct header mbuf + indirect mbuf)', 'svg-label small bold');
+    var fr = S.group(svg), tb = S.group(svg);
+    S.text(svg, X0, 196, 'reassembly table entry (src, dst, id 42)', 'svg-label small bold');
+    var slotX = [40, 220, 400];
+    slotX.forEach(function (x, i) {
+      S.rect(svg, x, 206, 160, 30, 'slot-empty', { rx: 4 });
+      S.text(svg, x + 80, 221, 'off ' + (SL[i][0] - 20), 'svg-label center small muted');
+    });
+    var result = S.text(svg, 320, 262, '', 'svg-label center bold');
+
+    function frag(i) {
+      var g = S.group(fr, 'svg-fade');
+      var x = 40 + i * 180;
+      S.rect(g, x, 106, 44, 30, 'seg-hdr', { rx: 2 });
+      S.text(g, x + 22, 121, 'IP′', 'svg-label center small');
+      S.rect(g, x + 48, 106, 92, 30, 'svg-box c7 dashed', { rx: 2 });
+      S.text(g, x + 94, 121, 'indirect', 'svg-label center small');
+      S.text(g, x + 70, 152, 'MF=' + (i < 2 ? 1 : 0) + ' off=' + (SL[i][0] - 20) + ' cksum=0', 'svg-label center small mono');
+      var sx = (px(SL[i][0]) + px(SL[i][0] + SL[i][1])) / 2;
+      S.path(g, 'M' + (x + 94) + ',104 C' + (x + 94) + ',80 ' + sx + ',78 ' + sx + ',56', 'ptr');
+      return g;
+    }
+    function fill(ctx, i) {
+      var g = S.group(tb, 'svg-fade');
+      S.rect(g, slotX[i], 206, 160, 30, 'seg-pay' + CL[i], { rx: 4 });
+      S.text(g, slotX[i] + 80, 221, 'frag ' + i + ' stored', 'svg-label center small');
+    }
+    function setRef(ctx, n) { ctx.data.ref = n; refT.textContent = String(n); }
+
+    new CourseJS.Stepper(root, {
+      reset: function (ctx) { S.clear(fr); S.clear(tb); setRef(ctx, 1); origGone.textContent = ''; result.textContent = ''; },
+      steps: [
+        { caption: 'One 4028-byte IPv4/UDP datagram, MTU 1500. Each fragment can carry 1500 &minus; 20 = 1480 bytes of IP payload (a multiple of 8). The mbuf starts at the IP header.' },
+        { caption: 'Fragment 0: a new <em>direct</em> mbuf gets a copy of the IP header (MF=1, offset 0, total length 1500, checksum left 0). An <em>indirect</em> mbuf is attached to the original at offset 20: refcnt 2.',
+          run: function (ctx) { frag(0); setRef(ctx, 2); } },
+        { caption: 'Fragment 1: same structure, offset 1480 (stored as 185 eight-byte units). refcnt 3. No payload byte has been copied.',
+          run: function (ctx) { frag(0); frag(1); setRef(ctx, 3); } },
+        { caption: 'Fragment 2: the last one, 1048 bytes of payload, MF=0.',
+          run: function (ctx) { frag(0); frag(1); frag(2); setRef(ctx, 4); },
+          predict: { question: 'What is the original mbuf\'s refcnt now?', options: ['1', '3', '4'], answer: 2,
+            explain: 'Three indirect mbufs each hold a reference, plus the caller\'s own: 4, as frag_reasm printed.' } },
+        { caption: 'The caller still owns the input and frees it: <code>rte_pktmbuf_free(m)</code> only drops its reference. refcnt 3: the buffer lives until the last fragment is freed after transmission.',
+          run: function (ctx) { S.clear(fr); frag(0); frag(1); frag(2); setRef(ctx, 3); origGone.textContent = 'app freed its reference'; } },
+        { caption: 'Receive side, out of order. Fragment 2 arrives first: <code>rte_ipv4_frag_reassemble_packet()</code> creates the table entry, stores it, returns NULL.',
+          run: function (ctx) { fill(ctx, 2); result.textContent = 'returns NULL (pending)'; } },
+        { caption: 'Fragment 0 arrives: stored, still NULL.',
+          run: function (ctx) { fill(ctx, 0); result.textContent = 'returns NULL (pending)'; } },
+        { caption: 'Fragment 1 completes the set. The library chains the three pieces in offset order, rewrites the first header (offset 0, MF 0, total length 4028), frees the entry and returns the packet: a 6-mbuf chain, nothing copied.',
+          run: function (ctx) { fill(ctx, 1); result.textContent = 'returns the datagram: pkt_len 4028, nb_segs 6'; },
+          predict: { question: 'What does the call return for this fragment?', options: ['NULL again', 'the reassembled datagram', 'an error: fragments arrived out of order'], answer: 1,
+            explain: 'Order does not matter; the entry is complete once every byte from 0 to the end of the MF=0 fragment is present.' } },
+        { caption: 'When the application frees the reassembled chain, the last references go and the original buffer finally returns to its pool (refcnt 0). If a fragment had been lost, the entry would expire after the table timeout and its fragments would go to the death row instead.',
+          run: function (ctx) { S.clear(tb); S.clear(fr); setRef(ctx, 0); origGone.textContent = 'buffer back in the pool'; result.textContent = 'all pools: 0 mbufs in use'; } }
+      ]
+    });
+  })();
+});
+</script>
+</body>
+</html>

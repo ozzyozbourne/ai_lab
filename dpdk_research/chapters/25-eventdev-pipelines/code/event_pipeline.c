@@ -539,7 +539,7 @@ int main(int argc, char **argv)
 	uint64_t hz = rte_get_timer_hz(), t0 = rte_get_timer_cycles();
 	uint64_t last_tx = UINT64_MAX, still = 0;
 
-	uint64_t vec_rx = 0;
+	uint64_t vec_rx = 0, vec_drop = 0;
 	memset(&rxs, 0, sizeof(rxs));
 	for (;;) {
 		if (use_vector) {
@@ -549,13 +549,21 @@ int main(int argc, char **argv)
 				struct rte_mbuf *pk[32];
 				uint16_t nb = rte_eth_rx_burst(eth_port, 0, pk, 32);
 				uint16_t done = 0;
-				while (done < nb) {
+				/* Bounded retry: a full vec_pool or an adapter
+				 * error must not hang the main lcore. */
+				for (int tries = 0; done < nb && tries < 1000; tries++) {
 					int r = rte_event_vector_adapter_enqueue(vadapter,
 						(uint64_t *)(pk + done), nb - done, 0);
 					if (r > 0)
 						done += r;
+					else
+						rte_pause();
 				}
-				vec_rx += nb;
+				if (done < nb) {        /* give up: free the rest */
+					rte_pktmbuf_free_bulk(pk + done, nb - done);
+					vec_drop += nb - done;
+				}
+				vec_rx += done;
 			}
 			rxs.rx_packets = vec_rx;
 		} else {
@@ -583,6 +591,9 @@ int main(int argc, char **argv)
 		       " vectors_flushed=%" PRIu64 " vectors_timedout=%" PRIu64
 		       " alloc_failures=%" PRIu64 "\n", vec_rx, vs.vectorized,
 		       vs.vectors_flushed, vs.vectors_timedout, vs.alloc_failures);
+		if (vec_drop)
+			printf("Vector adapter: gave up on %" PRIu64 " mbufs (freed)\n",
+			       vec_drop);
 	} else {
 	rte_event_eth_rx_adapter_stats_get(RXA_ID, &rxs);
 	rte_event_eth_tx_adapter_stats_get(TXA_ID, &txs);

@@ -69,20 +69,25 @@ int main(int argc, char **argv)
 		.priority = RTE_EVENT_DEV_PRIORITY_NORMAL,
 		.nb_atomic_flows = 64, .nb_atomic_order_sequences = 64,
 	};
-	rte_event_queue_setup(dev, 0, &qc);
+	if (rte_event_queue_setup(dev, 0, &qc))
+		rte_exit(1, "queue setup\n");
 
 	rte_event_port_default_conf_get(dev, 0, &pc);
 	pc.new_event_threshold = LIMIT;
 	pc.dequeue_depth = 8;
 	pc.enqueue_depth = 8;
-	rte_event_port_setup(dev, 0, &pc);              /* producer */
-	rte_event_port_setup(dev, 2, &pc);              /* worker B */
+	if (rte_event_port_setup(dev, 0, &pc) ||        /* producer */
+	    rte_event_port_setup(dev, 2, &pc))          /* worker B */
+		rte_exit(1, "port setup\n");
 	if (strcmp(mode, "implicit") != 0)
 		pc.event_port_cfg |= RTE_EVENT_PORT_CFG_DISABLE_IMPL_REL;
-	rte_event_port_setup(dev, 1, &pc);              /* worker A */
-	rte_event_port_link(dev, 1, &q, NULL, 1);       /* A first ... */
+	if (rte_event_port_setup(dev, 1, &pc))          /* worker A */
+		rte_exit(1, "port 1 setup\n");
+	if (rte_event_port_link(dev, 1, &q, NULL, 1) != 1) /* A first ... */
+		rte_exit(1, "link port 1\n");
 
-	rte_event_dev_service_id_get(dev, &sid);
+	if (rte_event_dev_service_id_get(dev, &sid))
+		rte_exit(1, "no scheduler service\n");
 	rte_service_runstate_set(sid, 1);
 	rte_service_set_runstate_mapped_check(sid, 0);
 	if (rte_event_dev_start(dev))
@@ -110,8 +115,9 @@ int main(int argc, char **argv)
 			new_fail++;     /* no credit left: back-pressure */
 
 		rte_service_run_iter_on_app_lcore(sid, 0);
-		if (it == 4)    /* ... and B a little later (runtime link) */
-			rte_event_port_link(dev, 2, &q, NULL, 1);
+		if (it == 4 &&  /* ... and B a little later (runtime link) */
+		    rte_event_port_link(dev, 2, &q, NULL, 1) != 1)
+			rte_exit(1, "link port 2\n");
 
 		/* worker A */
 		n = rte_event_dequeue_burst(dev, 1, ev, 8, 0);

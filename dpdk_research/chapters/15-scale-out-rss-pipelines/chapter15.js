@@ -328,7 +328,9 @@
     var root = document.getElementById('w-pipe');
     if (!root) return;
     var svg = root.querySelector('svg');
-    var GHZ = 2.4, RING = 1024, NICQ = 1024, BURST = 32;
+    /* an rte_ring created with count 1024 (no RING_F_EXACT_SZ) holds at most
+     * 1023 entries: one slot always stays empty */
+    var GHZ = 2.4, RING = 1023, NICQ = 1024, BURST = 32;
     var SIM_PER_SEC = 0.0002; /* simulated seconds per real second at speed 1 */
     var stages = [
       { id: 'nic', name: 'NIC queue', x: 10 },
@@ -368,6 +370,9 @@
     ['rx', 'w0', 'w1', 'tx'].forEach(function (k) {
       var b = g[k];
       var x = +b.rect.getAttribute('x') + 45, y = +b.rect.getAttribute('y') + 64;
+      /* worker 0's label goes above its box: below it, it would cross the
+       * arrow from worker 0 to the TX ring */
+      if (k === 'w0') y = +b.rect.getAttribute('y') - 10;
       g.lab[k] = S.text(svg, x, y, '', 'svg-label center small mono');
     });
     g.dropNic = S.text(svg, 8, 212, '', 'svg-label small mono pipe-drop');
@@ -403,6 +408,9 @@
       ['w0', 'w1'].forEach(function (w) {
         s.acc[w] += cap[w] * dt;
         var m = Math.min(Math.floor(s.acc[w]), s[w]);
+        /* 'wait' applies to this hop too (as in pipeline_rings.c): a worker
+         * only finishes what the TX ring can take, so it never drops */
+        if (wait) m = Math.min(m, RING - s.tx);
         s.acc[w] -= m; if (s.acc[w] > BURST) s.acc[w] = BURST;
         s[w] -= m; done[w] = m;
         var fit = Math.min(m, RING - s.tx); s.tx += fit; d.w += m - fit;
@@ -637,7 +645,7 @@
       S.line(svg, x, Y0 - 6, x, Y0 + data.length * RH).setAttribute('class', 'svg-grid');
       S.text(svg, x, Y0 + data.length * RH + 16, t, 'svg-label center small muted');
     }
-    S.text(svg, X0 + W / 2, Y0 + data.length * RH + 34, 'Mpps (median bar, min-max whisker, 5 runs)', 'svg-label center small muted');
+    S.text(svg, X0 + W / 2, Y0 + data.length * RH + 34, 'Mpps (median bar, min-max whisker; 5 runs, 7 for the compression pair)', 'svg-label center small muted');
     data.forEach(function (d, i) {
       var y = Y0 + i * RH;
       S.text(svg, X0 - 8, y + 13, d.label, 'svg-label small').setAttribute('text-anchor', 'end');

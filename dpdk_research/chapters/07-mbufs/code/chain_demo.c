@@ -30,7 +30,10 @@ static struct rte_mbuf *seg_with(struct rte_mempool *mp, char fill, uint16_t len
 	struct rte_mbuf *m = rte_pktmbuf_alloc(mp);
 	if (m == NULL)
 		rte_exit(EXIT_FAILURE, "alloc\n");
-	memset(rte_pktmbuf_append(m, len), fill, len);
+	char *p = rte_pktmbuf_append(m, len);   /* NULL if no tailroom */
+	if (p == NULL)
+		rte_exit(EXIT_FAILURE, "append %u failed\n", len);
+	memset(p, fill, len);
 	return m;
 }
 

@@ -66,7 +66,7 @@ tidy < "$LOGS/A.log" | grep -E "VHOST_CONFIG|state change|queue state" | grep -v
 echo "--- process A: 'show port xstats 0' while traffic runs (non-zero lines + size bins)"
 tidy < "$LOGS/A.log" | sed -n '/NIC extended statistics/,/^$/p' | grep -E "NIC ext|: [1-9]|size_"
 echo "--- process B (virtio side)"
-tidy < "$LOGS/B.log" | grep -E "VIRTIO|Link|Rx-pps|Forward statistics|RX-packets: [0-9]+ +RX-dropped|TX-packets: [0-9]+ +TX-dropped" | head -20
+tidy < "$LOGS/B.log" | grep -E "VIRTIO|Link|Rx-pps|Forward statistics|Accumulated forward|RX-packets: [0-9]+ +RX-dropped|TX-packets: [0-9]+ +TX-dropped" | head -20
 cp "$LOGS/A.log" "$LOGS/handshake.log"
 
 ###########################################################################

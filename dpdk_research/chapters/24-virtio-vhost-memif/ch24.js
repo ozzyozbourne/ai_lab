@@ -42,8 +42,8 @@
       var u = S.rect(g, 600, y, 100, 22, 'svg-slot'); u.setAttribute('rx', 3);
       us.push({ rect: u, slot: txt(g, 582, y + 15, '[' + i + ']', 'svg-label small muted'), v: txt(g, 615, y + 15, '') });
     }
-    var availIdx = txt(g, 382, 270, '', 'svg-label small mono bold');
-    var usedIdx = txt(g, 582, 270, '', 'svg-label small mono bold');
+    var availIdx = txt(g, 450, 270, '', 'svg-label center small mono bold');
+    var usedIdx = txt(g, 650, 270, '', 'svg-label center small mono bold');
     // driver/device boxes
     var drv = S.box(g, 20, 290, 330, 52, '', 'c1');
     var dev = S.box(g, 400, 290, 320, 52, '', 'c6');
@@ -82,8 +82,8 @@
         us[i].v.textContent = u === undefined ? '' : '{id ' + u.id + ', len ' + u.len + '}';
         us[i].rect.setAttribute('class', (u === undefined ? 'svg-slot' : 'svg-box c2') + (s.hl['u' + i] ? ' svg-highlight' : ''));
       }
-      availIdx.textContent = 'avail.idx = ' + s.aidx + '  (next slot ' + (s.aidx & (N - 1)) + ')';
-      usedIdx.textContent = 'used.idx = ' + s.uidx + '  (next slot ' + (s.uidx & (N - 1)) + ')';
+      availIdx.textContent = 'avail.idx=' + s.aidx + ' \u2192 slot ' + (s.aidx & (N - 1));
+      usedIdx.textContent = 'used.idx=' + s.uidx + ' \u2192 slot ' + (s.uidx & (N - 1));
       drvT.textContent = 'last_used_idx = ' + s.lastUsed + '   free descs = ' + s.d.filter(function (x) { return x.st === 'free'; }).length;
       devT.textContent = 'last_avail_idx = ' + s.lastAvail;
       kick.style.opacity = s.kick ? 1 : 0.12; kickT.style.opacity = s.kick ? 1 : 0.3;

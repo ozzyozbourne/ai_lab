@@ -34,6 +34,8 @@ static struct rte_mbuf *
 make_dgram(uint16_t plen, uint16_t id, int df)
 {
 	struct rte_mbuf *m = rte_pktmbuf_alloc(direct);
+	if (m == NULL)
+		rte_exit(EXIT_FAILURE, "alloc: %s\n", rte_strerror(rte_errno));
 	struct rte_ipv4_hdr *ip = (struct rte_ipv4_hdr *)rte_pktmbuf_append(m,
 			sizeof(*ip) + sizeof(struct rte_udp_hdr) + plen);
 	if (ip == NULL)
@@ -117,6 +119,9 @@ main(int argc, char **argv)
 	/* 64 buckets x 4 entries, max 256 datagrams in flight, 100 ms timeout */
 	struct rte_ip_frag_tbl *tbl = rte_ip_frag_table_create(64, 4, 256,
 							       hz / 10, SOCKET_ID_ANY);
+	if (tbl == NULL)
+		rte_exit(EXIT_FAILURE, "rte_ip_frag_table_create: %s\n",
+			 rte_strerror(rte_errno));
 	struct rte_ip_frag_death_row dr;
 	memset(&dr, 0, sizeof(dr));
 	int order[] = { 2, 0, 1 };
@@ -153,8 +158,9 @@ main(int argc, char **argv)
 	printf("id 43: fed frags 0 and 2, frag 1 lost; mbufs in use: direct=%u indirect=%u\n",
 	       rte_mempool_in_use_count(direct), rte_mempool_in_use_count(indirect));
 
-	/* 200 ms later (timeout is 100 ms) a fragment of another datagram
-	 * arrives: the lookup finds the stale entry and evicts it. */
+	/* Sweep expired entries with rte_ip_frag_table_del_expired_entries():
+	 * at 50 ms the entry is still alive, at 200 ms (timeout 100 ms) it is
+	 * expired and its fragments go to the death row. */
 	uint64_t t1 = t0 + hz / 20;             /* 50 ms later: still alive */
 	rte_ip_frag_table_del_expired_entries(tbl, &dr, t1);
 	printf("t+50 ms:  del_expired_entries -> death row holds %u mbufs\n", dr.cnt);

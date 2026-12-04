@@ -22,6 +22,20 @@
     var statsJson = (D.tel_stats || '').trim();
     var nullJson = (D.tel_null || '').trim();
     var hello = (D.hello || '').replace(/^hello: /, '').trim();
+    /* The captures are pretty-printed (Python repr / ", " and ": "); the
+     * server sends compact JSON. Count the bytes it really writes. */
+    function wireLen(s) {
+      var out = '', inStr = false, q = '';
+      s = s.replace(/'/g, '"');
+      for (var i = 0; i < s.length; i++) {
+        var c = s[i];
+        if (inStr) { out += c; if (c === '"' && s[i - 1] !== '\\') inStr = false; continue; }
+        if (c === '"') { inStr = true; out += c; continue; }
+        if (c === ' ' && (q === ',' || q === ':')) continue;
+        out += c; q = c;
+      }
+      return new TextEncoder().encode(out).length;
+    }
 
     S.rect(svg, 350, 10, 360, 282, 'svg-box c7 dashed');
     S.text(svg, 530, 28, 'DPDK process (telemetry_app)', 'svg-label center bold');
@@ -98,7 +112,7 @@
         { caption: 'The server speaks first: one message with the version, its pid and the largest reply it will ever send.',
           run: function (ctx, cur) {
             fly(445, 146, 89, 152, 'hello', 'c2', cur);
-            stBytes.textContent = String(hello.length || 0);
+            stBytes.textContent = String(hello ? wireLen(hello) : 0);
             wire.textContent = 'server -> client (one recv), as printed by telclient.py:\n' + hello;
           } },
         { caption: 'The client sends the request "/ch13/stats" as one SEQPACKET message.',
@@ -135,7 +149,7 @@
             explain: 'Unknown commands (and callbacks that return < 0) produce the command name with a null value. The connection stays open for the next request.' },
           run: function (ctx, cur) {
             fly(445, 146, 89, 152, 'JSON', 'c2', cur);
-            stBytes.textContent = String(statsJson.length);
+            stBytes.textContent = String(wireLen(statsJson));
             stClient.textContent = 'got reply';
             wire.textContent = 'server -> client (real capture):\n' + statsJson + '\n\nand for an unknown command:\n' + nullJson;
           } }
@@ -170,9 +184,9 @@
       S.clear(svg);
       var n = st.n, w = Math.min(50, 600 / n);
       st.threads.forEach(function (t, ti) {
-        var y = 20 + ti * 92;
+        var y = 20 + ti * 100;
         S.text(svg, 10, y + 8, t.name, 'svg-label small bold');
-        S.text(svg, 10, y + 74, 'stored ' + t.ev.filter(Boolean).length + '/' + n +
+        S.text(svg, 10, y + 86, 'stored ' + t.ev.filter(Boolean).length + '/' + n +
           '   overwritten/discarded ' + t.lost + '   calls ' + t.calls, 'svg-label small muted');
         for (var i = 0; i < n; i++) {
           var e = t.ev[i];
@@ -185,7 +199,7 @@
         var hx = 100 + (t.head % n) * w + (w - 4) / 2;
         S.arrow(svg, hx, y + 70, hx, y + 60, 'accent');
       });
-      S.text(svg, 100, 206, 'arrow = next write position; colour: blue slow path, orange fast path, purple generic', 'svg-label small muted');
+      S.text(svg, 100, 226, 'arrow = next write position; colour: blue slow path, orange fast path, purple generic', 'svg-label small muted');
     }
     function emit(kind, ti, count) {
       var fp = $('tr-fp').checked, mode = $('tr-mode').value;
@@ -378,14 +392,14 @@
     function update() {
       var f = filter(), md = mode(), rows = MAPS[md];
       $('core-hex').textContent = '0x' + f.toString(16);
-      var html = '<thead><tr><th>mapping class (from smaps)</th><th class="num">mappings</th><th class="num">size MB</th><th>needs</th><th>in core?</th></tr></thead><tbody>';
+      var html = '<thead><tr><th>mapping class (from smaps)</th><th>in core?</th><th class="num">size MB</th><th class="c-need">needs</th><th class="num c-n">mappings</th></tr></thead><tbody>';
       var dpdkIn = false;
       rows.forEach(function (r) {
         var inc = r.bit >= 0 && !!(f & (1 << r.bit));
         if ((md === 'huge' && r.bit === 6) || (md === 'nohuge' && r.bit === 1 && /memfd/.test(r.cls))) dpdkIn = inc;
-        html += '<tr><td>' + esc(r.cls) + '</td><td class="num">' + r.n + '</td><td class="num">' + r.mb.toFixed(1) +
-          '</td><td>' + (r.bit < 0 ? 'never (MADV_DONTDUMP)' : 'bit ' + r.bit) + '</td><td class="' + (inc ? 'in' : 'out') + '">' +
-          (inc ? 'written' : 'skipped') + '</td></tr>';
+        html += '<tr><td>' + esc(r.cls) + '</td><td class="' + (inc ? 'in' : 'out') + '">' + (inc ? 'written' : 'skipped') +
+          '</td><td class="num">' + r.mb.toFixed(1) + '</td><td class="c-need">' + (r.bit < 0 ? 'never (MADV_DONTDUMP)' : 'bit ' + r.bit) +
+          '</td><td class="num c-n">' + r.n + '</td></tr>';
       });
       $('core-table').innerHTML = html + '</tbody>';
       var m = measured(md, f), v = $('core-verdict'), g = $('core-gdb');

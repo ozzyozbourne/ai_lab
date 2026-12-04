@@ -133,6 +133,8 @@ int main(int argc, char **argv)
 	       (rte_pktmbuf_priv_flags(xp) & RTE_PKTMBUF_POOL_F_PINNED_EXT_BUF) != 0);
 	struct rte_mbuf *a = rte_pktmbuf_alloc(xp);
 	struct rte_mbuf *b = rte_pktmbuf_alloc(xp);
+	if (a == NULL || b == NULL)
+		rte_exit(EXIT_FAILURE, "extbuf pool alloc failed\n");
 	printf("mbuf a: EXTERNAL=%d buf_addr=ext+%td buf_len=%u data_off=%u\n",
 	       RTE_MBUF_HAS_EXTBUF(a) ? 1 : 0,
 	       (char *)a->buf_addr - (char *)ext.buf_ptr, a->buf_len, a->data_off);
@@ -160,7 +162,7 @@ int main(int argc, char **argv)
 	/* prefree_seg returns the mbuf if it can be recycled now, NULL if
 	 * other references remain. Collect the recyclable ones and put them
 	 * back with ONE bulk call, like drivers/net/ice/... tx_free_bufs. */
-	void *back[32];   /* roomy: rte_memcpy inside put_bulk copies in 32 B chunks */
+	void *back[32];   /* room for a full TX burst (put_bulk reads only nb entries) */
 	unsigned nb = 0;
 	for (int i = 0; i < 4; i++) {
 		struct rte_mbuf *m = rte_pktmbuf_prefree_seg(done[i]);

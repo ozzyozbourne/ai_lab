@@ -255,13 +255,18 @@ static int parse(struct rte_mbuf *m, struct flow_key *k)
     <figure class="diagram">
       <div class="scroll-x"><svg style="min-width:600px" viewBox="0 0 720 270" role="img" aria-labelledby="f-anat-t">
         <title id="f-anat-t">rte_hash anatomy: the 32-bit hash is split into bucket index and signature; buckets hold signatures and key indexes; the key store holds keys and data; the position indexes the application's array</title>
-        <rect class="svg-box c1" x="20" y="14" width="300" height="30"/>
-        <rect class="svg-box c3" x="20" y="14" width="150" height="30"/>
-        <text class="svg-label center small mono" x="95" y="29">sig = hash &gt;&gt; 16</text>
-        <text class="svg-label center small mono" x="245" y="29">hash &amp; bucket_bitmask</text>
-        <text class="svg-label small" x="330" y="26">32-bit hash = hash_func(key, key_len, init_val)</text>
-        <text class="svg-label small mono" x="330" y="42">alt bucket = (prim ^ sig) &amp; bucket_bitmask</text>
-        <path class="svg-arrow c1" d="M245,44 L150,80"/>
+        <rect class="svg-box c1" x="20" y="10" width="300" height="24"/>
+        <rect class="svg-box c3" x="20" y="10" width="150" height="24"/>
+        <text class="svg-label center small mono" x="95" y="23">sig = hash &gt;&gt; 16</text>
+        <text class="svg-label center small" x="245" y="23">low 16 bits</text>
+        <path class="svg-line" d="M320,38 L320,44 L170,44 L170,38"/>
+        <path class="svg-line" d="M170,44 L130,44 L130,38" stroke-dasharray="4 3"/>
+        <text class="svg-label small mono" x="20" y="58">primary = hash &amp; bucket_bitmask</text>
+        <text class="svg-label small" x="330" y="22">32-bit hash = hash_func(key, key_len, init_val)</text>
+        <text class="svg-label small mono" x="330" y="38">alt bucket = (prim ^ sig) &amp; bucket_bitmask</text>
+        <text class="svg-label small" x="330" y="56">index bits = log2(buckets); above 65,536 buckets</text>
+        <text class="svg-label small" x="330" y="70">they reach into the sig bits (dashed)</text>
+        <path class="svg-arrow c1" d="M305,46 L200,82"/>
         <text class="svg-label small bold" x="20" y="76">bucket array (one 64-byte cache line each)</text>
         <rect class="svg-box c7" x="20" y="84" width="96" height="34" rx="2"/>
         <text class="svg-label center small" x="68" y="96">sig_current[8]</text><text class="svg-label center small mono" x="68" y="110">16 B</text>
@@ -408,7 +413,7 @@ top 10 flows (of 64)                       pos   packets     bytes
 <span class="hl">  4 full bucket(s) in the chain (32 keys): insert X ok, 3 entries moved, X in bucket 9 (its secondary)</span>
 <span class="hl">  5 full bucket(s) in the chain (40 keys): insert X -&gt; -ENOSPC, table is only 3.9% full</span></pre>
     </div>
-    <p class="output-caption">Up to three full buckets, the BFS from the primary finds the path and the new key lands in its primary bucket. Each BFS level multiplies the queue by 8 (8 + 64 + 512 nodes), so the 1000-node queue runs out before level 4. With four full buckets the search from the primary fails, and the search from the alternative bucket (one level closer to the free bucket) succeeds: three moves, key in its secondary bucket. With five, both fail and the insert returns <code>-ENOSPC</code> while the table is 3.9% full. Random keys almost never build such chains; keys chosen by an attacker can, which is one reason to seed the hash with a secret.</p>
+    <p class="output-caption">Up to three full buckets, the BFS from the primary finds the path and the new key lands in its primary bucket. The BFS queue holds 1000 nodes and every bucket it examines enqueues 8 more; the loop in <code>rte_hash_cuckoo_make_space_mw()</code> stops once fewer than 8 places are left, so only about 124 buckets are ever examined: the root, all 8 at depth 1, all 64 at depth 2 and only the first ~51 of the 512 at depth 3. Paths are therefore capped at three moves, and a three-move path is found only if it lies in that small examined part of level 3 (here it does, because the chain bucket is the first depth-3 node). With four full buckets the search from the primary fails, and the search from the alternative bucket (one level closer to the free bucket) succeeds: three moves, key in its secondary bucket. With five, both fail and the insert returns <code>-ENOSPC</code> while the table is 3.9% full. Random keys almost never build such chains; keys chosen by an attacker can, which is one reason to seed the hash with a secret.</p>
 
     <!-- ===================================================== 5 -->
     <h2 id="load-factor"><span class="sec-num">5</span>How full can it get?</h2>
@@ -417,7 +422,7 @@ top 10 flows (of 64)                       pos   packets     bytes
     <div class="widget" id="w-load">
       <div class="widget-head"><span class="widget-title">Load factor: fill a 1024-entry table</span><span class="badge">interactive</span></div>
       <div class="widget-body">
-        <svg viewBox="0 0 640 345" role="img" aria-label="128 buckets of 8 slots, coloured by whether each entry is in its primary or secondary bucket, with a chart of the secondary share as the table fills"></svg>
+        <div class="scroll-x"><svg style="min-width:560px" viewBox="0 0 640 345" role="img" aria-label="128 buckets of 8 slots, coloured by whether each entry is in its primary or secondary bucket, with a chart of the secondary share as the table fills"></svg></div>
         <div class="diagram-legend">
           <span><span class="sw" style="background:var(--c2)"></span>entry in its primary bucket</span>
           <span><span class="sw" style="background:var(--c3)"></span>entry in its secondary bucket</span>
@@ -443,17 +448,24 @@ top 10 flows (of 64)                       pos   packets     bytes
         <button class="btn small" type="button" id="lf-seed">New random keys</button>
       </div>
     </div>
-    <p>Things to try: drag slowly from 500 to 900 and watch orange (secondary) entries appear, first in the busiest buckets. Press "Jump to first failure": without extendable buckets the first <code>-ENOSPC</code> comes in the mid-90s percent; after that some adds still succeed and some fail, because each depends on the key's two buckets. Tick EXT_TABLE: overflow keys now go to chained buckets (purple frames) and the only limit left is the key store's 1024 entries.</p>
+    <p>Things to try: drag slowly from 500 to 900 and watch orange (secondary) entries appear, first in the busiest buckets. Press "Jump to first failure": without extendable buckets the first <code>-ENOSPC</code> comes close to 99% (about 98.5-99.7% depending on the keys, like the 98% of the real 1M table below); after that some adds still succeed and some fail, because each depends on the key's two buckets. Tick EXT_TABLE: overflow keys now go to chained buckets (purple frames) and the only limit left is the key store's 1024 entries.</p>
 
     <p>The real thing, on a 1,048,576-entry table with random 16-byte keys (<code>code/hash_fill.c</code>, part A):</p>
     <div class="terminal" data-copy>
       <div class="term-bar"><span class="title">code/expected_output.txt (section 1, load factors)</span></div>
 <pre><span class="prompt">$ </span><span class="cmd">./hash_fill -l 0 --no-pci --no-huge -m 256 --file-prefix=ch17-fill</span>
-<span class="hl">  crc          entries=1048576  first failure after  1027289 keys -&gt; load  98.0%  (-ENOSPC, 307 cycles/add)</span>
+== A. load factor at the first failed insert: crc table ==
+<span class="hl">  crc          entries=1048576  first failure after  1027289 keys -&gt; load  98.0%  (-ENOSPC, 381 cycles/add)</span>
   rte_hash_count() = 1027289
-<span class="hl">  jhash        entries=1048576  first failure after  1028347 keys -&gt; load  98.1%  (-ENOSPC, 244 cycles/add)</span>
-<span class="hl">  crc+ext      entries=1048576  first failure after  1048576 keys -&gt; load 100.0%  (-ENOSPC, 326 cycles/add)</span>
-<span class="hl">  crc 1000000  entries=1000000  first failure after  1000000 keys -&gt; load 100.0%  (-ENOSPC, 210 cycles/add)</span></pre>
+...
+== A. load factor: jhash table ==
+<span class="hl">  jhash        entries=1048576  first failure after  1028347 keys -&gt; load  98.1%  (-ENOSPC, 367 cycles/add)</span>
+...
+== A. load factor: crc table with extendable buckets ==
+<span class="hl">  crc+ext      entries=1048576  first failure after  1048576 keys -&gt; load 100.0%  (-ENOSPC, 430 cycles/add)</span>
+...
+== A. load factor: crc table, non power-of-two size ==
+<span class="hl">  crc 1000000  entries=1000000  first failure after  1000000 keys -&gt; load 100.0%  (-ENOSPC, 263 cycles/add)</span></pre>
     </div>
     <p class="output-caption">CRC and jhash both reach about 98% before the first failure; with EXT_TABLE the table takes all 1,048,576 keys. The last line is a sizing lesson: <code>entries = 1000000</code> gets a bucket array for 1,048,576 slots (rounded up to a power of two) but a key store of exactly 1,000,000, so it fills to 100% of <code>entries</code>: the buckets have 4.9% spare room.</p>
     <p>And the primary/secondary split as the 65,536-entry table in <code>cuckoo_xray</code> fills (the same view as the simulator's chart, measured on the real bucket array):</p>
@@ -477,7 +489,7 @@ top 10 flows (of 64)                       pos   packets     bytes
     <div class="widget" id="w-bulk">
       <div class="widget-head"><span class="widget-title">Single vs bulk lookup timeline</span><span class="badge">animation</span></div>
       <div class="widget-body">
-        <svg viewBox="0 0 640 300" role="img" aria-label="Timeline of hash, signature compare and key compare work and memory waits for single and bulk lookups"></svg>
+        <div class="scroll-x"><svg style="min-width:560px" viewBox="0 0 640 300" role="img" aria-label="Timeline of hash, signature compare and key compare work and memory waits for single and bulk lookups"></svg></div>
         <div class="diagram-legend">
           <span><span class="sw" style="background:var(--c1)"></span>hash (20 cycles)</span>
           <span><span class="sw" style="background:var(--c2)"></span>signature compare (8)</span>
@@ -503,34 +515,33 @@ top 10 flows (of 64)                       pos   packets     bytes
 <pre><span class="prompt">$ </span><span class="cmd">./hash_fill -l 0 --no-pci --no-huge -m 256 --file-prefix=ch17-fill</span>
 
 == B. lookup cost, crc table (1027289 keys, 5 runs each) ==
-<span class="hl">    single      110.9 cycles/key   (min 107.7, max 115.7)</span>
-    with_hash    88.6 cycles/key   (min 87.6, max 90.7)
-<span class="hl">    bulk(64)     47.3 cycles/key   (min 45.3, max 52.6)</span>
-    bulk_data    44.5 cycles/key   (min 44.2, max 45.0)
-    miss         59.5 cycles/key   (min 59.2, max 60.2)
-  jhash        entries=1048576  first failure after  1028347 keys -&gt; load  98.1%  (-ENOSPC, 244 cycles/add)
-
+<span class="hl">    single      126.7 cycles/key   (min 126.0, max 134.2)</span>
+    with_hash   104.9 cycles/key   (min 102.1, max 153.7)
+<span class="hl">    bulk(64)     51.1 cycles/key   (min 51.0, max 51.7)</span>
+    bulk_data    50.0 cycles/key   (min 49.7, max 50.6)
+    miss         82.7 cycles/key   (min 81.8, max 96.5)
+...
 == B. lookup cost, jhash table (1028347 keys) ==
-<span class="hl">    single      144.5 cycles/key   (min 138.3, max 148.2)</span>
-    with_hash    88.9 cycles/key   (min 85.2, max 89.3)
-<span class="hl">    bulk(64)     53.9 cycles/key   (min 52.8, max 55.1)</span>
-    bulk_data    49.4 cycles/key   (min 49.1, max 50.3)
-    miss         74.6 cycles/key   (min 74.4, max 78.0)
+<span class="hl">    single      162.7 cycles/key   (min 162.0, max 167.5)</span>
+    with_hash    98.6 cycles/key   (min 98.5, max 102.9)
+<span class="hl">    bulk(64)     58.2 cycles/key   (min 57.8, max 59.9)</span>
+    bulk_data    57.5 cycles/key   (min 57.1, max 57.7)
+    miss        103.0 cycles/key   (min 102.9, max 103.7)
 </pre>
     </div>
     <div class="table-wrap">
       <table class="compact">
         <thead><tr><th>Lookup style (crc table, 1,027,289 keys)</th><th class="num">median</th><th class="num">min</th><th class="num">max</th><th>What it shows</th></tr></thead>
         <tbody>
-          <tr><td><code>rte_hash_lookup()</code></td><td class="num">110.9</td><td class="num">107.7</td><td class="num">115.7</td><td>hash + two dependent cache misses per key</td></tr>
-          <tr><td><code>rte_hash_lookup_with_hash()</code></td><td class="num">88.6</td><td class="num">87.6</td><td class="num">90.7</td><td>hash computed outside the loop: saves the hash, not the misses</td></tr>
-          <tr><td><code>rte_hash_lookup_bulk()</code> 64</td><td class="num">47.3</td><td class="num">45.3</td><td class="num">52.6</td><td>misses overlapped: 2.3x faster than single</td></tr>
-          <tr><td><code>rte_hash_lookup_bulk_data()</code> 64</td><td class="num">44.5</td><td class="num">44.2</td><td class="num">45.0</td><td>same work, returns data pointers and a hit mask</td></tr>
-          <tr><td>miss, <code>rte_hash_lookup()</code></td><td class="num">59.5</td><td class="num">59.2</td><td class="num">60.2</td><td>no key-store read: the signatures already say "absent"</td></tr>
+          <tr><td><code>rte_hash_lookup()</code></td><td class="num">126.7</td><td class="num">126.0</td><td class="num">134.2</td><td>hash + two dependent cache misses per key</td></tr>
+          <tr><td><code>rte_hash_lookup_with_hash()</code></td><td class="num">104.9</td><td class="num">102.1</td><td class="num">153.7</td><td>hash computed outside the loop: saves the hash, not the misses</td></tr>
+          <tr><td><code>rte_hash_lookup_bulk()</code> 64</td><td class="num">51.1</td><td class="num">51.0</td><td class="num">51.7</td><td>misses overlapped: 2.5x faster than single</td></tr>
+          <tr><td><code>rte_hash_lookup_bulk_data()</code> 64</td><td class="num">50.0</td><td class="num">49.7</td><td class="num">50.6</td><td>same work, returns data pointers and a hit mask</td></tr>
+          <tr><td>miss, <code>rte_hash_lookup()</code></td><td class="num">82.7</td><td class="num">81.8</td><td class="num">96.5</td><td>no key-store read: the signatures already say "absent"</td></tr>
         </tbody>
       </table>
     </div>
-    <p>jhash makes single lookups slower (144.5 vs 110.9 cycles) because jhash of 16 bytes costs more than two CRC32 instructions; with the hash precomputed, both tables cost the same (88.6 vs 88.9), which shows the table walk itself is identical. These are VM numbers on a shared 4-core machine: absolute values move by 20-30% between runs; the ratios are stable.</p>
+    <p>jhash makes single lookups slower (162.7 vs 126.7 cycles) because jhash of 16 bytes costs more than two CRC32 instructions; with the hash precomputed, both tables cost about the same (104.9 vs 98.6, within the run-to-run noise: note the crc max of 153.7), which shows the table walk itself is identical. These are VM numbers on a shared 4-core machine: absolute values move by 20-30% between runs; the ratios are stable.</p>
 
     <h3 id="nic-hash">Reusing the NIC's hash</h3>
     <p>When the NIC delivers an RSS hash (<code>RTE_MBUF_F_RX_RSS_HASH</code> set in <code>ol_flags</code>), you can pass <code>mbuf-&gt;hash.rss</code> as the signature to <code>rte_hash_lookup_with_hash()</code> and its bulk variant <code>rte_hash_lookup_with_hash_bulk_data()</code>. That saves the hash computation (the 22 cycles between "single" and "with_hash" above). Two conditions: every add for that table must use the same hash (<code>rte_hash_add_key_with_hash()</code> with the same function), and the RSS hash must cover exactly the key's fields. If some packets arrive without an RSS hash, or with an RSS hash over different fields (a different <code>rss_hf</code>, see ch15), you would compute a different hash for the same key and miss. Software-only ports such as <code>net_pcap</code> deliver no RSS hash, which is why <code>flow_table.c</code> lets the table hash.</p>
@@ -636,20 +647,20 @@ top 10 flows (of 64)                       pos   packets     bytes
       <div class="term-bar"><span class="title">code/expected_output.txt (section 3)</span></div>
 <pre><span class="prompt">$ </span><span class="cmd">./hash_rcu -l 0-2 --no-pci --no-huge -m 128 --file-prefix=ch17-rcu</span>
 mode: RCU (rte_hash_rcu_qsbr_add, defer queue)
-writer: 2137890 adds, 2135027 updates, 2137708 deletes, 0 -ENOSPC, 694 keys left
-reader lcore 1: 7008128 lookups, 4665187 hits, 0 saw freed/reused data
-reader lcore 2: 7156352 lookups, 4764184 hits, 0 saw freed/reused data
-<span class="hl">RCU: free_key_data_func ran 4272735 times (final drain freed 57, 0 still pending)</span>
+writer: 1627763 adds, 1630569 updates, 1627602 deletes, 0 -ENOSPC, 673 keys left
+reader lcore 1: 6288448 lookups, 4190394 hits, 0 saw freed/reused data
+reader lcore 2: 6401632 lookups, 4265575 hits, 0 saw freed/reused data
+<span class="hl">RCU: free_key_data_func ran 3258171 times (final drain freed 64, 0 still pending)</span>
 <span class="ok">result: 0 errors</span>
 
 <span class="prompt">$ </span><span class="cmd">./hash_rcu -l 0-2 --no-pci --no-huge -m 128 --file-prefix=ch17-rcu -- unsafe</span>
 mode: UNSAFE (free immediately, no RCU)
-writer: 3005401 adds, 3006987 updates, 3005233 deletes, 0 -ENOSPC, 680 keys left
-reader lcore 1: 6408384 lookups, 4269518 hits, 4909 saw freed/reused data
-reader lcore 2: 6518304 lookups, 4342472 hits, 5062 saw freed/reused data
+writer: 2130374 adds, 2124657 updates, 2130203 deletes, 0 -ENOSPC, 683 keys left
+reader lcore 1: 5975360 lookups, 3977108 hits, 3400 saw freed/reused data
+reader lcore 2: 5967328 lookups, 3974335 hits, 3325 saw freed/reused data
 <span class="err">result: USE-AFTER-FREE DETECTED</span></pre>
     </div>
-    <p class="output-caption">About 6 million writer operations in 2 seconds against 33 million reads. With RCU: zero bad reads, and every replaced or deleted object (about 4.3 million) was freed by the library's callback after a grace period; the final drain frees what was still queued once the readers have gone offline. Without RCU: thousands of reads saw a poisoned or reused object. On a real system that is a crash or, worse, wrong data for another flow.</p>
+    <p class="output-caption">About 5 million writer operations in 2 seconds against 12.7 million reads. With RCU: zero bad reads, and every replaced or deleted object (about 3.3 million) was freed by the library's callback after a grace period; the final drain frees what was still queued once the readers have gone offline. Without RCU: thousands of reads saw a poisoned or reused object. On a real system that is a crash or, worse, wrong data for another flow.</p>
     <div class="callout warning"><div class="callout-title">Deferred slots count against capacity</div><p>Keys waiting in the defer queue still hold their key slot. In a first version of <code>hash_rcu.c</code> the table had 2048 entries for at most 1024 live keys, and the writer churns millions of keys per second. Whenever the VM descheduled a reader for a moment, the grace period stalled, the slots filled with deleted-but-not-reclaimed keys, and we saw between 980 and 292,130 <code>-ENOSPC</code> adds per run plus <code>RCU: rte_rcu_qsbr_dq_enqueue(): Enqueue failed</code> (the queue was full, so the library fell back to a blocking synchronize). With 16,384 entries it ran clean. Size <code>entries</code> for live keys <em>plus</em> the keys you delete during the longest reader stall you can tolerate, and make readers report quiescent states often.</p></div>
 
     <!-- ===================================================== 8 -->
@@ -734,7 +745,7 @@ reader lcore 2: 6518304 lookups, 4342472 hits, 5062 saw freed/reused data
     <div class="widget" id="w-bloom">
       <div class="widget-head"><span class="widget-title">Bloom filter: k bits per key, and a false positive</span><span class="badge">interactive</span></div>
       <div class="widget-body">
-        <svg viewBox="0 0 640 200" role="img" aria-label="A Bloom filter bit array with arrows from the current key to its k bits"></svg>
+        <div class="scroll-x"><svg style="min-width:560px" viewBox="0 0 640 200" role="img" aria-label="A Bloom filter bit array with arrows from the current key to its k bits"></svg></div>
         <div class="stat-row">
           <div class="stat"><div class="stat-label">keys added (n)</div><div class="stat-value" id="bf-n">0</div></div>
           <div class="stat"><div class="stat-label">bits set</div><div class="stat-value" id="bf-set">0</div></div>
@@ -920,7 +931,7 @@ top 10 active flows (of 62)                pos   packets     bytes
       <div class="box-title">Exercise 2: force a displacement chain <span class="tag medium">medium</span></div>
       <p>Find a key set that forces a cuckoo displacement chain and print its length. Then find the longest chain the library will follow.</p>
       <details><summary>Hint</summary><p>Use <code>rte_hash_hash()</code> to compute, for candidate keys, <code>prim = hash &amp; mask</code> and <code>alt = (prim ^ (hash &gt;&gt; 16)) &amp; mask</code> with <code>mask = buckets - 1</code>. To <em>see</em> the moves you need the bucket array: include the private <code>rte_cuckoo_hash.h</code> with <code>-I$DPDK_SRC/lib/hash</code> (learning only), snapshot <code>key_idx</code> per bucket before and after the insert, and count changes.</p></details>
-      <details><summary>Solution</summary><p><code>code/solutions/cuckoo_xray.c</code>; the output is in section 4 above. The longest chain is 3 moves, set by the 1000-node BFS queue.</p></details>
+      <details><summary>Solution</summary><p><code>code/solutions/cuckoo_xray.c</code>; the output is in section 4 above. The longest chain is 3 moves, set by the 1000-node BFS queue: about 124 buckets are examined (levels 0-2 completely, only ~51 of the 512 at level 3), so a 3-move path is found only when it lies in that examined part of level 3.</p></details>
     </div>
     <div class="exercise">
       <div class="box-title">Exercise 3: batch size <span class="tag stretch">stretch</span></div>
@@ -939,8 +950,8 @@ top 10 active flows (of 62)                pos   packets     bytes
       <ul>
         <li>Exact match needs a fixed-length, zero-padded key; LPM and ACL problems belong to ch18.</li>
         <li>rte_hash is a cuckoo table: 8-slot buckets in one cache line, 16-bit signatures, an alternative bucket computed as <code>prim ^ sig</code>, a key store that never moves, and positions you can use as array indexes.</li>
-        <li>Inserts prefer the primary bucket, displacing entries along a BFS path of at most three moves; random keys fill a table to about 98%, EXT_TABLE to 100%. Leave headroom so lookups stay one-bucket.</li>
-        <li>Bulk lookups overlap cache misses and cost about half of single lookups on a large table (47 vs 111 cycles here); precomputed or NIC hashes save the hash computation.</li>
+        <li>Inserts prefer the primary bucket, displacing entries along a BFS path of at most three moves (the 1000-node queue examines levels 0-2 fully and only part of level 3); random keys fill a table to about 98%, EXT_TABLE to 100%. Leave headroom so lookups stay one-bucket.</li>
+        <li>Bulk lookups overlap cache misses and cost about half of single lookups on a large table (51 vs 127 cycles here); precomputed or NIC hashes save the hash computation.</li>
         <li>Lock-free readers need deferred reclamation: attach RCU with <code>rte_hash_rcu_qsbr_add()</code> and a <code>free_key_data_func</code>, size the table for keys in the defer queue, and report quiescent states often.</li>
         <li>fbk is a tiny 4-byte-key table without displacement; EFD maps keys to small values in 2.7 B/key but answers for unknown keys too; member HT and vBF answer set membership in 2.6-5.2 B/key with measurable false positives.</li>
         <li>Use a non-zero <code>hash_func_init_val</code>, and <code>*_with_hash()</code> calls in secondary processes.</li>

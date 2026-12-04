@@ -123,11 +123,12 @@
         var sorted = segs.map(function (s) { return s.iova; }).sort(function (a, b) { return a - b; });
         return sorted;
       }
-      var Y0 = 40, RH = 30, LX = 30, RX = 420, BW = 190;
+      var Y0 = 40, RH = N > 8 ? 22 : 30, LX = 30, RX = 420, BW = 190;
+      svg.setAttribute('viewBox', '0 0 640 ' + (Y0 + N * RH + 52));
       function draw(marks) {
         S.clear(svg);
         var io = mapping();
-        S.text(svg, LX, 22, 'process VA (8 x 2 MB, in order)', 'svg-label bold');
+        S.text(svg, LX, 22, 'process VA (' + N + ' x 2 MB, in order)', 'svg-label bold');
         S.text(svg, RX, 22, mode === 'va' ? 'IOVA = VA (IOMMU translates)' : 'physical frames (IOVA = PA)', 'svg-label bold');
         /* right column ordered by address */
         var order = io.map(function (v, i) { return { v: v, i: i }; }).sort(function (a, b) { return a.v - b.v; });
@@ -194,8 +195,8 @@
           var right = (guess === 1) === ok;
           verdict.className = 'verdict ' + (ok ? 'good' : 'bad');
           var why;
-          if (mode === 'pa') why = ok ? 'pages ' + hit + ' and ' + (hit + 1) + ' happen to be physical neighbours in the right order, and the captured run printed "OK" for exactly that range. Luck: when the heap grew page by page instead, the same request failed 5 out of 5 times.'
-            : 'no VA neighbours are physical neighbours in ascending order (most sit 2 MB BELOW their predecessor). The heap cannot find 2 suitable pages: ENOMEM, as in the 5 tries of run 3b.';
+          if (mode === 'pa') why = ok ? 'pages ' + hit + ' and ' + (hit + 1) + ' happen to be physical neighbours in the right order (the first such pair; the heap may pick another one), and the captured run printed "OK". Luck: when the heap grew page by page instead, the same request failed 5 out of 5 times.'
+            : 'no two VA neighbours are physical neighbours in ascending order (each next page sits lower, or further away). The heap cannot find 2 suitable pages: ENOMEM, as in the 5 tries of run 3b.';
           else if (mode === 'va') why = 'IOVA = VA, so VA-contiguous is IOVA-contiguous. Real run with --iova-mode=va: "OK".';
           else why = 'legacy mode sorts the pages by physical address before giving them VA slots, so physical neighbours become VA neighbours.';
           verdict.innerHTML = '<strong>' + (right ? 'Your prediction was right. ' : 'Not what you predicted. ') + '</strong>' +

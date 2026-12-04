@@ -4,9 +4,10 @@
 
     python3 -I gen_pcaps.py            # writes mixed.pcap, in.pcap, empty.pcap
 
-mixed.pcap : 14 hand-made frames that exercise every branch of parse_pcap.c
+mixed.pcap : 17 hand-made frames that exercise every branch of parse_pcap.c
              (IPv4/UDP, TCP, ICMP, ARP, IPv6 with an extension header, VLAN,
-             QinQ, VXLAN, IP options, fragments and three broken frames).
+             QinQ, VXLAN, IP options, IPv4 and IPv6 fragments and three
+             broken frames).
 in.pcap    : 100 IPv4/UDP frames for the l2fwd run.
 empty.pcap : a pcap header with no packets (an RX source that is always empty).
 All checksums are correct unless a frame is deliberately broken.
@@ -117,6 +118,13 @@ def mixed():
     bad = bytearray(eth(0x0800) + ip4(A1, A2, 17, udp4(A1, A2, 1005, 2005, P)))
     bad[24] ^= 0x5a
     f.append(bytes(bad))
+    # 16 first IPv6 fragment (Fragment ext header, offset 0, M=1) and
+    # 17 the second one (offset 48, M=0) of one UDP datagram
+    full6 = udp6(S6, D6, 1006, 2006, bytes(64))
+    def frag6(off, m, data):
+        return struct.pack('!BBHI', 17, 0, off | m, 0x1234) + data
+    f.append(eth(0x86dd) + ip6(S6, D6, 44, frag6(0, 1, full6[:48])))
+    f.append(eth(0x86dd) + ip6(S6, D6, 44, frag6(48, 0, full6[48:])))
     return f
 
 def bulk(n):

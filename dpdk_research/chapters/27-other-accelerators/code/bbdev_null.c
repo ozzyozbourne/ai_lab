@@ -74,10 +74,13 @@ int main(int argc, char **argv)
 		rte_exit(EXIT_FAILURE, "start\n");
 
 	/* Op pools are typed: rte_bbdev_enc_op_alloc_bulk() wants a pool
-	 * created for an encode type, dec_op_alloc_bulk one for a decode type. */
-	struct rte_mempool *encp = rte_bbdev_op_pool_create("ch27_enc", RTE_BBDEV_OP_LDPC_ENC,
+	 * created for an encode type, dec_op_alloc_bulk one for a decode type.
+	 * The ops below go through the TURBO enqueue/dequeue pair (the only
+	 * one baseband_null implements), so the pools are created with the
+	 * matching TURBO_ENC / TURBO_DEC types: one op family per path. */
+	struct rte_mempool *encp = rte_bbdev_op_pool_create("ch27_enc", RTE_BBDEV_OP_TURBO_ENC,
 							    64, 0, rte_socket_id());
-	struct rte_mempool *decp = rte_bbdev_op_pool_create("ch27_dec", RTE_BBDEV_OP_LDPC_DEC,
+	struct rte_mempool *decp = rte_bbdev_op_pool_create("ch27_dec", RTE_BBDEV_OP_TURBO_DEC,
 							    64, 0, rte_socket_id());
 	if (encp == NULL || decp == NULL)
 		rte_exit(EXIT_FAILURE, "op pools\n");

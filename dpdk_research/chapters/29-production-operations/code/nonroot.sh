@@ -52,7 +52,7 @@ step "3. --no-huge: plain anonymous memory, no hugetlbfs needed" \
 echo "    (no XDG_RUNTIME_DIR set, so the EAL fell back to /tmp/dpdk/<prefix>)"
 rm -rf /tmp/dpdk/$PFX
 
-step "4. --in-memory with hugepages: memfd hugepages, no hugetlbfs files, no runtime files" \
+step "4. --in-memory with hugepages: memfd hugepages, no hugetlbfs files; only the telemetry socket in the runtime dir" \
 	$AS_USER ./hello_dpdk $BASE --in-memory -m 32
 rm -rf /tmp/dpdk/$PFX
 

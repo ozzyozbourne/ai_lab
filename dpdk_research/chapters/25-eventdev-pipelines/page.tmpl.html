@@ -93,7 +93,7 @@
     <p>The scheduler can be hardware (some SoCs and Intel DLB have one; those drivers are not built here) or software. We use the software one, <code>event_sw</code>, so every result in this chapter was produced on the course VM.</p>
 
     <figure class="diagram">
-      <svg viewBox="0 0 760 300" role="img" aria-labelledby="f-why-t">
+      <div class="scroll-x"><svg viewBox="0 0 760 300" role="img" aria-labelledby="f-why-t">
         <title id="f-why-t">Left: a ch15 ring pipeline with fixed flow-to-core hashing. Right: an eventdev pipeline where workers pull from ports and a scheduler assigns events per flow.</title>
         <text class="svg-title" x="20" y="22">ch15: rings + hashing (static)</text>
         <rect class="svg-box c4" x="20" y="120" width="70" height="50"/><text class="svg-label center small" x="55" y="145">Rx core</text>
@@ -120,7 +120,7 @@
         <path class="svg-arrow c1 dashed" d="M650,80 C560,250 500,250 470,172"/>
         <text class="svg-label small muted" x="392" y="275">FORWARD back to the device for the next stage;</text>
         <text class="svg-label small muted" x="392" y="291">a flow can move to an idle core between bursts</text>
-      </svg>
+      </svg></div>
       <figcaption><span class="fig-num"></span>The same three cores, two designs. With eventdev the cores do not own queues: they own <em>ports</em>, and the scheduler hands out events. After a stage, the worker gives the event back (FORWARD) and the scheduler places it for the next stage.</figcaption>
     </figure>
 
@@ -163,6 +163,7 @@
         <tr><td><code>priority</code></td><td>you</td><td>Only honoured if the device has <code>EVENT_QOS</code>.</td></tr>
       </tbody>
     </table></div>
+    <p>Besides <code>rte_event_enqueue_burst()</code>, which accepts any mix of ops, there are two specialised calls: <code>rte_event_enqueue_new_burst()</code> for a burst in which <em>every</em> event is NEW (a producer or Rx stage) and <code>rte_event_enqueue_forward_burst()</code> for a burst in which every event is FORWARD (a middle stage). They do the same job, but promise the PMD that it need not inspect each event's <code>op</code>, so a driver may take a faster path; the result is undefined if an event with another op slips in (<span class="src-path">lib/eventdev/rte_eventdev.h</span>). event_sw points all three at the same function (<span class="src-path">drivers/event/sw/sw_evdev.c</span>), so here they cost the same; our <code>missing_release.c</code> producer uses <code>rte_event_enqueue_new_burst()</code>. A worker that may mix FORWARD and RELEASE in one burst must stay with the generic call.</p>
 
     <!-- ============================================================ -->
     <h2 id="model"><span class="sec-num">3</span>Queues, ports and links</h2>
@@ -174,7 +175,7 @@
     </ul>
 
     <figure class="diagram">
-      <svg viewBox="0 0 760 290" role="img" aria-labelledby="f-model-t">
+      <div class="scroll-x"><svg viewBox="0 0 760 290" role="img" aria-labelledby="f-model-t">
         <title id="f-model-t">event_sw_atomic topology: producer port 0, queues 0 to 2 for the three types, two worker ports linked to queues 0,1,2, queue 3 atomic linked to the sink port.</title>
         <rect class="svg-box c1" x="10" y="120" width="110" height="50"/><text class="svg-label center small" x="65" y="138">producer</text><text class="svg-label center small muted" x="65" y="156">port 0 (no links)</text>
         <rect class="svg-box c5" x="180" y="40" width="130" height="40"/><text class="svg-label center small" x="245" y="60">Q0 ATOMIC</text>
@@ -193,7 +194,7 @@
         <text class="svg-label small muted" x="505" y="124">FORWARD</text>
         <rect class="svg-box c2" x="670" y="120" width="80" height="50"/><text class="svg-label center small" x="710" y="138">sink</text><text class="svg-label center small muted" x="710" y="156">port 3</text>
         <path class="svg-line" d="M640,145 L668,145"/>
-      </svg>
+      </svg></div>
       <figcaption><span class="fig-num"></span>The topology of <code>event_sw_atomic.c</code>. Lines are links (queue to port). The producer port has no links because it only enqueues. A test picks which of Q0..Q2 the producer feeds; everything else stays the same.</figcaption>
     </figure>
 
@@ -220,7 +221,7 @@
 <pre data-lines data-start="@@START ~~ event_sw_atomic.c ~~ static int worker(void *arg)@@" data-hl="@@HL ~~ event_sw_atomic.c ~~ static int worker(void *arg) ~~ ev[i].op = RTE_EVENT_OP_FORWARD;@@"><code class="language-c">@@CODE ~~ event_sw_atomic.c ~~ static int worker(void *arg) ~~ return 0;@@
 }</code></pre>
     </div>
-    <p>The <code>in_flow[]</code> and <code>last_worker[]</code> atomics are instrumentation, not something a real worker needs: they let the program count how often two workers were inside the same flow at the same time (a <em>collision</em>) and how often a flow moved to the other worker (a <em>migration</em>).</p>
+    <p>The <code>in_flow[]</code> and <code>last_worker[]</code> atomics are instrumentation, not something a real worker needs: they let the program count how often two workers were inside the same flow at the same time (a <em>collision</em>) and how often a flow moved to the other worker (a <em>migration</em>). The first event of each flow in a run only places the flow; it is not counted as a migration.</p>
 
     <!-- ============================================================ -->
     <h2 id="sched-types"><span class="sec-num">4</span>ATOMIC, ORDERED and PARALLEL, measured</h2>
@@ -259,9 +260,9 @@
       <div class="term-bar"><span class="title">code/expected_output.txt (section 2)</span></div>
 <pre>@@OUT ~~ $ ./event_sw_atomic ~~ dev_sched_no_cq_enq ~~ collisions|reordered@@</pre>
     </div>
-    <p class="output-caption">Read it type by type. <strong>ATOMIC</strong>: 0 collisions in every run. A flow can still move to the other worker, but only at a moment when none of its events was out (about 15 migrations in 20,000 events: flow f0 ran 279 events on worker 0, then moved for good). <strong>ORDERED</strong>: every flow is split about evenly, about 2,250 collisions (both workers inside the same flow at once), and still <strong>0</strong> events out of order at the sink, because the device restored the order on FORWARD. <strong>PARALLEL</strong>: the same spreading, and now about 2,400 events reach the sink out of per-flow order. With this little work per event the three take about the same time (17.7, 16.8 and 16.7 ms median); ATOMIC is a little slower because a pinned flow cannot use an idle worker.</p>
+    <p class="output-caption">Read it type by type. <strong>ATOMIC</strong>: 0 collisions in every run. In the first run every flow stayed on one worker for all of its 2,500 events (2500/0 rows). A flow may still move to the other worker, but only at a moment when none of its events is out: over the 5 runs that happened 0 to 8 times in 20,000 events (median 2). <strong>ORDERED</strong>: every flow is split about evenly, about 2,200 collisions (both workers inside the same flow at once), and still <strong>0</strong> events out of order at the sink, because the device restored the order on FORWARD. <strong>PARALLEL</strong>: the same spreading, and now about 2,100 events reach the sink out of per-flow order. With this little work per event the three take the same time (18.0, 17.9 and 17.8 ms median): the cost of the ordering guarantees does not show at this scale.</p>
 
-    <div class="callout tip"><div class="callout-title">Tip</div><p>The <code>dev_sched_no_cq_enq</code> counter is how often the scheduler had an event ready but the target port's completion queue (CQ) was full. Our workers sleep up to 3 &#181;s per event, so it is high here. In a real pipeline a high value tells you the workers are the bottleneck, not the scheduler.</p></div>
+    <div class="callout tip"><div class="callout-title">Tip</div><p>Read <code>dev_sched_no_cq_enq</code> with care. event_sw adds one to it on every scheduler call that moved <em>zero</em> events to any port's completion queue (CQ) (<code>sched_no_cq_enqueues += (out_pkts_total == 0)</code> in <span class="src-path">drivers/event/sw/sw_evdev_scheduler.c</span>); <code>dev_sched_no_iq_enq</code> is the matching count on the input side. Our main loop calls the scheduler after every single enqueue, so most of these are simply idle calls. The counter is high both when there is nothing to do and when every target CQ is full, so it says nothing on its own. Compare it with <code>dev_sched_calls</code>, and look at <code>port_N_cq_ring_free</code> (0 means the worker is behind) and <code>qid_Q_iq_*_used</code> (events waiting in the queue) before blaming the workers or the scheduler.</p></div>
 
     <!-- ============================================================ -->
     <h2 id="caps"><span class="sec-num">5</span>Capabilities shape your app</h2>
@@ -276,20 +277,20 @@
       <div class="term-bar"><span class="title">code/expected_output.txt (section 1)</span></div>
 <pre>@@OUT ~~ $ ./event_caps ~~ ########## 2. ~~ DISTRIBUTED_SCHED|MAINTENANCE_FREE|IMPLICIT_RELEASE_DISABLE|-ENOTSUP|Invalid@@</pre>
     </div>
-    <p class="output-caption">event_sw: <code>DISTRIBUTED_SCHED</code> is clear (a central scheduler you must run as a service), <code>MAINTENANCE_FREE</code> is set, <code>IMPLICIT_RELEASE_DISABLE</code> is set, no link profiles, no pre-scheduling. Note the failed first <code>dev_start</code> (-ENOENT) before the scheduler service was enabled, and that event_skeleton's <em>default</em> port configuration (<code>new_event_threshold=32768</code>) is rejected by its own device configured with <code>nb_events_limit=1024</code>.</p>
+    <p class="output-caption">event_sw: <code>DISTRIBUTED_SCHED</code> is clear (a central scheduler you must run as a service), <code>MAINTENANCE_FREE</code> is set, <code>IMPLICIT_RELEASE_DISABLE</code> is set, no link profiles, no pre-scheduling. Note the failed first <code>dev_start</code> (-ENOENT) before the scheduler service was enabled, and that event_skeleton's <em>default</em> port configuration (<code>new_event_threshold=32768</code>) is rejected by its own device configured with <code>nb_events_limit=1024</code>. One more trap: both devices print <code>max_event_port_links=0</code>, which seems to contradict <code>MULTIPLE_QUEUE_PORT</code> and our ports linked to four queues. Neither driver fills that field (in this tree only dlb2 does), so 0 means "not reported", not "no links".</p>
 
     <p>The bits that change your worker loop most:</p>
     <div class="table-wrap"><table class="compact">
-      <thead><tr><th>Capability</th><th>If set</th><th>If clear</th><th class="num">event_sw</th></tr></thead>
+      <thead><tr><th>Capability (event_sw value)</th><th>If set</th><th>If clear</th></tr></thead>
       <tbody>
-        <tr><td><code>DISTRIBUTED_SCHED</code></td><td>Scheduling happens inside enqueue/dequeue or in hardware.</td><td>A central scheduler: get its id with <code>rte_event_dev_service_id_get()</code> and run it on a service lcore.</td><td>clear</td></tr>
-        <tr><td><code>MAINTENANCE_FREE</code></td><td><code>rte_event_maintain()</code> is a no-op.</td><td>A port that is not dequeuing (idle, or busy elsewhere) must call <code>rte_event_maintain()</code> regularly, or buffered events and credits get stuck.</td><td>set</td></tr>
-        <tr><td><code>IMPLICIT_RELEASE_DISABLE</code></td><td>You may set <code>RTE_EVENT_PORT_CFG_DISABLE_IMPL_REL</code>; then every dequeued event must be FORWARDed or RELEASEd.</td><td>The next dequeue always releases the previous burst.</td><td>set</td></tr>
-        <tr><td><code>BURST_MODE</code></td><td>Bursts are real.</td><td>The PMD moves one event per call; always loop on the return value.</td><td>set</td></tr>
-        <tr><td><code>QUEUE_ALL_TYPES</code></td><td>One queue can carry ATOMIC, ORDERED and PARALLEL events.</td><td>A stage with a different type needs its own queue.</td><td>clear</td></tr>
-        <tr><td><code>INDEPENDENT_ENQ</code></td><td>With <code>RTE_EVENT_PORT_CFG_INDEPENDENT_ENQ</code> you may enqueue FORWARD/RELEASE in any order.</td><td>Enqueue them in the order you dequeued them.</td><td>clear</td></tr>
-        <tr><td><code>PROFILE_LINK</code></td><td>Several link sets per port, switched with <code>rte_event_port_profile_switch()</code>.</td><td>Only profile 0.</td><td>clear</td></tr>
-        <tr><td><code>EVENT_PRESCHEDULE*</code>, <code>PER_PORT_PRESCHEDULE</code></td><td>The device can pick the next event while you work on this one.</td><td><code>preschedule_type</code> must stay NONE; <code>rte_event_port_preschedule_modify()</code> returns -ENOTSUP.</td><td>clear</td></tr>
+        <tr><td><code>DISTRIBUTED_SCHED</code> <span class="badge">clear</span></td><td>Scheduling happens inside enqueue/dequeue or in hardware.</td><td>A central scheduler: get its id with <code>rte_event_dev_service_id_get()</code>, run it on a service lcore.</td></tr>
+        <tr><td><code>MAINTENANCE_FREE</code> <span class="badge">set</span></td><td><code>rte_event_maintain()</code> is a no-op.</td><td>A port that is not dequeuing must call <code>rte_event_maintain()</code> regularly, or events and credits get stuck.</td></tr>
+        <tr><td><code>IMPLICIT_RELEASE_DISABLE</code> <span class="badge">set</span></td><td>You may set <code>RTE_EVENT_PORT_CFG_DISABLE_IMPL_REL</code>; then every dequeued event must be FORWARDed or RELEASEd.</td><td>The next dequeue always releases the previous burst.</td></tr>
+        <tr><td><code>BURST_MODE</code> <span class="badge">set</span></td><td>Bursts are real.</td><td>One event per call; always loop on the return value.</td></tr>
+        <tr><td><code>QUEUE_ALL_TYPES</code> <span class="badge">clear</span></td><td>One queue carries ATOMIC, ORDERED and PARALLEL events.</td><td>Each schedule type needs its own queue.</td></tr>
+        <tr><td><code>INDEPENDENT_ENQ</code> <span class="badge">clear</span></td><td>With <code>RTE_EVENT_PORT_CFG_INDEPENDENT_ENQ</code>, enqueue FORWARD/RELEASE in any order.</td><td>Enqueue them in dequeue order.</td></tr>
+        <tr><td><code>PROFILE_LINK</code> <span class="badge">clear</span></td><td>Several link sets per port, switched with <code>rte_event_port_profile_switch()</code>.</td><td>Only profile 0.</td></tr>
+        <tr><td><code>EVENT_PRESCHEDULE*</code>, <code>PER_PORT_PRESCHEDULE</code> <span class="badge">clear</span></td><td>The device picks the next event while you work on this one.</td><td><code>preschedule_type</code> stays NONE; <code>rte_event_port_preschedule_modify()</code> returns -ENOTSUP.</td></tr>
       </tbody>
     </table></div>
 
@@ -370,7 +371,7 @@
     <p>Adapters (next section) are services too, created later, when you add queues to them. EAL maps the services that exist at <code>rte_eal_init()</code> time to the <code>-S</code> lcores, but services created afterwards are mapped by nobody but you. Forget one and that adapter simply never runs: no error, no packets.</p>
 
     <figure class="diagram">
-      <svg viewBox="0 0 760 230" role="img" aria-labelledby="f-svc-t">
+      <div class="scroll-x"><svg viewBox="0 0 760 230" role="img" aria-labelledby="f-svc-t">
         <title id="f-svc-t">Lcore map of event_pipeline: lcore 0 main, lcores 1 and 2 workers, lcore 3 service lcore running the event_sw scheduler, Rx adapter and Tx adapter services.</title>
         <rect class="svg-box c7" x="10" y="20" width="160" height="70"/><text class="svg-label center bold small" x="90" y="42">lcore 0 (main)</text><text class="svg-label center small muted" x="90" y="62">setup, monitor,</text><text class="svg-label center small muted" x="90" y="78">teardown</text>
         <rect class="svg-box c1" x="190" y="20" width="160" height="70"/><text class="svg-label center bold small" x="270" y="42">lcore 1: worker</text><text class="svg-label center small muted" x="270" y="62">event port 0</text><text class="svg-label center small muted" x="270" y="78">all stages</text>
@@ -384,7 +385,7 @@
         <text class="svg-label small mono" x="10" y="152">rte_service_runstate_set(id, 1);        /* allowed to run */</text>
         <text class="svg-label small muted" x="10" y="180">Both are needed. Mapped but disabled, or enabled but unmapped:</text>
         <text class="svg-label small muted" x="10" y="198">the service never runs, and nothing reports an error.</text>
-      </svg>
+      </svg></div>
       <figcaption><span class="fig-num"></span>One service lcore runs three services in turn. The scheduler was created when the <code>event_sw0</code> vdev was probed, so EAL's default setup mapped it; the adapter services were created later by our code.</figcaption>
     </figure>
 
@@ -393,7 +394,7 @@
     <p>Events have to come from somewhere. An <span class="key-term">adapter</span> connects another DPDK device class to the event device. Each adapter asks the eventdev driver for its capabilities toward that device: with <code>INTERNAL_PORT</code> the hardware moves events directly; without it, the adapter is a software service with its own event port.</p>
 
     <figure class="diagram">
-      <svg viewBox="0 0 760 270" role="img" aria-labelledby="f-adp-t">
+      <div class="scroll-x"><svg viewBox="0 0 760 270" role="img" aria-labelledby="f-adp-t">
         <title id="f-adp-t">Adapters around the event device: Rx adapter polls ethdev queues by weight and enqueues NEW events, the timer adapter turns expiries into events, the vector adapter packs mbufs into vector events, the Tx adapter dequeues from a single-link queue and transmits. Crypto and DMA adapters are shown greyed as later chapters.</title>
         <rect class="svg-box c5" x="300" y="70" width="160" height="130"/><text class="svg-label center bold" x="380" y="95">event device</text><text class="svg-label center small muted" x="380" y="120">queues + scheduler</text><text class="svg-label center small muted" x="380" y="140">event_sw0</text>
         <rect class="svg-box c4" x="10" y="20" width="110" height="44"/><text class="svg-label center small" x="65" y="36">ethdev Rx q0..qN</text><text class="svg-label center small muted" x="65" y="52">(weights)</text>
@@ -413,7 +414,7 @@
         <path class="svg-arrow c7 dashed both" d="M460,170 L498,160"/><path class="svg-arrow c7 dashed both" d="M460,190 L498,214"/>
         <rect class="svg-box c1" x="320" y="225" width="120" height="36"/><text class="svg-label center small" x="380" y="243">worker ports</text>
         <path class="svg-arrow c1 both" d="M380,200 L380,223"/>
-      </svg>
+      </svg></div>
       <figcaption><span class="fig-num"></span>Adapters are bridges. Every software adapter owns an event port that it adds to the device and a service you must map. The crypto adapter closes ch26 and the DMA adapter is in ch27; they follow the same pattern.</figcaption>
     </figure>
 
@@ -459,7 +460,7 @@
       <div class="term-bar"><span class="title">code/expected_output.txt (section 5, --no-map)</span></div>
 <pre>@@OUT ~~ $ ./event_pipeline -l 0-3 -S 3 --no-pci --no-huge -m 256 --file-prefix=ch25-pipe --vdev=event_sw0 --vdev=net_pcap0,rx_pcap=in.pcap,tx_pcap=out_nomap.pcap ~~ RESULT: FAIL ~~ NOT MAPPED|rx_poll_count=0|FAIL@@</pre>
     </div>
-    <p class="output-caption"><code>rx_poll_count=0</code>: the Rx adapter never ran once, yet every call returned success. The scheduler, which <em>was</em> mapped, spun 3 million times over empty queues. When an event pipeline "does nothing", check the service mappings first: <code>rte_service_lcore_list()</code>, <code>rte_service_map_lcore_get()</code>, or <code>rte_service_dump()</code>.</p>
+    <p class="output-caption"><code>rx_poll_count=0</code>: the Rx adapter never ran once, yet every call returned success. The scheduler, which <em>was</em> mapped, spun about 8.7 million times over empty queues (<code>dev_sched_calls</code>). When an event pipeline "does nothing", check the service mappings first: <code>rte_service_lcore_list()</code>, <code>rte_service_map_lcore_get()</code>, or <code>rte_service_dump()</code>.</p>
 
     <h3 id="third-stage">A third stage: ORDERED versus PARALLEL</h3>
     <p>Exercise 1 asks for an ORDERED third stage that decrements the TTL. Its cost varies randomly per packet, which tempts reordering. The run with ORDERED keeps per-flow order; the same stage as PARALLEL breaks it:</p>
@@ -467,11 +468,13 @@
       <div class="term-bar"><span class="title">code/expected_output.txt (section 5, --stages 3)</span></div>
 <pre>@@OUTGREP ~~ ---------- event_pipeline --stages 3 --third ordered ~~ ---------- event_pipeline --vector ~~ ^\$ \./event_pipeline|^pipeline:|stage 3:|^\$ python3|out of per-flow|RESULT@@</pre>
     </div>
-    <p class="output-caption">Both runs move every packet; only ORDERED keeps each flow in sequence (0 versus a few hundred out of per-flow order). The work spread is uneven in both cases (one worker did most of stage 3): the scheduler gave work to whichever port had room.</p>
+    <p class="output-caption">Both runs move every packet; only ORDERED keeps each flow in sequence (0 versus a few hundred out of per-flow order). Stage 3 was split close to evenly between the two workers (about 51/49 with ORDERED and 53/47 with PARALLEL): the scheduler gave work to whichever port had room.</p>
+    <p>When you outgrow this program, two DPDK samples show the same ideas at full size. <span class="src-path">examples/eventdev_pipeline/</span> (<code>dpdk-eventdev_pipeline</code>) builds a configurable N-stage pipeline (<code>-s N</code>; ATOMIC by default, <code>-o</code> ORDERED, <code>-p</code> PARALLEL, <code>-a</code> all-type queues) and picks a "generic" or a "Tx adapter" worker loop from the Tx adapter's <code>INTERNAL_PORT</code> capability. <span class="src-path">examples/l2fwd-event/</span> is l2fwd rebuilt on eventdev with Rx/Tx adapters, so you can compare it line by line with the poll-mode l2fwd. Both are prebuilt in <code>$DPDK_SRC/build/examples</code> and run on <code>event_sw0</code> like our programs (see <span class="src-path">doc/guides/sample_app_ug/eventdev_pipeline.rst</span> and <span class="src-path">l2_forward_event.rst</span>).</p>
 
     <!-- ============================================================ -->
     <h2 id="timers"><span class="sec-num">9</span>The timer adapter and the dispatcher</h2>
-    <p>The <span class="key-term">event timer adapter</span> turns timeouts into events. You arm a <code>struct rte_event_timer</code> with a number of ticks and an event template; when it expires, the adapter enqueues that event as NEW. The worker handles a timeout exactly like a packet. In software (<code>caps=0x2</code>: no internal port, periodic supported) the adapter is again a service with its own event port, so creating two adapters grew our device from 1 port to 3.</p>
+    <p>The <span class="key-term">event timer adapter</span> turns timeouts into events. You arm a <code>struct rte_event_timer</code> with a number of ticks and an event template; when it expires, the adapter enqueues that event as NEW. The worker handles a timeout exactly like a packet. In software (<code>caps=0x2</code>: no internal port, periodic supported) the adapter is again a service with its own event port, so creating two adapters grew our device from 2 ports to 4.</p>
+    <p>Why did we configure two ports? Port 0 belongs to the dispatcher, which dequeues from it on lcore 1. The main lcore also injects two CPU events, and ports are not thread safe (section 3), so it gets its own port 1: set up, but linked to no queue, so it only ever enqueues NEW. Enqueueing through port 0 from the main lcore would race with lcore 1 on the port's credit counter and rings.</p>
     <p>The <span class="key-term">dispatcher</span> (<span class="src-path">lib/dispatcher/rte_dispatcher.h</span>) removes the big <code>switch (ev.event_type)</code> from your worker: you register pairs of <em>match</em> and <em>process</em> callbacks, bind event ports to lcores, and the dispatcher's service dequeues and calls the right handler. Modules of a large application can register their own handlers without knowing about each other.</p>
     <div class="code-block">
       <div class="code-head"><span class="file">code/event_timer_demo.c (adapter, dispatcher, arm and cancel)</span><span class="lang">C</span></div>
@@ -481,15 +484,18 @@
 	/* in main(): */
 @@CODE ~~ event_timer_demo.c ~~ /* Dispatcher: one per event device, bound to port 0 on lcore 1. */ ~~ printf("dispatcher handlers: timer=%d cpu=%d\n", h1, h2);@@
 	/* ... */
-@@CODE ~~ event_timer_demo.c ~~ init_timer(&tim[0], 5, 0);     /*  50 ms */ ~~ uint16_t nc = rte_event_timer_cancel_burst(oneshot, &c, 1);@@</code></pre>
+@@CODE ~~ event_timer_demo.c ~~ init_timer(&tim[0], 5, 0);     /*  50 ms */ ~~ uint16_t nc = rte_event_timer_cancel_burst(oneshot, &c, 1);@@
+	/* ... */
+@@CODE ~~ event_timer_demo.c ~~ /* two plain CPU events into the same queue ~~ rte_delay_ms(20);@@
+	}</code></pre>
     </div>
     <div class="terminal" data-copy>
       <div class="term-bar"><span class="title">code/expected_output.txt (section 4)</span></div>
 <pre>@@OUT ~~ $ ./event_timer_demo ~~ rte_service_lcore_stop(2) ~~ fired|CANCELED|event ports after@@</pre>
     </div>
     <figure class="diagram">
-      <svg viewBox="0 0 760 186" role="img" aria-labelledby="f-tim-t" id="timer-plot"><title id="f-tim-t">Timeline of requested versus measured timer expiries from the run above.</title></svg>
-      <figcaption><span class="fig-num"></span>The measured run drawn on a time axis. Hollow markers: when a timer was due. Filled: when the expiry event reached the handler. The software adapter checks timers on its 10 ms tick, then the expiry event passes through the scheduler and the dispatcher. On a quiet machine that adds about 1 ms; in an earlier capture on the busy VM the 50 ms timer fired at 67.8 ms. Expect up to a tick or two, never earlier than due. The cancelled 100 ms timer never fires.</figcaption>
+      <div class="scroll-x"><svg viewBox="0 0 760 186" role="img" aria-labelledby="f-tim-t" id="timer-plot"><title id="f-tim-t">Timeline of requested versus measured timer expiries from the run above.</title></svg></div>
+      <figcaption><span class="fig-num"></span>The measured run drawn on a time axis. Hollow markers: when a timer was due. Filled: when the expiry event reached the handler. The software adapter checks timers on its 10 ms tick, then the expiry event passes through the scheduler and the dispatcher. In this run that added about 2.3 ms; in an earlier capture on the busy VM the 50 ms timer fired at 67.8 ms. Expect up to a tick or two, never earlier than due. The cancelled 100 ms timer never fires.</figcaption>
     </figure>
 
     <!-- ============================================================ -->
@@ -514,7 +520,7 @@
     </div>
 
     <p>There are two ways to get vectors here, and the runs taught us something about each.</p>
-    <h3 id="vector-adapter">The event vector adapter (new in 26.11, experimental)</h3>
+    <h3 id="vector-adapter">The event vector adapter (added in 25.07, still experimental in 26.11)</h3>
     <p><code>rte_event_vector_adapter_create()</code> (<span class="src-path">lib/eventdev/rte_event_vector_adapter.h</span>) gives any lcore a way to enqueue mbuf pointers with <code>rte_event_vector_adapter_enqueue()</code>; the adapter packs them and its service flushes partial vectors on timeout. In <code>--vector</code> mode, the main lcore polls the port and feeds it:</p>
     <div class="code-block">
       <div class="code-head"><span class="file">code/event_pipeline.c (vector_adapter_init)</span><span class="lang">C</span></div>
@@ -527,24 +533,24 @@
     </div>
     <p class="output-caption">4,096 packets became 256 vector events of 16: the scheduler made 768 decisions instead of 12,288 (<code>dev_rx</code>). Stage 1 shows "packets/events", e.g. 2112/132 (16 per event). Order is perfect even globally, because the vector adapter gave all vectors one <code>flow_id</code>, so ATOMIC serialised them.</p>
 
-    <h3 id="rx-vector">Rx adapter vectors, and a 26.11.0 bug</h3>
-    <p>The Rx adapter can build vectors itself: set <code>RTE_EVENT_ETH_RX_ADAPTER_QUEUE_EVENT_VECTOR</code> in <code>rx_queue_flags</code>, plus <code>vector_sz</code>, <code>vector_timeout_ns</code> and <code>vector_mp</code>, within the limits from <code>rte_event_eth_rx_adapter_vector_limits_get()</code>. On this 26.11.0 tree the result is broken:</p>
+    <h3 id="rx-vector">Rx adapter vectors, and a 26.11.0 bug in the software adapter</h3>
+    <p>The Rx adapter can build vectors itself: set <code>RTE_EVENT_ETH_RX_ADAPTER_QUEUE_EVENT_VECTOR</code> in <code>rx_queue_flags</code>, plus <code>vector_sz</code>, <code>vector_timeout_ns</code> and <code>vector_mp</code>, within the limits from <code>rte_event_eth_rx_adapter_vector_limits_get()</code>. This option dates from 21.05. On this 26.11.0 tree, with event_sw, the adapter runs as a software service, and its vector path is broken:</p>
     <div class="terminal" data-copy>
       <div class="term-bar"><span class="title">code/expected_output.txt (section 5, --rx-vector)</span></div>
 <pre>@@OUTGREP ~~ ---------- event_pipeline --rx-vector ~~ ---------- event_pipeline --no-map ~~ ^\$ \./|vector limits|Rx adapter:|Tx adapter:|BROKEN|mbuf pool|missing@@</pre>
     </div>
-    <p>The worker received hundreds of events whose payload pointer was 0. Reading <span class="src-path">lib/eventdev/rte_event_eth_rx_adapter.c</span> shows why. The adapter's enqueue buffer is a circular array with <code>head</code> (next to enqueue), <code>tail</code> (next free slot) and <code>count</code>. The scalar path writes new events at <code>buf->events[tail]</code>. The vector paths, <code>rxa_create_event_vector()</code> and <code>rxa_vector_expire()</code>, write at <code>buf->events[buf->count]</code>. After the first flush, <code>head</code> and <code>tail</code> have moved on but <code>count</code> is back to 0, so the vector is written to slot 0 while <code>rxa_flush_event_buffer()</code> enqueues from slot <code>head</code>: a slot that was never filled. The real vectors, and their 16 mbufs each, are lost.</p>
+    <p>The worker received hundreds of events whose payload pointer was 0. Reading <span class="src-path">lib/eventdev/rte_event_eth_rx_adapter.c</span> shows why. The adapter's enqueue buffer is a circular array with <code>head</code> (next to enqueue), <code>tail</code> (next free slot) and <code>count</code>. The scalar path writes new events at <code>buf->events[tail]</code>. The vector paths, <code>rxa_create_event_vector()</code> and <code>rxa_vector_expire()</code>, write at <code>buf->events[buf->count]</code>. After the first flush, <code>head</code> and <code>tail</code> have moved on but <code>count</code> is back to 0, so the vector is written to slot 0 while <code>rxa_flush_event_buffer()</code> enqueues from slot <code>head</code>: a slot that was never filled. The real vectors, and their 16 mbufs each, are lost. Only the software (service-based) Rx adapter uses this buffer: an event device whose Rx adapter caps include <code>RTE_EVENT_ETH_RX_ADAPTER_CAP_INTERNAL_PORT</code> builds vectors in hardware and is not affected.</p>
     <figure class="diagram">
-      <svg viewBox="0 0 760 170" role="img" aria-labelledby="f-bug-t">
+      <div class="scroll-x"><svg viewBox="0 0 760 170" role="img" aria-labelledby="f-bug-t">
         <title id="f-bug-t">Circular event buffer: after one flush head and tail are at slot 4 and count is 0; the vector path writes slot 0 but the flush reads slot 4.</title>
         <g id="bug-slots"></g>
         <text class="svg-label small" x="20" y="24">eth_event_enqueue_buffer after one flush of 4 events: head = tail = 4, count = 0</text>
         <path class="svg-arrow c2" d="M80,130 L80,98"/><text class="svg-label small" x="40" y="148">vector written at events[count] = slot 0</text>
         <path class="svg-arrow c4" d="M368,130 L368,98"/><text class="svg-label small" x="330" y="148">flush enqueues events[head] = slot 4 (empty)</text>
-      </svg>
+      </svg></div>
       <figcaption><span class="fig-num"></span>The indexing mismatch behind the broken events. The scalar path uses <code>tail</code>; the vector paths use <code>count</code>. The two agree only while <code>head</code> is 0, which is why the first vectors get through.</figcaption>
     </figure>
-    <p>Our worker survived because it checks <code>ev.u64 == 0</code> and RELEASEs such events (dropping them would leak their credit). It could just as well have been a stale pointer from an earlier use of that slot. The lesson outlasts the bug: validate what comes out of a young code path, count it, and make sure your test checks the mempool at the end. Until this is fixed upstream, use the vector adapter or build vectors in your own Rx stage.</p>
+    <p>Our worker survived because it checks <code>ev.u64 == 0</code> and RELEASEs such events (dropping them would leak their credit). It could just as well have been a stale pointer from an earlier use of that slot. The lesson outlasts the bug: validate what comes out of any code path you have not tested yourself (here the vector support is old, but the circular buffer it writes into is a later change), count it, and make sure your test checks the mempool at the end. Until this is fixed upstream, use the vector adapter or build vectors in your own Rx stage.</p>
 
     <!-- ============================================================ -->
     <h2 id="advanced-port"><span class="sec-num">11</span>Link profiles, pre-scheduling and maintenance</h2>
@@ -558,7 +564,7 @@
     <h2 id="shutdown"><span class="sec-num">12</span>Clean shutdown: drain, quiesce, stop, flush</h2>
     <p>A running pipeline holds mbufs in many places: in the ethdev Rx ring, in the Rx adapter's buffer, in event queues, in port CQs, in a worker's hands. Stopping in the wrong order leaks them. The order <code>event_pipeline.c</code> uses:</p>
     <figure class="diagram">
-      <svg viewBox="0 0 760 140" role="img" aria-labelledby="f-stop-t">
+      <div class="scroll-x"><svg viewBox="0 0 760 140" role="img" aria-labelledby="f-stop-t">
         <title id="f-stop-t">Shutdown order: stop the Rx queue and drain, stop workers and quiesce their ports, disable services and stop the service lcore, stop adapters, stop the event device which calls the stop-flush callback, free adapters and close.</title>
         <rect class="svg-box c4" x="5" y="20" width="140" height="70"/><text class="svg-label center small bold" x="75" y="40">1. drain</text><text class="svg-label center small" x="75" y="58">rx_queue_stop,</text><text class="svg-label center small" x="75" y="74">wait for adapter</text>
         <rect class="svg-box c1" x="157" y="20" width="140" height="70"/><text class="svg-label center small bold" x="227" y="40">2. workers exit</text><text class="svg-label center small" x="227" y="58">rte_event_port_</text><text class="svg-label center small" x="227" y="74">quiesce(cb)</text>
@@ -567,7 +573,7 @@
         <rect class="svg-box c5" x="613" y="20" width="140" height="70"/><text class="svg-label center small bold" x="683" y="40">5. dev_stop</text><text class="svg-label center small" x="683" y="58">stop-flush callback</text><text class="svg-label center small" x="683" y="74">frees the rest</text>
         <path class="svg-arrow" d="M145,55 L155,55"/><path class="svg-arrow" d="M297,55 L307,55"/><path class="svg-arrow" d="M449,55 L459,55"/><path class="svg-arrow" d="M601,55 L611,55"/>
         <text class="svg-label small muted" x="5" y="120">then: adapter queue_del + free, rte_event_dev_close, ethdev stop/close, and check rte_mempool_avail_count() == pool size</text>
-      </svg>
+      </svg></div>
       <figcaption><span class="fig-num"></span>Shutdown order. Each step removes one place where mbufs can hide.</figcaption>
     </figure>
     <ul>
@@ -594,8 +600,8 @@
         <tr><td><code>port_N_inflight</code></td><td>Events dequeued by this port and not yet released.</td><td>256 = every credit, in the forgotten-RELEASE run</td></tr>
         <tr><td><code>qid_Q_port_N_pinned_flows</code></td><td>ATOMIC flows currently locked to port N.</td><td>2 pinned to the forgetful port</td></tr>
         <tr><td><code>port_N_dequeues_returning_0</code></td><td>Empty polls: idle worker time.</td><td>millions: our pcap run is tiny</td></tr>
-        <tr><td><code>dev_sched_no_cq_enq</code></td><td>Scheduler found a target CQ full.</td><td>high when workers are slow</td></tr>
-        <tr><td><code>port_N_credits</code>, <code>port_N_cq_ring_free</code></td><td>Credits cached by the port; room in its CQ.</td><td>0 and 0 under overload</td></tr>
+        <tr><td><code>dev_sched_no_cq_enq</code></td><td>Scheduler calls that delivered nothing to any port (idle calls and full CQs alike).</td><td>most of <code>dev_sched_calls</code>: our loop calls the scheduler after every enqueue</td></tr>
+        <tr><td><code>port_N_credits</code>, <code>port_N_cq_ring_free</code></td><td>Credits cached by the port; room in its CQ.</td><td>credits 0, cq_ring_free 16 (cq_ring_used 0) at the moment of the stress snapshot</td></tr>
       </tbody>
     </table></div>
 
@@ -607,6 +613,12 @@
 @@OUTGREP ~~ ########## 7. ~~ done ~~ ^stlist|^#@@</pre>
     </div>
     <div class="ev-measured" id="perf-table"></div>
+    <p>The last run in section 7 is one full <code>perf_queue</code> test of 2.5 million events. Its end looks alarming at first:</p>
+    <div class="terminal" data-copy>
+      <div class="term-bar"><span class="title">code/expected_output.txt (section 7, last run)</span></div>
+<pre>@@OUTGREP ~~ # one more run ~~ done ~~ nb_pkts|mpps|Worker 0|Result@@</pre>
+    </div>
+    <p class="output-caption">2.5 million events in, "262600" out? No events were lost: the tool prints the per-worker count with <code>PRIx64</code> (<span class="src-path">app/test-eventdev/test_perf_common.c</span>), so it is hexadecimal. 0x262600 = 2,500,096, slightly more than the 2,500,000 requested, and the 100.00 % says the single worker processed every one of them.</p>
     <p class="output-caption">One producer, one worker and the event_sw scheduler on its own service lcore, on the shared course VM, where other jobs compete for the four vCPUs. Look at the spread, not only the medians (about 7 to 11 Mpps): runs vary by a factor of two, and in an earlier capture, while other jobs were busy, the same command gave 1 to 2 Mpps. When the scheduler's lcore is preempted, everything waits. That is the cost of a centralized software scheduler: it is one core, and every event crosses it. A hardware eventdev removes that core from the path.</p>
 
     <!-- ============================================================ -->
@@ -621,14 +633,14 @@
       <li><strong>Mismatched <code>sched_type</code>.</strong> Without <code>QUEUE_ALL_TYPES</code> the type in the event must match the destination queue. Our Rx adapter, vector adapter and timers all set it explicitly.</li>
       <li><strong>Enabling a service before the device starts.</strong> The <code>-S</code> lcore is already running: an enabled, mapped service runs against a half-configured device. Map early, enable last.</li>
       <li><strong>Leaks at shutdown.</strong> Free what <code>rte_event_port_quiesce()</code> and the stop-flush callback hand you, drain the Rx adapter before freeing it, and assert that the mempool is full at the end.</li>
-      <li><strong>Trusting a new path blindly.</strong> Rx adapter vectors in 26.11.0 deliver empty events after the first flush (section 10). Validate payloads in the worker.</li>
+      <li><strong>Trusting an untested path blindly.</strong> The software Rx adapter's vector path in 26.11.0 delivers empty events after the first flush (section 10). Validate payloads in the worker.</li>
     </ul>
 
     <!-- ============================================================ -->
     <h2 id="check">Check your understanding</h2>
     <div class="quiz" data-quiz>
       <div class="quiz-head">Five questions</div>
-      <div class="q" data-answer="1" data-explain="ORDERED lets many ports process events of one flow at the same time and restores the original order when they are forwarded; event_sw_atomic measured about 2,250 collisions and 0 reordered events.">
+      <div class="q" data-answer="1" data-explain="ORDERED lets many ports process events of one flow at the same time and restores the original order when they are forwarded; event_sw_atomic measured about 2,200 collisions and 0 reordered events.">
         <div class="q-text">You need per-flow order at the next stage, but one big flow must use both workers. Which type?</div>
         <div class="q-opts"><button class="q-opt">ATOMIC</button><button class="q-opt">ORDERED</button><button class="q-opt">PARALLEL</button></div>
       </div>
@@ -680,11 +692,11 @@
       <div class="box-title">Summary</div>
       <ul>
         <li>An event device schedules 16-byte events from queues (stages) to ports (one per lcore) over links. Workers dequeue, work, and FORWARD to the next stage.</li>
-        <li>ATOMIC locks a flow to one port at a time (0 collisions, order kept), ORDERED spreads a flow and restores order on FORWARD (about 2,250 collisions, 0 reordered), PARALLEL spreads with no order (about 2,400 of 20,000 reordered).</li>
+        <li>ATOMIC locks a flow to one port at a time (0 collisions, order kept), ORDERED spreads a flow and restores order on FORWARD (about 2,200 collisions, 0 reordered), PARALLEL spreads with no order (about 2,100 of 20,000 reordered).</li>
         <li>Capability bits decide code: no <code>DISTRIBUTED_SCHED</code> means a scheduler service, no <code>MAINTENANCE_FREE</code> means <code>rte_event_maintain()</code>, <code>IMPLICIT_RELEASE_DISABLE</code> lets you, and then forces you to, RELEASE.</li>
         <li>Credits bound the events in flight; only NEW is throttled, at <code>new_event_threshold</code>. A missing RELEASE eats credits until NEW stops completely.</li>
         <li>Software adapters and event_sw are services: map each one to a service lcore and enable it, or nothing happens and nothing complains.</li>
-        <li>Event vectors trade latency for fewer scheduling decisions (12,288 to 768 here). In 26.11.0 use the vector adapter; Rx adapter vectors are broken.</li>
+        <li>Event vectors trade latency for fewer scheduling decisions (12,288 to 768 here). In 26.11.0 use the vector adapter: the software (service) Rx adapter's vector path is broken (hardware adapters with <code>INTERNAL_PORT</code> are not affected).</li>
         <li>Shut down by draining the source, quiescing ports, stopping services, then stopping the device with a stop-flush callback, and check that the mempool is full.</li>
       </ul>
     </section>

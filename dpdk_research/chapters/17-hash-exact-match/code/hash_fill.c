@@ -56,6 +56,8 @@ struct flow_key {
 	uint8_t  pad[3];	/* explicit, always zero */
 };
 _Static_assert(sizeof(struct flow_key) == 16, "flow_key must be 16 bytes");
+/* rte_hash_lookup_bulk*() reject bursts larger than this with -EINVAL */
+_Static_assert(BURST <= RTE_HASH_LOOKUP_BULK_MAX, "BURST too large");
 
 static struct flow_key keys[NKEYS];	/* candidates to insert          */
 static struct flow_key absent[N];	/* keys never inserted (misses)  */
@@ -158,16 +160,25 @@ static void time_lookups(struct rte_hash *h, uint32_t n)
 	report("with_hash", t, n);
 
 	for (r = 0; r <= REPS; r++) {	/* r == 0 is a warm-up */
+		int bad = 0;
+		hits = 0;
 		uint64_t t0 = rte_rdtsc();
 		for (i = 0; i < n; i += BURST) {
 			for (j = 0; j < BURST; j++)
 				kp[j] = &keys[i + j];
-			rte_hash_lookup_bulk(h, kp, BURST, pos);
-			sink += pos[0];
+			/* returns -EINVAL on bad arguments (e.g. too many keys) */
+			bad |= rte_hash_lookup_bulk(h, kp, BURST, pos);
+			for (j = 0; j < BURST; j++)
+				hits += pos[j] >= 0;
 		}
 		t[r ? r - 1 : 0] = rte_rdtsc() - t0;
+		if (bad)
+			rte_exit(EXIT_FAILURE, "rte_hash_lookup_bulk failed\n");
 	}
 	report("bulk(64)", t, n);
+	if (hits != n)
+		printf("    !! bulk found %lu of %u keys\n",
+		       (unsigned long)hits, n);
 
 	for (r = 0; r <= REPS; r++) {	/* r == 0 is a warm-up */
 		hits = 0;
@@ -212,7 +223,7 @@ int main(int argc, char **argv)
 	printf("TSC: %lu Hz, key_len %zu bytes, bulk burst %d\n\n",
 	       (unsigned long)rte_get_tsc_hz(), sizeof(struct flow_key), BURST);
 
-	printf("== A. load factor at the first failed insert ==\n");
+	printf("== A. load factor at the first failed insert: crc table ==\n");
 	h = make_table("fill_crc", N, rte_hash_crc, 0);
 	n = fill(h, "crc", N);
 	printf("  rte_hash_count() = %d\n", rte_hash_count(h));
@@ -220,13 +231,14 @@ int main(int argc, char **argv)
 	time_lookups(h, n);
 	rte_hash_free(h);
 
+	printf("\n== A. load factor: jhash table ==\n");
 	h = make_table("fill_jhash", N, rte_jhash, 0);
 	n = fill(h, "jhash", N);
 	printf("\n== B. lookup cost, jhash table (%u keys) ==\n", n);
 	time_lookups(h, n);
 	rte_hash_free(h);
 
-	printf("\n== A (cont.) extendable buckets and a non power-of-two size ==\n");
+	printf("\n== A. load factor: crc table with extendable buckets ==\n");
 	h = make_table("fill_ext", N, rte_hash_crc,
 		       RTE_HASH_EXTRA_FLAGS_EXT_TABLE);
 	n = fill(h, "crc+ext", N);
@@ -234,6 +246,7 @@ int main(int argc, char **argv)
 	time_lookups(h, n);
 	rte_hash_free(h);
 
+	printf("\n== A. load factor: crc table, non power-of-two size ==\n");
 	h = make_table("fill_1m", 1000000, rte_hash_crc, 0);
 	fill(h, "crc 1000000", 1000000);
 	rte_hash_free(h);

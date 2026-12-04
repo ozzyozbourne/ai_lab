@@ -20,7 +20,7 @@ project. Open `index.html` in a browser (works from `file://`, no network).
 | `code/panic_demo.c`, `code/gdb_live.gdb` | gdb on a live process, `rte_panic`, `rte_mbuf_check` |
 | `code/asan_demo.c` | gcc AddressSanitizer on a DPDK app (`asan_demo_asan`) |
 | `code/crash_postmortem.sh` | core files with different `coredump_filter` values, hugepages vs `--no-huge`, gdb on each |
-| `code/debug_labs/` | five seeded bugs (`lab`) and fixes (`lab_fixed`), `run_all.sh` with telemetry diagnosis |
+| `code/debug_labs/` | five seeded bugs (`lab`) and fixes (`lab_fixed`), `run_all.sh` with telemetry diagnosis; `README.md` per lab (symptom, commands, captured diagnosis output, cause, fix) |
 | `code/band2_project/` | band 2 project: spec (`README.md`), solution, acceptance `run.sh` |
 | `code/solutions/` | exercises 1-3: `port_rates.c`, `poll_pps.sh`, `find_pool.gdb` + `find_pool.sh` |
 | `code/run.sh` | builds and runs everything (about 60 s) |

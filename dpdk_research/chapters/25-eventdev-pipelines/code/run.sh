@@ -38,7 +38,7 @@ run() {
 	echo
 	echo "\$ $bin $*"
 	timeout -s INT -k 5 "$secs" stdbuf -oL "$bin" "$@" 2>&1 |
-		sed 's/\x1b\[[0-9;]*m//g' | tr '\r' '\n' | grep -v '^EAL: \(Detected\|Multi-process\|Selected IOVA\)'
+		sed 's/\x1b\[[0-9;]*m//g' | tr '\r' '\n' | tr -d '\b' | grep -v '^EAL: \(Detected\|Multi-process\|Selected IOVA\)'
 	local rc=${PIPESTATUS[0]}
 	[ "$rc" -ne 0 ] && [ "$rc" -ne 124 ] && echo "[exit status $rc]"
 	[ "$rc" -eq 124 ] && echo "[stopped by SIGINT from timeout after ${secs}s]"
@@ -108,7 +108,7 @@ perf_run() {   # perf_run <stlist> -> median Mpps of that run
 	timeout -s INT -k 5 6 dpdk-test-eventdev -l 0-3 -S 3 $EAL -m 256 \
 		--file-prefix=ch25-t --vdev=event_sw0 -- --test=perf_queue \
 		--plcores 1 --wlcores 2 --stlist=$1 --nb_pkts 0 2>&1 |
-		sed 's/\x1b\[[0-9;]*m//g' | tr '\r' '\n' |
+		sed 's/\x1b\[[0-9;]*m//g' | tr '\r' '\n' | tr -d '\b' |
 		awk '/mpps avg/ {n++; if (n > 1) print $1}' | sort -g |
 		awk '{v[NR]=$1} END {if (NR == 0) print "NA"; else printf "%.3f\n", (NR%2) ? v[(NR+1)/2] : (v[NR/2]+v[NR/2+1])/2}'
 }

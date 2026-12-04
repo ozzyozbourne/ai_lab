@@ -95,7 +95,7 @@
     <section class="tools-box">
       <div class="box-title">Tools for this chapter</div>
       <ul>
-        <li><code>code/run.sh</code>: builds and runs everything below in about nine minutes; <code>code/expected_output.txt</code> is its real output on this machine (a 4-vCPU KVM guest, Intel Xeon, 2.7 GHz TSC). Every DPDK run uses <code>--no-pci</code>, a unique <code>--file-prefix=ch22-*</code> and <code>timeout</code>.</li>
+        <li><code>code/run.sh</code>: builds and runs everything below in about nine minutes; <code>code/expected_output.txt</code> is its real output on this machine (a 4-vCPU KVM guest, Intel Xeon, 2.7 GHz TSC). Every DPDK run uses <code>--no-pci</code>, a unique <code>--file-prefix=ch22-*</code> and <code>timeout</code>. It needs <code>PKG_CONFIG_PATH</code> (libdpdk), <code>dpdk-testpmd</code> on <code>PATH</code> and <code>DPDK_SRC</code> (for <code>build/examples/dpdk-l3fwd*</code>), or <code>ENV_SH=</code> a script that sets them; it stops with a message if one is missing.</li>
         <li>Six C labs: <code>layout_lab.c</code>, <code>prefetch_lab.c</code>, <code>branch_simd_lab.c</code>, <code>rx_intr.c</code>, <code>power_probe.c</code>, <code>latency_hist.c</code>, plus <code>ch22_stats.h</code> (median, min, max).</li>
         <li>Five scripts: <code>burst_sweep.sh</code>, <code>power_and_noise.sh</code>, <code>loss_search.sh</code>, <code>pmp_profile.sh</code> (gdb profiler), <code>isolation_check.sh</code>; and <code>tap_sender.py</code>, which writes timestamped frames into a tap interface.</li>
         <li>Prebuilt DPDK tools: <code>dpdk-testpmd</code>, <code>$DPDK_SRC/build/examples/dpdk-l3fwd</code> and <code>dpdk-l3fwd-power</code>. Ports: <code>net_null</code>, <code>net_ring</code> and <code>net_tap</code> (interfaces <code>ch22tap0</code>, <code>ch22tap1</code>, removed at the end).</li>
@@ -135,7 +135,7 @@
         <label>clock <input type="range" id="bud-clk" min="1.5" max="4" step="0.1" value="2.7"> <output id="bud-clk-out">2.7 GHz</output></label>
       </div>
       <div class="widget-body">
-        <svg viewBox="0 0 640 175" role="img" aria-label="A bar whose length is the cycle budget per packet; cost tokens fill it"></svg>
+        <svg viewBox="0 0 640 186" role="img" aria-label="A bar whose length is the cycle budget per packet; cost tokens fill it"></svg>
       </div>
       <div id="bud-palette" aria-label="Cost tokens (cycles measured on this VM)"></div>
       <div class="stat-row">
@@ -223,7 +223,7 @@ Side by side with chapter 8's burst_sweep.c (cycles per packet, median of 5):
     </figure>
     <p>Three things to read from it:</p>
     <ol>
-      <li><strong>Burst 1 is ruinous</strong>: 125.0 cycles per packet in testpmd, because every packet pays the whole fixed cost of two rx and two tx calls plus testpmd's per-iteration bookkeeping. By burst 8 to 16 the fixed part is shared and the cost is 26.6 cycles.</li>
+      <li><strong>Burst 1 is ruinous</strong>: 125.0 cycles per packet in testpmd, because every packet pays the whole fixed cost of one rx and one tx call plus testpmd's per-stream bookkeeping. By burst 8 to 16 the fixed part is shared and the cost is 26.6 cycles.</li>
       <li><strong>Bigger is not always better</strong>: beyond 16 the cost rises again, slowly. A burst of 128 on each of two ports keeps 256 mbufs plus their data in flight: the working set grows past L1 and the mempool cache (chapter 6) has to go to the ring more often. The default 32 is a compromise between amortisation and cache footprint, and it is also how many descriptors a vector PMD path handles per loop (ch23).</li>
       <li><strong>testpmd is not free</strong>: its curve sits above chapter 8's minimal loop, because it updates forwarding statistics and walks streams. When you compare your application to "testpmd io", you compare against this overhead too.</li>
     </ol>
@@ -240,7 +240,7 @@ Side by side with chapter 8's burst_sweep.c (cycles per packet, median of 5):
     <p>Chapter 14 measured the most dramatic layout bug, <span class="key-term">false sharing</span>: three lcores incrementing counters 8 bytes apart in one line paid 236 cycles per atomic increment, against 12.8 once each counter had its own line (<code>counters.c</code>). We do not repeat that here. This section is about the single-core version of the same idea: a structure whose hot fields are spread over more lines than necessary.</p>
 
     <h3 id="hotcold">Hot/cold splitting</h3>
-    <p>The fast path of a flow table reads and writes a few fields per packet (counters, a timestamp, the next hop, flags). Other fields are only used by the control plane or for debugging. If the hot fields share lines with cold ones, every packet drags more lines through the cache than it needs. <code>struct rte_mbuf</code> is the textbook example: the first cache line holds what Rx needs (buffer address, data offset, packet length, packet type, RSS hash, ol_flags), the second line holds what only Tx or rarer paths need (the pool pointer, next segment, Tx offload lengths). An Rx path that never touches the second line saves a miss per packet.</p>
+    <p>The fast path of a flow table reads and writes a few fields per packet (counters, a timestamp, the next hop, flags). Other fields are only used by the control plane or for debugging. If the hot fields share lines with cold ones, every packet drags more lines through the cache than it needs. <code>struct rte_mbuf</code> is the textbook example (<span class="src-path">lib/mbuf/rte_mbuf_core.h</span>): the first cache line holds what Rx and free need on every packet (buffer address, data offset, reference count, number of segments, port, ol_flags, packet type, packet and data length, RSS hash, VLAN tags, and, as its last field, the <code>pool</code> pointer, because every free must find the pool). The second line, marked "fields only used in slow path or on Tx", starts with <code>next</code> (the next segment, when the IOVA is kept in the mbuf) and holds <code>tx_offload</code> (the <code>l2_len</code>/<code>l3_len</code>/<code>l4_len</code>/<code>tso_segsz</code> bit-fields), <code>shinfo</code> for external buffers, private data size, timesync and the dynamic fields. An Rx path that never touches the second line saves a miss per packet.</p>
     <p><code>layout_lab.c</code> defines one 128-byte flow record twice, with the same fields in two orders. <code>pahole</code> is not installed here, but <code>gdb</code>'s <code>ptype /o</code> prints the same offset map from the debug info:</p>
     <div class="terminal" data-copy>
       <div class="term-bar"><span class="title">code/expected_output.txt (make ptype)</span></div>
@@ -400,8 +400,9 @@ hot fields: mixed at offsets 0,60,64,112,120  hot at 0,8,16,24,28
 static inline void rte_prefetch1(const volatile void *p);  /* prefetcht1: into L2 and below */
 static inline void rte_prefetch2(const volatile void *p);  /* prefetcht2: into L3 and below */
 static inline void rte_prefetch_non_temporal(const volatile void *p); /* prefetchnta: minimise pollution */
-void rte_prefetch0_write(const void *p);                    /* intent to write (prefetchw) */
-void rte_cldemote(const volatile void *p);                  /* push a line OUT to a shared level */</code></pre>
+/* experimental (__rte_experimental): build with -DALLOW_EXPERIMENTAL_API */
+static inline void rte_prefetch0_write(const void *p);      /* intent to write (prefetchw) */
+static inline void rte_cldemote(const volatile void *p);    /* push a line OUT to a shared level */</code></pre>
     </div>
     <p>A prefetch is a hint: it never faults (a bad address is silently ignored), it may be dropped when the fill buffers are full, and it does not change what your program computes. It only changes <em>when</em> a line arrives. The question is how far ahead to ask.</p>
 
@@ -696,7 +697,7 @@ rte_eth_tx_queue_setup(port, q, nb_txd, sock, NULL);
 /* per-lcore tables: allocate on the lcore's own node */
 t = rte_zmalloc_socket("flows", sz, RTE_CACHE_LINE_SIZE, rte_lcore_to_socket_id(lcore));</code></pre>
     </div>
-    <p>Two related calls: <code>rte_socket_id()</code> is the node of the calling lcore; <code>rte_cpu_socket_id(cpu)</code> (experimental) maps a physical CPU number. EAL's <code>--socket-mem 1024,1024</code> (or <code>--numa-mem</code>) reserves hugepage memory per node at start-up; <code>usertools/cpu_layout.py</code> prints which CPU is on which core and socket, so you can pick lcores. On this VM there is one node, so the rule cannot be violated here, and <code>rte_eth_dev_socket_id()</code> of a virtual device returns the node of the creating lcore. Chapter 29 returns to node layout in deployments, including the trap of a VM whose virtual NUMA layout does not match the host.</p>
+    <p>Two related calls: <code>rte_socket_id()</code> is the node of the calling lcore; <code>rte_cpu_socket_id(cpu)</code> (experimental) maps a physical CPU number. EAL's <code>--socket-mem 1024,1024</code> (or <code>--numa-mem</code>) reserves hugepage memory per node at start-up; <code>usertools/cpu_layout.py</code> prints which CPU is on which core and socket, so you can pick lcores. On this VM there is one node, so the rule cannot be violated here, and <code>rte_eth_dev_socket_id()</code> of a virtual device is <code>SOCKET_ID_ANY</code> (-1) unless the PMD substitutes the probing lcore's node, as <code>net_null</code> does (<span class="src-path">drivers/bus/vdev/vdev.c</span> sets <code>numa_node = SOCKET_ID_ANY</code>; <span class="src-path">drivers/net/null/rte_eth_null.c</span> replaces it with <code>rte_socket_id()</code>), which is why the check above accepts -1. Chapter 29 returns to node layout in deployments, including the trap of a VM whose virtual NUMA layout does not match the host.</p>
     <p>Hyper-threads are a second topology rule. Two hardware threads of one physical core share its L1, L2 and execution units. Two busy-polling lcores on sibling threads slow each other down, often by 30% or more. <code>cpu_layout.py</code> shows the siblings; give each polling lcore its own physical core and leave its sibling idle (or to non-critical work), unless measurement says otherwise.</p>
 
     <!-- ============================================================ 10 -->
@@ -714,7 +715,7 @@ t = rte_zmalloc_socket("flows", sz, RTE_CACHE_LINE_SIZE, rte_lcore_to_socket_id(
     <p>DPDK cannot set these. It can only use the CPUs you give it with <code>-l</code>. So after configuring a host, <em>check</em>. <code>isolation_check.sh</code> is a read-only script that answers four questions about the CPUs a DPDK process polls on: did the kernel isolate them, which interrupts arrive there, which other threads ran there, and how much time did the hypervisor steal. Here it runs while <code>latency_hist</code> polls on CPUs 0 and 1, with a deliberately planted busy loop pinned to CPU 1:</p>
     <div class="terminal" data-copy>
       <div class="term-bar"><span class="title">code/expected_output.txt (isolation_check.sh while latency_hist runs, busy loop on CPU 1)</span></div>
-<pre><span class="prompt">$ </span><span class="cmd">./isolation_check.sh 25810 3</span>
+<pre><span class="prompt">$ </span><span class="cmd">./isolation_check.sh 30566 3</span>
 == 1. Kernel isolation settings ==
   /sys/devices/system/cpu/isolated:    
 <span class="hl">  /sys/devices/system/cpu/nohz_full:   (missing: kernel without NO_HZ_FULL)</span>
@@ -724,39 +725,40 @@ t = rte_zmalloc_socket("flows", sz, RTE_CACHE_LINE_SIZE, rte_lcore_to_socket_id(
   kernel cmdline rcu_nocbs:            (not set)
   kernel cmdline irqaffinity:          (not set)
 
-== threads of PID 25810 (latency_hist) ==
-  tid 25810    cpu 0   %cpu 88.2   latency_hist
-  tid 25811    cpu 3   %cpu 0.0    dpdk-intr
-  tid 25812    cpu 3   %cpu 0.0    dpdk-mp-msg
-  tid 25813    cpu 1   %cpu 48.3   dpdk-worker1
-  tid 25814    cpu 2   %cpu 0.0    dpdk-telemet-v2
+== threads of PID 30566 (latency_hist) ==
+  tid 30566    cpu 0   %cpu 90.2   latency_hist
+  tid 30567    cpu 3   %cpu 0.0    dpdk-intr
+  tid 30568    cpu 2   %cpu 0.0    dpdk-mp-msg
+  tid 30569    cpu 1   %cpu 48.9   dpdk-worker1
+  tid 30570    cpu 2   %cpu 0.0    dpdk-telemet-v2
 <span class="hl">  busy (polling) CPUs: 0 1 </span>
 
 == 2. Interrupts per CPU during 3s (rows with any activity) ==
   irq           CPU0      CPU1      CPU2      CPU3  name
-  31:              0         1         0         0  PCI-MSIX-0000:00:01.0 3-edge virtio0-st
-  36:              0         0         0         5  PCI-MSIX-0000:00:02.0 1-edge virtio1-re
-  48:             50         0         0         0  PCI-MSIX-0000:00:08.0 1-edge virtio7-in
-  49:              0        49         0         0  PCI-MSIX-0000:00:08.0 2-edge virtio7-ou
-  LOC:           752       752       608       645  Local timer interrupts
-  RES:             5         0        71        43  Rescheduling interrupts
-  CAL:             4         0      1048       559  Function call interrupts
-  TLB:             4         0        19        11  TLB shootdowns
+  36:              0         0         0         3  PCI-MSIX-0000:00:02.0 1-edge virtio1-re
+  48:             16         0         0         0  PCI-MSIX-0000:00:08.0 1-edge virtio7-in
+  49:              0        18         0         0  PCI-MSIX-0000:00:08.0 2-edge virtio7-ou
+  LOC:           752       752       844      1386  Local timer interrupts
+  RES:             0         0        43        66  Rescheduling interrupts
+  CAL:             0         0      1053       895  Function call interrupts
+  TLB:             0         0        22        16  TLB shootdowns
   (LOC = local timer ticks: ~250/s or ~1000/s per busy CPU unless nohz_full stops them)
 
-== 3. Other threads that used CPU on the watched CPUs ==
+== 3. Other threads that used CPU during the 3s window, on the watched CPUs ==
   cpu   pid      tid        %cpu  command
-  0     110      122         0.1  HTTP
-<span class="hl">  1     25807    25807      51.3  sh</span>
-  (kernel threads such as kworker/N, ksoftirqd/N, rcuc/N belong to CPU N)
+  0     112      112         0.7  claude
+<span class="hl">  1     30563    30563      50.0  sh</span>
+  (%cpu = CPU time used in the window; cpu = where the thread was at the end of it,
+   so a thread that migrated away during the window is listed under its new CPU.
+   Kernel threads such as kworker/N, ksoftirqd/N, rcuc/N belong to CPU N.)
 
 == 4. Steal time per CPU during 3s (time the hypervisor ran someone else) ==
-  cpu0   steal   0.33%  (user  99.7% system   0.0% idle   0.0%)
-  cpu1   steal   0.33%  (user  99.7% system   0.0% idle   0.0%)
-  cpu2   steal   0.33%  (user  10.1% system   1.6% idle  86.3%)
-  cpu3   steal   0.00%  (user  24.4% system   1.0% idle  74.6%)</pre>
+  cpu0   steal   0.00%  (user 100.0% system   0.0% idle   0.0%)
+  cpu1   steal   0.00%  (user 100.0% system   0.0% idle   0.0%)
+  cpu2   steal   0.00%  (user  15.9% system   1.6% idle  81.8%)
+  cpu3   steal   0.00%  (user  26.7% system   0.3% idle  72.3%)</pre>
     </div>
-    <p class="output-caption">Nothing is isolated on this VM (no <code>isolcpus</code>, and the kernel has no <code>nohz_full</code> support at all). The thread list shows the two polling lcores; section 3 of the report finds the culprit on CPU 1: the <code>sh</code> busy loop. Section 2 shows the timer interrupts (<code>LOC</code>) every CPU takes, which <code>nohz_full</code> would remove, and section 4 the steal time of this shared guest, a noise source no guest setting can fix.</p>
+    <p class="output-caption">Nothing is isolated on this VM (no <code>isolcpus</code>, and the kernel has no <code>nohz_full</code> support at all). The thread list shows the two polling lcores; section 3 of the report, which compares every thread's CPU time at the start and end of the same 3 s window, finds the culprit on CPU 1: the <code>sh</code> busy loop, which took half of that CPU. Section 2 shows the timer interrupts (<code>LOC</code>) every CPU takes, which <code>nohz_full</code> would remove, and section 4 the steal time of this shared guest (zero in this 3 s window; an earlier capture showed 0.33% on three CPUs), a noise source no guest setting can fix.</p>
     <p>What does such a neighbour cost? <code>power_and_noise.sh</code> runs testpmd io forwarding on CPU 1, then the same with the busy loop on CPU 1:</p>
     <div class="terminal" data-copy>
       <div class="term-bar"><span class="title">code/expected_output.txt (power_and_noise.sh part 4)</span></div>
@@ -918,12 +920,12 @@ tap_sender: sent 100 frames to ch22tap1 (100 bursts of 1, every 20 ms)</pre>
     <h2 id="power"><span class="sec-num">12</span>Power management: five knobs, and what a VM has</h2>
     <p>Interrupts are one way to save power. <code>lib/power</code> offers others, each needing something from the platform. <code>power_probe.c</code> calls each API and prints its real return code; the diagram maps them:</p>
     <figure class="diagram">
-      <svg viewBox="0 0 720 330" role="img" aria-labelledby="f-pw-t"><title id="f-pw-t">The power APIs, what each needs, and the result on this VM</title>
-        <text class="svg-label bold" x="10" y="20">API (header)</text><text class="svg-label bold" x="290" y="20">needs</text><text class="svg-label bold" x="560" y="20">on this VM</text>
+      <svg viewBox="0 0 720 330" role="img" aria-labelledby="f-pw-t"><title id="f-pw-t">The power APIs, what each needs, and the result with this build on this VM</title>
+        <text class="svg-label bold" x="10" y="20">API (header)</text><text class="svg-label bold" x="290" y="20">needs</text><text class="svg-label bold" x="560" y="20">here (build + VM)</text>
         <rect class="svg-box c1" x="10" y="32" width="260" height="42"/><text class="svg-label small" x="20" y="50">per-lcore frequency: rte_power_init,</text><text class="svg-label small" x="20" y="65">freq_up/down/max/min (rte_power_cpufreq.h)</text>
-        <text class="svg-label small" x="290" y="58">cpufreq sysfs + a power driver</text><rect class="svg-box c4" x="560" y="38" width="150" height="30"/><text class="svg-label small center" x="635" y="58">-1: no cpufreq</text>
+        <text class="svg-label small" x="290" y="52">a built drivers/power/ cpufreq driver</text><text class="svg-label small" x="290" y="67">+ cpufreq sysfs (or kvm_vm host agent)</text><rect class="svg-box c4" x="560" y="38" width="150" height="30"/><text class="svg-label small center" x="635" y="58">-1: no driver, no sysfs</text>
         <rect class="svg-box c1" x="10" y="84" width="260" height="42"/><text class="svg-label small" x="20" y="102">uncore frequency: rte_power_uncore_init</text><text class="svg-label small" x="20" y="117">(rte_power_uncore.h)</text>
-        <text class="svg-label small" x="290" y="110">intel_uncore_frequency sysfs</text><rect class="svg-box c4" x="560" y="90" width="150" height="30"/><text class="svg-label small center" x="635" y="110">-19: no device</text>
+        <text class="svg-label small" x="290" y="104">a built uncore driver (intel/amd)</text><text class="svg-label small" x="290" y="119">+ intel_uncore_frequency sysfs</text><rect class="svg-box c4" x="560" y="90" width="150" height="30"/><text class="svg-label small center" x="635" y="110">-19: no driver to probe</text>
         <rect class="svg-box c1" x="10" y="136" width="260" height="42"/><text class="svg-label small" x="20" y="154">C-state limit: rte_power_qos_set_cpu_</text><text class="svg-label small" x="20" y="169">resume_latency (rte_power_qos.h)</text>
         <text class="svg-label small" x="290" y="162">PM QoS sysfs file per CPU</text><rect class="svg-box c2" x="560" y="142" width="150" height="30"/><text class="svg-label small center" x="635" y="162">works</text>
         <rect class="svg-box c1" x="10" y="188" width="260" height="42"/><text class="svg-label small" x="20" y="206">wait instructions: rte_power_monitor,</text><text class="svg-label small" x="20" y="221">rte_power_pause (rte_power_intrinsics.h)</text>
@@ -931,28 +933,30 @@ tap_sender: sent 100 frames to ch22tap1 (100 bursts of 1, every 20 ms)</pre>
         <rect class="svg-box c1" x="10" y="240" width="260" height="80"/><text class="svg-label small" x="20" y="258">PMD power mgmt per queue:</text><text class="svg-label small" x="20" y="273">rte_power_ethdev_pmgmt_queue_enable</text><text class="svg-label small" x="20" y="288">(rte_power_pmd_mgmt.h)</text>
         <text class="svg-label small" x="290" y="256">MONITOR: WAITPKG + PMD get_monitor_addr</text><rect class="svg-box c4" x="560" y="244" width="150" height="22"/><text class="svg-label small center" x="635" y="259">-95</text>
         <text class="svg-label small" x="290" y="280">PAUSE: nothing (TPAUSE if present)</text><rect class="svg-box c3" x="560" y="268" width="150" height="22"/><text class="svg-label small center" x="635" y="283">0: rte_pause loop</text>
-        <text class="svg-label small" x="290" y="304">SCALE: per-lcore frequency (above)</text><rect class="svg-box c4" x="560" y="292" width="150" height="22"/><text class="svg-label small center" x="635" y="307">-95</text>
+        <text class="svg-label small" x="290" y="304">SCALE: a cpufreq driver (row 1)</text><rect class="svg-box c4" x="560" y="292" width="150" height="22"/><text class="svg-label small center" x="635" y="307">-95</text>
       </svg>
-      <figcaption><span class="fig-num"></span>The power API map. Green: works here; amber: works but saves nothing; red: fails. On a bare-metal Intel server with <code>intel_pstate</code> or <code>acpi-cpufreq</code> loaded and a WAITPKG CPU (Sapphire Rapids, Tremont and later), all of them work.</figcaption>
+      <figcaption><span class="fig-num"></span>The power API map. Green: works here; amber: works but saves nothing; red: fails. The two frequency rows (and SCALE) fail for two independent reasons: this DPDK was built without any <span class="src-path">drivers/power/</span> driver, so nothing is registered, <em>and</em> the guest has no cpufreq or uncore sysfs. The same binary on bare metal would fail identically. Built with the power drivers (the default when you do not restrict <code>enable_drivers</code>), on a bare-metal Intel server with <code>intel_pstate</code> or <code>acpi-cpufreq</code> loaded and a WAITPKG CPU (Sapphire Rapids, Tremont and later), all of them work.</figcaption>
     </figure>
     <div class="terminal" data-copy>
       <div class="term-bar"><span class="title">code/expected_output.txt (power_probe)</span></div>
 <pre>1. Per-lcore frequency (lib/power/rte_power_cpufreq.h)
   /sys/devices/system/cpu/cpu1/cpufreq exists: NO
-  rte_power_check_env_supported(ACPI_CPUFREQ)          -&gt;    0 OK                     no driver / no sysfs
-  rte_power_check_env_supported(KVM_VM)                -&gt;    0 OK                     no driver / no sysfs
-  rte_power_check_env_supported(PSTATE_CPUFREQ)        -&gt;    0 OK                     no driver / no sysfs
-  rte_power_check_env_supported(CPPC_CPUFREQ)          -&gt;    0 OK                     no driver / no sysfs
-  rte_power_check_env_supported(AMD_PSTATE_CPUFREQ)    -&gt;    0 OK                     no driver / no sysfs
+<span class="hl">  cpufreq drivers registered in this binary: NONE (drivers/power/* not built in this DPDK)</span>
+  rte_power_check_env_supported(ACPI_CPUFREQ)          -&gt;    0 OK                     no driver (and no sysfs)
+  rte_power_check_env_supported(KVM_VM)                -&gt;    0 OK                     no driver (and no sysfs)
+  rte_power_check_env_supported(PSTATE_CPUFREQ)        -&gt;    0 OK                     no driver (and no sysfs)
+  rte_power_check_env_supported(CPPC_CPUFREQ)          -&gt;    0 OK                     no driver (and no sysfs)
+  rte_power_check_env_supported(AMD_PSTATE_CPUFREQ)    -&gt;    0 OK                     no driver (and no sysfs)
 <span class="dim">POWER: Env isn't set yet!</span>
 <span class="dim">POWER: Unable to set Power Management Environment for lcore 1</span>
   rte_power_init(1)  (auto-detect env)                 -&gt;   -1 Operation not permitted no env could be initialised
   rte_power_freq_up(1)                                    skipped: init failed, the call would SIGSEGV
 2. Uncore frequency (lib/power/rte_power_uncore.h)
+<span class="hl">  uncore drivers registered: NONE;  /sys/devices/system/cpu/intel_uncore_frequency exists: NO</span>
 <span class="dim">POWER: Probe uncore driver failed, ret = -19</span>
-  rte_power_set_uncore_env(AUTO_DETECT)                -&gt;  -19 No such device         
+  rte_power_set_uncore_env(AUTO_DETECT)                -&gt;  -19 No such device         no uncore driver to probe
 <span class="dim">POWER: Please set uncore environment first.</span>
-  rte_power_uncore_init(pkg 0, die 0)                  -&gt;   -1 Operation not permitted no /sys/devices/system/cpu/intel_uncore_frequency
+  rte_power_uncore_init(pkg 0, die 0)                  -&gt;   -1 Operation not permitted no uncore env was set
 3. PM QoS resume latency (lib/power/rte_power_qos.h)
   rte_power_qos_get_cpu_resume_latency(1)              -&gt; 2147483647 OK                     us (INT32_MAX = no constraint)
 <span class="hl">  rte_power_qos_set_cpu_resume_latency(1, 0)           -&gt;    0 OK                     0 = forbid deep C-states on CPU 1</span>
@@ -965,10 +969,10 @@ tap_sender: sent 100 frames to ch22tap1 (100 bursts of 1, every 20 ms)</pre>
 5. PMD power management (lib/power/rte_power_pmd_mgmt.h), port 0 = net_ring0
 <span class="hl">  rte_power_ethdev_pmgmt_queue_enable(1,0,0,MONITOR)   -&gt;  -95 Operation not supported no WAITPKG (or no get_monitor_addr)</span>
 <span class="hl">  rte_power_ethdev_pmgmt_queue_enable(1,0,0,PAUSE)     -&gt;    0 OK                     falls back to rte_pause loop</span>
-<span class="hl">  rte_power_ethdev_pmgmt_queue_enable(1,0,0,SCALE)     -&gt;  -95 Operation not supported needs cpufreq (rte_power_init)</span>
+<span class="hl">  rte_power_ethdev_pmgmt_queue_enable(1,0,0,SCALE)     -&gt;  -95 Operation not supported needs a cpufreq driver (rte_power_init)</span>
   emptypoll_max=512 (consecutive empty polls before sleeping), pause_duration=1 us</pre>
     </div>
-    <p class="output-caption">Read the codes carefully. <code>rte_power_check_env_supported()</code> returns 1 for supported and 0 for unsupported (the "OK" only means "not an error"): no driver applies, because the guest has no <code>/sys/devices/system/cpu/cpu1/cpufreq</code>. <code>rte_power_init()</code> then fails. Calling <code>rte_power_freq_up()</code> after that failure crashes with SIGSEGV in 26.11 (the frequency ops pointer is still NULL), so the probe skips it: always check <code>rte_power_init()</code>. The PM QoS knob works: writing 0 forbids deep C-states on CPU 1, so a sleeping lcore wakes up fast. The probe restores the old value.</p>
+    <p class="output-caption">Read the codes carefully. <code>rte_power_check_env_supported()</code> returns 1 for supported and 0 for unsupported (the "OK" only means "not an error"). In 26.11 the backends are drivers in <span class="src-path">drivers/power/</span> (acpi, intel_pstate, cppc, amd_pstate, kvm_vm, intel_uncore, amd_uncore) that register themselves with <code>rte_power_register_cpufreq_ops()</code> / <code>rte_power_register_uncore_ops()</code>; <code>rte_power_check_env_supported()</code> returns 0 for any env whose driver did not register (<span class="src-path">lib/power/rte_power_cpufreq.c</span>), before it ever looks at sysfs. The probe finds out which drivers are in the binary by trying <code>rte_power_set_env()</code> for each env (it succeeds only for a registered name) and undoing it: none are, because this installation was built with an <code>enable_drivers</code> list that has no <code>power/*</code>. On top of that the guest has no <code>/sys/devices/system/cpu/cpu1/cpufreq</code> and no uncore sysfs, and the <code>kvm_vm</code> env would also need a virtio-serial channel to a host power agent (<code>examples/vm_power_manager</code>). <code>rte_power_init()</code> then fails, the uncore auto-detect finds no driver to probe (-19), and <code>SCALE</code> is refused by the same <code>rte_power_check_env_supported()</code> test. Calling <code>rte_power_freq_up()</code> after that failure crashes with SIGSEGV in 26.11 (the frequency ops pointer is still NULL), so the probe skips it: always check <code>rte_power_init()</code>. The PM QoS knob works: writing 0 forbids deep C-states on CPU 1, so a sleeping lcore wakes up fast. The probe restores the old value.</p>
     <p>Each knob in one sentence:</p>
     <ul>
       <li><strong>Frequency scaling</strong> (<code>rte_power_freq_down()</code> when queues are idle, <code>freq_max()</code> under load) was l3fwd-power's original "legacy" mode. It saves power and costs performance while the core ramps up again.</li>
@@ -976,7 +980,7 @@ tap_sender: sent 100 frames to ch22tap1 (100 bursts of 1, every 20 ms)</pre>
       <li><strong>PM QoS resume latency</strong> limits how deep a <em>sleeping</em> CPU may go into a C-state. Use it with Rx interrupts: deep C-states save the most power but take tens to hundreds of microseconds to exit.</li>
       <li><strong>MONITOR</strong> (<code>RTE_POWER_MGMT_TYPE_MONITOR</code>): after <code>emptypoll_max</code> empty polls the lcore executes UMONITOR/UMWAIT on the address of the next Rx descriptor (the PMD tells it which, through <code>get_monitor_addr</code>), and the CPU wakes up when the NIC writes that descriptor. No interrupt, no kernel, wake-up in about a microsecond. The best mode where the hardware has it.</li>
       <li><strong>PAUSE</strong>: after the empty polls, wait with TPAUSE, or (as here) spin on <code>rte_pause()</code> for <code>pause_duration</code> microseconds. Without TPAUSE this saves almost nothing (l3fwd-power still 101% CPU in <code>power_and_noise.sh</code> part 2); the <code>pause</code> instruction only frees resources for the hyper-thread sibling.</li>
-      <li><strong>SCALE</strong>: lowers the lcore's frequency after the empty polls, raises it on traffic. Needs working cpufreq.</li>
+      <li><strong>SCALE</strong>: lowers the lcore's frequency after the empty polls, raises it on traffic. Needs a built cpufreq driver and working cpufreq.</li>
     </ul>
     <div class="terminal" data-copy>
       <div class="term-bar"><span class="title">code/expected_output.txt (power_and_noise.sh parts 2 and 3)</span></div>
@@ -1077,7 +1081,7 @@ RESULT rate=200000 sent=596260 rx=596260 drops=0 p99_us=24.27
         <div class="stat"><div class="stat-label">mean</div><div class="stat-value" id="lh-mean-v">-</div><div class="stat-unit">&micro;s</div></div>
         <div class="stat"><div class="stat-label">dropped</div><div class="stat-value" id="lh-drops">-</div><div class="stat-unit">ring full</div></div>
       </div>
-      <p class="w-note">Both axes are logarithmic: each bar is one bucket of <code>--hist</code> output (8 sub-buckets per octave merged into octaves). Tick "busy loop": at 200 kpps nothing is dropped, but p99 jumps from 24.27 &micro;s to 4271.98 &micro;s. At 1 Mpps the same neighbour makes the ring overflow.</p>
+      <p class="w-note">Both axes are logarithmic: each bar is one bucket of <code>--hist</code> output (8 sub-buckets per octave merged into octaves). Tick "busy loop": at 200 kpps, in this captured run, nothing was dropped, but p99 jumps from 24.27 &micro;s to 4271.98 &micro;s. At 1 Mpps the same neighbour makes the ring overflow. These are one run on a shared VM: on a rerun the 200 kpps noisy case may drop a few hundred packets and every drop count can move noticeably (section 14 is about exactly this variance).</p>
     </div>
     <p>With the busy loop on the receiver's CPU, the scheduler gives each of the two threads a time slice of a few milliseconds in turn. Packets that arrive while the receiver is switched out wait for the rest of the slice:</p>
     <div class="table-wrap"><table class="compact">
@@ -1092,7 +1096,9 @@ RESULT rate=200000 sent=596260 rx=596260 drops=0 p99_us=24.27
     <p>At 1 Mpps with the neighbour, the 1024-entry ring fills within about a millisecond of the receiver being switched out, and a third of all packets are dropped. The p50 still looks perfect (0.66 &micro;s), because it is computed only over packets that got through. <strong>Latency without loss is meaningless</strong>: always report both, at a stated offered load.</p>
 
     <h3 id="co">Coordinated omission</h3>
-    <p>Each packet carries two timestamps: the <em>intended</em> send time (the schedule, stored in a dynamic mbuf field registered with <code>rte_mbuf_dyn_tx_timestamp_register()</code>, the field a PMD would use for scheduled Tx) and the <em>actual</em> one (read just before the send). Compare the two lines of the quiet 200 kpps output: p99 24.27 &micro;s from the intended time, 9.10 from the actual one. When the generator itself is delayed, the packets it should have sent during the delay are sent late, and measuring from the actual send time pretends they were never late. This is <span class="key-term">coordinated omission</span> (Gil Tene's term): a measuring system that waits for the system under test silently omits exactly the bad samples. A load generator must keep its schedule and measure from it. The generator in <code>latency_hist</code> also refuses to send a backlog after its <em>own</em> stalls (it counts "slots skipped"), so that a burst the generator caused is not blamed on the receiver.</p>
+    <p>Each packet carries two timestamps: the <em>intended</em> send time (the schedule, stored in a dynamic mbuf field registered with <code>rte_mbuf_dyn_tx_timestamp_register()</code>, the field a PMD would use for scheduled Tx) and the <em>actual</em> one (read just before the send). Compare the two lines of the quiet 200 kpps output: p99 24.27 &micro;s from the intended time, 9.10 from the actual one. When the generator itself is delayed, the packets it should have sent during the delay are sent late, and measuring from the actual send time pretends they were never late.</p>
+    <p>That gap is <em>not</em> yet coordinated omission. <span class="key-term">Coordinated omission</span> (Gil Tene's term) is a measuring system that waits for, and so is coordinated with, the system under test. The classic case is a closed-loop client that sends the next request only after the previous reply arrives (or a generator that stops on backpressure): while the server stalls for 100 ms the client sends nothing, so the hundreds of requests that <em>would</em> have waited during the stall are never sampled, and the one slow sample is drowned in the fast ones. The fix is the same idea as our intended timestamp: keep an open-loop schedule and measure every request from the time it was <em>supposed</em> to go out. Our generator never waits for the receiver (a Tx into <code>net_ring</code> never blocks), so the intended-vs-actual difference here measures the <em>generator's own</em> scheduling jitter on a shared VM, which a hardware-timed generator does not have.</p>
+    <p>The generator also makes a deliberate trade-off: after its <em>own</em> stall of more than 64 packet times it skips the missed slots instead of sending the backlog as one burst that would overflow the ring and be blamed on the receiver. Skipping is itself an omission (exactly the samples that stall would have produced are never taken), so it is only honest because the count is printed ("slots skipped after generator stalls") and must go into the report. A load generator should keep its schedule and measure from it; when it cannot, it must say how often it failed to.</p>
     <div class="code-block">
       <div class="code-head"><span class="file">code/latency_hist.c (generator loop)</span><span class="lang">C</span></div>
 <pre><code class="language-c">	while (next &lt; end) {
@@ -1107,8 +1113,9 @@ RESULT rate=200000 sent=596260 rx=596260 drops=0 p99_us=24.27
 			/* The GENERATOR was stalled (descheduled) for more than
 			 * 64 packet times. A hardware tester never stalls; if we
 			 * sent the backlog now, the burst would overflow the ring
-			 * and we would blame the receiver. Skip those slots and
-			 * report them separately. */
+			 * and we would blame the receiver. Trade-off: skipping
+			 * these slots is itself an omission (those samples are
+			 * never taken), so the count MUST be reported. */
 			uint64_t miss = (now - next) / period;
 
 			gen_skipped += miss;
@@ -1164,7 +1171,7 @@ probe   rate (pps)  drops per trial                                p99 (us)  ver
     6      3632812   12125 0 0 0 0                                    19.72  PASS (worst 3410 ppm) -&gt; higher
 <span class="hl">PDR (partial-drop rate, loss &lt;= 0.5%) = 3632812 pps (3.63 Mpps), interval now [3632812, 3818750]</span></pre>
     </div>
-    <p class="output-caption">The receiver could do almost 6 Mpps when nothing interrupts it, and most 1 s trials at 3 Mpps lose nothing, yet the NDR is only 0.29 Mpps: some trial at every higher rate hit a stall long enough to overflow the ring. The PDR, 3.63 Mpps, describes the steady-state capacity. Neither number is "wrong"; they answer different questions, and a report must say which one it gives. Note the drop counts per trial: zeros next to thousands, at the same rate. That is the variance a single run hides.</p>
+    <p class="output-caption">The receiver could do almost 6 Mpps when nothing interrupts it, and most 1 s trials at 3 Mpps lose nothing, yet in this run the NDR is only 0.29 Mpps: some trial at every higher rate hit a stall long enough to overflow the ring. The PDR, 3.63 Mpps, describes the steady-state capacity. Rerun it and both numbers will move: the NDR in particular depends on whether a stall happened to land in a trial, which is why a report gives the method and repetitions along with the number. Neither number is "wrong"; they answer different questions, and a report must say which one it gives. Note the drop counts per trial: zeros next to thousands, at the same rate. That is the variance a single run hides.</p>
     <div class="callout note"><div class="callout-title">Why not two testpmd instances as generator?</div><p>testpmd cannot pace in software. <code>set txtimes</code> needs a NIC with send-on-timestamp (<code>RTE_ETH_TX_OFFLOAD_SEND_ON_TIMESTAMP</code>), and <code>set port ... queue ... rate</code> needs a hardware rate limiter. A software generator on the same host shares caches and CPUs with the device under test. Real labs use a hardware-timed generator: TRex or pktgen-dpdk on a separate machine with its own NIC, or a commercial tester, connected through cables, not a software switch.</p></div>
 
     <h3 id="report">A checklist for numbers you publish</h3>
@@ -1186,7 +1193,7 @@ probe   rate (pps)  drops per trial                                p99 (us)  ver
         <tr><td>DDIO (NIC writes into LLC)</td><td class="vm-no">no</td><td>Packet headers usually arrive in LLC, so the first touch is an LLC hit, not a DRAM miss; heavy load can still push them out.</td></tr>
         <tr><td>NUMA</td><td class="vm-no">no (1 node)</td><td>Remote access costs 30 to 50% more; a NIC polled from the wrong socket loses throughput.</td></tr>
         <tr><td>PMU, <code>perf</code>, <code>rte_pmu</code></td><td class="vm-no">no</td><td>Counters for cycles, instructions, misses; top-down analysis.</td></tr>
-        <tr><td>Frequency scaling, uncore, MONITOR</td><td class="vm-no">no</td><td>All three work with the right drivers and CPU.</td></tr>
+        <tr><td>Frequency scaling, uncore, MONITOR</td><td class="vm-no">no</td><td>All three work with the right CPU, kernel drivers and DPDK built with <code>drivers/power/*</code> (this installation lacks those too, so frequency and uncore would fail here even on bare metal).</td></tr>
         <tr><td>Rx interrupts</td><td class="vm-part">tap only</td><td>MSI-X per queue via VFIO; interrupt moderation adds tens of microseconds; the re-poll matters.</td></tr>
         <tr><td>Isolation</td><td class="vm-part">diagnosis only</td><td><code>isolcpus</code>, <code>nohz_full</code>, IRQ affinity can be set; no steal time.</td></tr>
         <tr><td>Latency and loss</td><td class="vm-part">method only</td><td>Hardware generator, hardware timestamps (PTP-synchronised NIC clocks), microsecond-quiet cores.</td></tr>

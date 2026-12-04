@@ -239,20 +239,23 @@
       if (!c.maint) a('\t\trte_event_maintain(dev, port, 0);  /* REQUIRED when idle */', 'nmaint');
       a('\t\tcontinue;');
       a('\t}');
-      a('\tfor (i = 0; i < n; i++) {');
+      a('\tfor (i = 0, m = 0; i < n; i++) {   /* m = events kept */');
       a('\t\tif (!process(&ev[i])) {          /* drop this packet */');
       a('\t\t\trte_pktmbuf_free(ev[i].mbuf);');
-      if (ex) a('\t\t\tev[i].op = RTE_EVENT_OP_RELEASE;  /* MUST: returns the credit */', 'ex');
-      else a('\t\t\tskip[i] = 1;  /* implicit release on next dequeue */', 'nex');
+      if (ex) {
+        a('\t\t\tev[i].op = RTE_EVENT_OP_RELEASE;  /* MUST: returns the credit */', 'ex');
+        a('\t\t\tev[m++] = ev[i];                  /* enqueue the RELEASE */', 'ex');
+      } else a('\t\t\t/* leave it out: the next dequeue releases it */', 'nex');
       a('\t\t\tcontinue;');
       a('\t\t}');
       a('\t\tev[i].op = RTE_EVENT_OP_FORWARD;');
       if (c.qat) a('\t\tev[i].sched_type = next_type[stage];  /* same queue */', 'qat');
       else a('\t\tev[i].queue_id = next_queue[stage];  /* queue = type */', 'nqat');
+      a('\t\tev[m++] = ev[i];                  /* compact: keep order */');
       a('\t}');
       if (ex) a('\t/* RELEASE events are enqueued too, in dequeue order */', 'ex');
-      a('\tfor (sent = 0; sent < n; )');
-      if (c.burst) a('\t\tsent += rte_event_enqueue_burst(dev, port, ev + sent, n - sent);', 'burst');
+      a('\tfor (sent = 0; sent < m; )        /* never the freed mbufs */');
+      if (c.burst) a('\t\tsent += rte_event_enqueue_burst(dev, port, ev + sent, m - sent);', 'burst');
       else a('\t\tsent += rte_event_enqueue_burst(dev, port, ev + sent, 1);', 'nburst');
       a('}');
       if (!c.dist) a('/* plus: a service lcore (-S) runs the scheduler */', 'ndist');

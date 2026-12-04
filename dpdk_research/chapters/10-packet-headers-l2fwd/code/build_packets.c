@@ -10,9 +10,12 @@
  *   3 IPv4/UDP              7 IPv4/UDP + 802.1Q tag inserted by rte_vlan_insert
  *   4 IPv6/UDP (flow label) 8 QinQ: rte_vlan_insert + rte_vlan_insert_tpid
  * For each frame it also prints rte_net_get_ptype() and the Ethernet CRC32
- * from rte_net_crc_calc() (scalar and SIMD); the CRCs go to built.crc.
+ * from rte_net_crc_calc() (scalar, SSE4.2 and AVX-512 contexts, which must
+ * agree); the CRCs go to built.crc. --force-max-simd-bitwidth=512 is needed
+ * for the AVX-512 context to really use AVX-512 (EAL default on x86: 256).
  *
  *   ./build_packets -l 0 --no-pci --no-huge -m 128 --file-prefix=ch10-build \
+ *       --force-max-simd-bitwidth=512 \
  *       --vdev=net_pcap0,rx_pcap=empty.pcap,tx_pcap=built.pcap
  *   python3 -I verify.py built.pcap built.crc
  */
@@ -37,6 +40,8 @@
 #include <rte_net.h>
 #include <rte_net_crc.h>
 #include <rte_byteorder.h>
+#include <rte_vect.h>
+#include <rte_cpuflags.h>
 
 #include "ch10_port.h"
 
@@ -170,6 +175,7 @@ build_arp(struct rte_mempool *pool)
 	arp->arp_data.arp_sip = RTE_BE32(RTE_IPV4(10, 10, 0, 1));
 	/* arp_tha stays 00:00:00:00:00:00: that is what we are asking for */
 	arp->arp_data.arp_tip = RTE_BE32(RTE_IPV4(10, 10, 0, 2));
+	m->l2_len = sizeof(*eth);     /* ARP is not L3: l3_len stays 0 */
 	return m;
 }
 
@@ -194,6 +200,8 @@ build_icmp(struct rte_mempool *pool)
 	memcpy(ic + 1, payload, PLEN);
 	ic->icmp_cksum = 0;
 	ic->icmp_cksum = (uint16_t)~rte_raw_cksum(ic, l4);
+	m->l2_len = sizeof(*eth);
+	m->l3_len = sizeof(*ip);
 	return m;
 }
 
@@ -226,6 +234,8 @@ build_udp6(struct rte_mempool *pool)
 	memcpy(udp + 1, payload, PLEN);
 	udp->dgram_cksum = 0;
 	udp->dgram_cksum = rte_ipv6_udptcp_cksum(ip6, udp); /* mandatory in v6 */
+	m->l2_len = sizeof(*eth);
+	m->l3_len = sizeof(*ip6);
 	return m;
 }
 
@@ -271,6 +281,15 @@ build_vxlan(struct rte_mempool *pool, uint32_t vni)
 	oudp->dst_port = RTE_BE16(RTE_VXLAN_DEFAULT_PORT);
 	oudp->dgram_len = rte_cpu_to_be_16(outer_l4);
 	oudp->dgram_cksum = 0;
+
+	/* Tunnel convention of the mbuf length fields (rte_mbuf_core.h):
+	 * outer_l2_len/outer_l3_len describe the outer Eth/IP, and l2_len is
+	 * "outer L4 + tunnel header + inner L2" = 8 + 8 + 14 = 30, l3_len the
+	 * inner IP. Drivers read them only for RTE_MBUF_F_TX_TUNNEL_* offloads. */
+	m->outer_l2_len = sizeof(*oeth);
+	m->outer_l3_len = sizeof(*oip);
+	m->l2_len = sizeof(*oudp) + sizeof(*vx) + sizeof(*ieth);
+	m->l3_len = sizeof(*iip);
 	return m;
 }
 
@@ -301,6 +320,8 @@ build_toy(struct rte_mempool *pool)
 	fill_ipv4(ip, RTE_IPV4(10, 10, 0, 1), RTE_IPV4(10, 10, 0, 2), IPPROTO_UDP,
 		  sizeof(*udp) + dlen);
 	fill_udp4(ip, udp, 40000, TOY_UDP_PORT, inner, dlen, 1);
+	m->l2_len = sizeof(*eth);
+	m->l3_len = sizeof(*ip);
 
 	/* Read it back from the frame through an unaligned pointer type. */
 	wire = (const struct toy_tun_hdr *)(udp + 1);
@@ -318,20 +339,24 @@ build_toy(struct rte_mempool *pool)
 
 static void
 print_frame(int idx, const char *what, struct rte_mbuf *m,
-	    const struct rte_net_crc *crc_scalar, const struct rte_net_crc *crc_simd,
-	    FILE *crcf)
+	    const struct rte_net_crc *crc_scalar, const struct rte_net_crc *crc_sse,
+	    const struct rte_net_crc *crc_avx, FILE *crcf)
 {
 	struct rte_net_hdr_lens hl = {0};
 	char name[256];
 	const void *d = rte_pktmbuf_mtod(m, const void *);
 	uint32_t ptype = rte_net_get_ptype(m, &hl, RTE_PTYPE_ALL_MASK);
 	uint32_t c1 = rte_net_crc_calc(crc_scalar, d, rte_pktmbuf_data_len(m));
-	uint32_t c2 = rte_net_crc_calc(crc_simd, d, rte_pktmbuf_data_len(m));
+	uint32_t c2 = rte_net_crc_calc(crc_sse, d, rte_pktmbuf_data_len(m));
+	uint32_t c3 = rte_net_crc_calc(crc_avx, d, rte_pktmbuf_data_len(m));
+	char lens[16];
 
 	rte_get_ptype_name(ptype, name, sizeof(name));
-	printf("%d %-28s len=%-3u l2_len=%-2u crc32=0x%08x%s  %s\n", idx, what,
-	       rte_pktmbuf_pkt_len(m), m->l2_len, c1,
-	       c1 == c2 ? "" : " (SIMD MISMATCH!)", name);
+	/* m->l2_len/l3_len are what the builder (or rte_vlan_insert) set. */
+	snprintf(lens, sizeof(lens), "%u/%u", (unsigned)m->l2_len, (unsigned)m->l3_len);
+	printf("%d %-28s len=%-3u l2/l3=%-5s crc32=0x%08x%s  %s\n", idx, what,
+	       rte_pktmbuf_pkt_len(m), lens, c1,
+	       (c1 == c2 && c1 == c3) ? "" : " (SIMD MISMATCH!)", name);
 	fprintf(crcf, "0x%08x\n", c1);
 }
 
@@ -340,7 +365,7 @@ main(int argc, char **argv)
 {
 	struct rte_mempool *pool;
 	struct rte_mbuf *f[NB_FRAMES];
-	struct rte_net_crc *crc_scalar, *crc_simd;
+	struct rte_net_crc *crc_scalar, *crc_sse, *crc_avx;
 	const char *names[NB_FRAMES] = {
 		"ARP request", "ICMP echo request", "IPv4/UDP", "IPv6/UDP flow=0xbeef1",
 		"VXLAN vni=5000", "toy tunnel (UDP 47000)", "802.1Q vlan=100",
@@ -364,10 +389,26 @@ main(int argc, char **argv)
 	if (ch10_port_init(0, pool) < 0)
 		rte_exit(EXIT_FAILURE, "port 0 init failed\n");
 
-	/* CRC contexts: the library falls back if the CPU lacks the SIMD path. */
+	/* CRC contexts. rte_net_crc_set_alg() silently falls back to a narrower
+	 * path when the EAL SIMD limit is too low: AVX512 needs a limit of 512,
+	 * but on x86 the default is RTE_VECT_SIMD_256, so without
+	 * --force-max-simd-bitwidth=512 the "AVX512" context really runs SSE4.2.
+	 * (It also falls back if the CPU lacks AVX512 + VPCLMULQDQ.) */
+	printf("EAL max SIMD bitwidth: %u (x86 default %u)%s\n",
+	       rte_vect_get_max_simd_bitwidth(), (unsigned)RTE_VECT_SIMD_256,
+	       rte_vect_get_max_simd_bitwidth() >= RTE_VECT_SIMD_512 ?
+	       " -> AVX512 CRC path allowed" :
+	       " -> AVX512 request falls back to SSE4.2");
+#ifdef RTE_ARCH_X86
+	printf("CPU: avx512f=%d vpclmulqdq=%d pclmulqdq=%d\n",
+	       rte_cpu_get_flag_enabled(RTE_CPUFLAG_AVX512F),
+	       rte_cpu_get_flag_enabled(RTE_CPUFLAG_VPCLMULQDQ),
+	       rte_cpu_get_flag_enabled(RTE_CPUFLAG_PCLMULQDQ));
+#endif
 	crc_scalar = rte_net_crc_set_alg(RTE_NET_CRC_SCALAR, RTE_NET_CRC32_ETH);
-	crc_simd = rte_net_crc_set_alg(RTE_NET_CRC_AVX512, RTE_NET_CRC32_ETH);
-	if (crc_scalar == NULL || crc_simd == NULL)
+	crc_sse = rte_net_crc_set_alg(RTE_NET_CRC_SSE42, RTE_NET_CRC32_ETH);
+	crc_avx = rte_net_crc_set_alg(RTE_NET_CRC_AVX512, RTE_NET_CRC32_ETH);
+	if (crc_scalar == NULL || crc_sse == NULL || crc_avx == NULL)
 		rte_exit(EXIT_FAILURE, "rte_net_crc_set_alg failed\n");
 
 	f[0] = build_arp(pool);
@@ -397,7 +438,7 @@ main(int argc, char **argv)
 	if (crcf == NULL)
 		rte_exit(EXIT_FAILURE, "cannot write built.crc\n");
 	for (i = 0; i < NB_FRAMES; i++)
-		print_frame(i + 1, names[i], f[i], crc_scalar, crc_simd, crcf);
+		print_frame(i + 1, names[i], f[i], crc_scalar, crc_sse, crc_avx, crcf);
 	fclose(crcf);
 
 	/* rte_vlan_strip() is the inverse: pop the tag into m->vlan_tci. */
@@ -421,7 +462,8 @@ main(int argc, char **argv)
 		rte_pktmbuf_free(f[i]);
 
 	rte_net_crc_free(crc_scalar);
-	rte_net_crc_free(crc_simd);
+	rte_net_crc_free(crc_sse);
+	rte_net_crc_free(crc_avx);
 	rte_eth_dev_stop(0);
 	rte_eth_dev_close(0);     /* net_pcap flushes and closes built.pcap */
 	rte_eal_cleanup();

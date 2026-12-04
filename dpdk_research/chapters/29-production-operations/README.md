@@ -35,7 +35,7 @@ Open `index.html` in a browser (works from `file://`, no network needed).
 source /tmp/claude-0/-home-user-ai-lab/fae9d2b5-bcbe-5be9-a4f0-08ae6c821ee6/scratchpad/dpdk-env.sh
 cd code
 make            # static builds (pkg-config --static), fuzz drivers with -fsanitize=address,undefined
-sudo ./run.sh   # runs everything (about 1-2 minutes) and cleans up
+sudo ./run.sh   # runs everything (about 30 s) and cleans up
 ```
 
 Needs root (setpriv, unshare, private mounts). Every DPDK run uses `--no-pci`, a `--file-prefix=ch29-*`

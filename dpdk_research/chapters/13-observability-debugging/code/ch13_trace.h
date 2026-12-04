@@ -7,9 +7,9 @@
  * the cost is one load and one branch.
  *
  * RTE_TRACE_POINT_FP() is the fast-path flavour: its body is compiled to
- * nothing unless RTE_ENABLE_TRACE_FP is defined when THIS file is compiled
- * (meson -Denable_trace_fp=true defines it for the DPDK libraries; for your
- * own code a -DRTE_ENABLE_TRACE_FP on the compiler line is enough).
+ * nothing unless RTE_ENABLE_TRACE_FP is defined AFTER rte_config.h (meson
+ * -Denable_trace_fp=true does it for DPDK; a plain -D is undone by the #undef
+ * in rte_build_config.h: build with -include trace_fp_on.h, see that file).
  *
  * Every tracepoint must be registered exactly once, in one .c file:
  * see ch13_trace_reg.c.

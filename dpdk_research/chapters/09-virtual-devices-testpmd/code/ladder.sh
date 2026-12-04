@@ -6,7 +6,9 @@
 # --stats-period 1, and the script reads the LAST one-second stats block:
 #   metric = sum of Rx-pps over the ports of the measured testpmd
 #            (Tx-pps for the "txonly" rows, where nothing is received).
-# It prints median, min and max in Mpps and writes ladder.csv.
+# It prints median, min and max in Mpps. The committed ladder.csv (the data
+# behind the chapter's chart) is replaced only with UPDATE_CSV=1; otherwise
+# the CSV goes to the scratch directory and is printed at the end.
 #
 # These are SOFTWARE numbers on a shared 4-vCPU VM where other jobs run:
 # they compare PMD overheads with each other and say nothing about NIC line
@@ -30,6 +32,7 @@ source ./lib.sh
 trap ch09_cleanup EXIT INT TERM
 
 RUNS=${RUNS:-5}
+if [ "${UPDATE_CSV:-0}" = 1 ]; then CSV=ladder.csv; else CSV="$WORK/ladder.csv"; fi
 SECS=${SECS:-5}
 TPARGS="--total-num-mbufs=16384 --stats-period 1"
 EAL="--no-pci --no-huge -m 256"
@@ -120,9 +123,14 @@ ip link del ch09a; ip link del ch09c
 echo
 echo "Software-PMD ladder (Mpps, median of $RUNS, shared VM - not NIC line rate)"
 printf '%-12s %-26s %8s %8s %8s\n' backend mode median min max
-echo "backend,mode,median_mpps,min_mpps,max_mpps,runs_pps" > ladder.csv
+echo "backend,mode,median_mpps,min_mpps,max_mpps,runs_pps" > "$CSV"
 for i in "${!NAMES[@]}"; do
 	read -r med mn mx rest <<< "${RESULTS[$i]}"
 	printf '%-12s %-26s %8s %8s %8s\n' "${NAMES[$i]}" "${MODES[$i]}" "$med" "$mn" "$mx"
-	echo "${NAMES[$i]},${MODES[$i]},$med,$mn,$mx,${rest// /;}" >> ladder.csv
+	echo "${NAMES[$i]},${MODES[$i]},$med,$mn,$mx,${rest// /;}" >> "$CSV"
 done
+if [ "$CSV" != ladder.csv ]; then
+	echo
+	echo "CSV (code/ladder.csv left unchanged; UPDATE_CSV=1 replaces it):"
+	cat "$CSV"
+fi

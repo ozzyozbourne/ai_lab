@@ -25,6 +25,15 @@
   .mm-legend .sw { display: inline-block; width: .9em; height: .9em; border-radius: 3px; vertical-align: -.1em; margin-right: .3em; border: 1px solid var(--border-strong); }
   .decision { font-size: .9rem; }
   .decision td:first-child { white-space: nowrap; }
+  /* F5: on phones, keep diagrams and widget drawings legible: give the SVGs
+     a minimum width and let them scroll sideways instead of shrinking. */
+  @media (max-width: 640px) {
+    figure.diagram { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+    figure.diagram > svg { min-width: 600px; }
+    figure.diagram > figcaption { position: sticky; left: 0; max-width: calc(100vw - 48px); }
+    .svg-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+    .svg-scroll > svg { min-width: 600px; display: block; }
+  }
 </style>
 </head>
 <body>
@@ -68,7 +77,7 @@
       <div class="box-title">Learning objectives</div>
       <ul>
         <li>Explain why packet processing uses fixed-size pools instead of <code>malloc()</code>, and where a pool's objects can be at any moment (ring, per-lcore caches, application).</li>
-        <li>Create a pool in one call (<code>rte_mempool_create</code>) or step by step (<code>create_empty</code> + <code>set_ops_byname</code> + <code>populate_default</code>), and read its layout: header, element, trailer, pages.</li>
+        <li>Create a pool in one call (<code>rte_mempool_create</code>) or step by step (<code>create_empty</code>, optionally <code>set_ops_byname</code>, then <code>populate_default</code>), and read its layout: header, element, trailer, pages.</li>
         <li>Predict <code>cache-&gt;len</code> after any get or put under the 26.11 cache algorithm, and say what changed in 26.07 and 26.11.</li>
         <li>Size a pool so caches cannot strand it, and give non-EAL threads a cache of their own.</li>
         <li>Compare the mempool handlers built here (ring, stack, lf_stack, pile, bucket), register your own with <code>RTE_MEMPOOL_REGISTER_OPS</code>, and use <code>rte_stack</code> in its three flavours.</li>
@@ -114,7 +123,7 @@ mbuf_pool = rte_pktmbuf_pool_create("MBUF_POOL", NUM_MBUFS * nb_ports,
         <rect class="svg-box c2" x="20" y="40" width="680" height="250" rx="10"/>
         <text class="svg-label bold" x="34" y="62">struct rte_mempool "ch06_strand2": 640 objects, each [header | element | trailer]</text>
         <rect class="svg-box c5" x="230" y="210" width="260" height="56"/>
-        <text class="svg-label center bold" x="360" y="230">handler: ring "RG_MP_ch06_strand2"</text>
+        <text class="svg-label center bold" x="360" y="230">handler: ring "MP_ch06_strand2"</text>
         <text class="svg-label center mono" x="360" y="250">384 free pointers</text>
         <rect class="svg-box c1" x="40" y="100" width="190" height="62"/>
         <text class="svg-label center bold" x="135" y="120">lcore 0 cache</text>
@@ -133,7 +142,7 @@ mbuf_pool = rte_pktmbuf_pool_create("MBUF_POOL", NUM_MBUFS * nb_ports,
         <path class="svg-arrow c3 both" d="M135,98 L135,78"/>
         <path class="svg-arrow c3 both" d="M360,98 L360,78"/>
         <path class="svg-arrow c3 both" d="M585,98 L585,78"/>
-        <text class="svg-label small" x="600" y="86">app get/put: no atomics</text>
+        <text class="svg-label small" x="472" y="88" text-anchor="middle">app get/put: no atomics</text>
       </svg>
       <figcaption><span class="fig-num"></span>The three places a free object can be. The numbers are the real state printed by <code>stranded_cache</code> (section 6) after two worker lcores ran a balanced get/put loop. <code>rte_mempool_avail_count()</code> reports 640 = 384 + 128 + 128, but lcore 0 can only reach the 384 in the ring. Objects in the application's hands are the fourth place; <code>rte_mempool_in_use_count()</code> counts them.</figcaption>
     </figure>
@@ -151,7 +160,7 @@ rte_mempool_create(const char *name, unsigned n, unsigned elt_size,
     <div class="table-wrap"><table class="compact">
       <thead><tr><th>Parameter</th><th>Meaning</th></tr></thead>
       <tbody>
-        <tr><td><code>name</code></td><td>Unique name. <code>rte_mempool_lookup(name)</code> finds the pool again, also from a secondary process (ch16). The ring handler names its ring <code>RG_MP_&lt;name&gt;</code>, so keep names short (<code>RTE_MEMPOOL_NAMESIZE</code>).</td></tr>
+        <tr><td><code>name</code></td><td>Unique name. <code>rte_mempool_lookup(name)</code> finds the pool again, also from a secondary process (ch16). The ring handler names its ring <code>MP_&lt;name&gt;</code> (<code>RTE_MEMPOOL_MZ_FORMAT</code>; the ring's memzone is <code>RG_MP_&lt;name&gt;</code>, because <code>rte_ring</code> adds its own <code>RG_</code> prefix), so keep names short (<code>RTE_MEMPOOL_NAMESIZE</code>).</td></tr>
         <tr><td><code>n</code></td><td>Number of objects. The ring handler creates a ring of <code>rte_align32pow2(n + 1)</code> slots (<code>drivers/mempool/ring/rte_mempool_ring.c</code>), so <code>n = 2<sup>q</sup> &minus; 1</code> (1023, 8191, ...) wastes no ring slots.</td></tr>
         <tr><td><code>elt_size</code></td><td>Bytes per object, as your code sees it.</td></tr>
         <tr><td><code>cache_size</code></td><td>Size of each lcore's private cache; 0 disables caching. Must be &le; <code>n</code> (section 5).</td></tr>
@@ -164,19 +173,21 @@ rte_mempool_create(const char *name, unsigned n, unsigned elt_size,
     </table></div>
     <p>On failure it returns NULL and sets <code>rte_errno</code>: <code>EINVAL</code> for bad sizes or flags, <code>ENOMEM</code> when the EAL memory is exhausted, <code>EEXIST</code> for a duplicate name.</p>
 
-    <h3 id="create-steps">Step by step: <code>create_empty</code> + <code>set_ops_byname</code> + <code>populate</code></h3>
-    <p><code>rte_mempool_create()</code> is a convenience wrapper. It performs four separate steps, which you call yourself when you need control over one of them, for example to choose a different handler:</p>
+    <h3 id="create-steps">Step by step: <code>create_empty</code> + (<code>set_ops_byname</code>) + <code>populate</code></h3>
+    <p><code>rte_mempool_create()</code> is a convenience wrapper (<code>lib/mempool/rte_mempool.c</code>). It calls <code>rte_mempool_create_empty()</code>, which already selects a ring handler from the flags (<code>ring_mp_mc</code>, or <code>ring_sp_sc</code>/<code>ring_sp_mc</code>/<code>ring_mp_sc</code> with the SP/SC flags); then your optional <code>mp_init</code> callback; then <code>rte_mempool_populate_default()</code>; then <code>rte_mempool_obj_iter()</code> with your <code>obj_init</code>. It never calls <code>set_ops_byname()</code> itself. When you build the pool step by step, you can insert <code>rte_mempool_set_ops_byname()</code> right after <code>create_empty</code> to replace the default handler:</p>
     <figure class="diagram">
-      <svg viewBox="0 0 720 170" role="img" aria-labelledby="f-steps-t">
-        <title id="f-steps-t">The four steps hidden inside rte_mempool_create</title>
+      <svg viewBox="0 0 720 215" role="img" aria-labelledby="f-steps-t">
+        <title id="f-steps-t">The steps inside rte_mempool_create, and where set_ops_byname fits when you do them yourself</title>
+        <rect class="svg-box ghost" x="4" y="22" width="712" height="100"/>
+        <text class="svg-label small" x="12" y="17">rte_mempool_create() = these four calls, in this order</text>
         <rect class="svg-box c2" x="10" y="40" width="160" height="70"/>
-        <text class="svg-label center bold mono" x="90" y="62">create_empty()</text>
-        <text class="svg-label center small" x="90" y="82">header, caches,</text>
-        <text class="svg-label center small" x="90" y="97">sizes; no objects</text>
-        <rect class="svg-box c5" x="190" y="40" width="160" height="70"/>
-        <text class="svg-label center bold mono" x="270" y="62">set_ops_byname()</text>
-        <text class="svg-label center small" x="270" y="82">pick the handler,</text>
-        <text class="svg-label center small" x="270" y="97">e.g. "stack"</text>
+        <text class="svg-label center bold mono" x="90" y="60">create_empty()</text>
+        <text class="svg-label center small" x="90" y="78">sizes, caches; default</text>
+        <text class="svg-label center small" x="90" y="93">ring ops from flags</text>
+        <rect class="svg-box c7" x="190" y="40" width="160" height="70"/>
+        <text class="svg-label center bold mono" x="270" y="62">[mp_init()]</text>
+        <text class="svg-label center small" x="270" y="82">your optional pool</text>
+        <text class="svg-label center small" x="270" y="97">constructor (private data)</text>
         <rect class="svg-box c2" x="370" y="40" width="160" height="70"/>
         <text class="svg-label center bold mono" x="450" y="62">populate_default()</text>
         <text class="svg-label center small" x="450" y="82">handler alloc(), carve</text>
@@ -186,18 +197,22 @@ rte_mempool_create(const char *name, unsigned n, unsigned elt_size,
         <text class="svg-label center small" x="630" y="82">run your constructor</text>
         <text class="svg-label center small" x="630" y="97">on every object</text>
         <path class="svg-arrow" d="M170,75 L188,75"/><path class="svg-arrow" d="M350,75 L368,75"/><path class="svg-arrow" d="M530,75 L548,75"/>
-        <rect class="svg-box ghost" x="4" y="22" width="712" height="100"/>
-        <text class="svg-label small" x="12" y="17">rte_mempool_create() = all four, with the default handler "ring_mp_mc" (or ring_sp_*/*_sc from the flags)</text>
-        <text class="svg-label small muted" x="12" y="145">alternatives to populate_default(): populate_anon() (anonymous mmap), populate_virt() / populate_iova() (your memory)</text>
+        <rect class="svg-box c5 dashed" x="110" y="145" width="180" height="46"/>
+        <text class="svg-label center bold mono" x="200" y="164">set_ops_byname()</text>
+        <text class="svg-label center small" x="200" y="181">e.g. "stack", "ch06_array"</text>
+        <path class="svg-arrow c5" d="M180,143 L180,112"/>
+        <text class="svg-label small" x="300" y="164">step-by-step only: insert after create_empty()</text>
+        <text class="svg-label small" x="300" y="181">(before populate) to override the default handler</text>
+        <text class="svg-label small muted" x="12" y="208">alternatives to populate_default(): populate_anon() (anonymous mmap), populate_virt() / populate_iova() (your memory)</text>
       </svg>
-      <figcaption><span class="fig-num"></span>The step-wise API. <code>handler_bakeoff.c</code> and <code>custom_ops.c</code> use it to select a handler by name.</figcaption>
+      <figcaption><span class="fig-num"></span>The step-wise API. <code>handler_bakeoff.c</code> and <code>custom_ops.c</code> call <code>create_empty</code>, then <code>set_ops_byname</code>, then <code>populate_default</code>, to select a handler by name.</figcaption>
     </figure>
 
     <h3 id="basics-code">Walkthrough: <code>mempool_basics.c</code></h3>
     <p>The first program creates 1023 objects of 64 bytes with a cache of 32 and an <code>obj_init</code> that stamps each object with its index:</p>
 <div class="code-block">
   <div class="code-head"><span class="file">code/mempool_basics.c</span><span class="lang">C</span></div>
-<pre data-lines data-start="47" data-hl="53"><code class="language-c">static void
+<pre data-lines data-start="48" data-hl="54"><code class="language-c">static void
 number_obj(struct rte_mempool *mp, void *arg, void *obj, unsigned int obj_idx)
 {
 	struct my_obj *o = obj;
@@ -209,7 +224,7 @@ number_obj(struct rte_mempool *mp, void *arg, void *obj, unsigned int obj_idx)
 </div>
 <div class="code-block">
   <div class="code-head"><span class="file">code/mempool_basics.c</span><span class="lang">C</span></div>
-<pre data-lines data-start="97" data-hl="99,101,104"><code class="language-c">	/* ---- 1. create ---------------------------------------------------- */
+<pre data-lines data-start="98" data-hl="100,102,105"><code class="language-c">	/* ---- 1. create ---------------------------------------------------- */
 	mp = rte_mempool_create("ch06_basic",   /* name, also used for lookup  */
 				NB_OBJ,        /* number of objects            */
 				sizeof(struct my_obj), /* element size         */
@@ -465,8 +480,8 @@ main(int argc, char **argv)
     </figure>
     <ul>
       <li><strong>Header.</strong> <code>struct rte_mempool_objhdr</code> holds a list link, the owning pool and the object's IOVA: 24 bytes on 64-bit, rounded up to 64 so the element starts on a cache line.</li>
-      <li><strong>Element.</strong> Your <code>elt_size</code>, rounded up to a cache line.</li>
-      <li><strong>Trailer and channel spreading.</strong> A DRAM system interleaves cache lines over several memory channels and ranks. Packet code mostly reads the <em>first</em> cache line of each buffer. If every object were 2 cache lines long and you have 4 channels, all object starts would land on channels 0 and 2 only. So, unless you pass <code>RTE_MEMPOOL_F_NO_SPREAD</code>, the pool grows the object (header + element) to a number of cache lines that has no common factor with <code>channels &times; ranks</code> (EAL options <code>-n</code> and <code>-r</code>; 4 &times; 1 is assumed when unknown). 128 bytes = 2 lines becomes 3 lines = 192 bytes: that is the 64-byte trailer above. A 2304-byte mbuf-sized element plus its header is 37 lines, already coprime with 4, so its trailer is 0. The DPDK docs note that Arm interconnects hash addresses over channels, so this padding is not applied there.</li>
+      <li><strong>Element.</strong> Your <code>elt_size</code>, rounded up only to 8 bytes (<code>RTE_ALIGN_CEIL(elt_size, sizeof(uint64_t))</code> in <code>rte_mempool_calc_obj_size()</code>): a 100-byte element stays 104 bytes. It is the trailer, next, that pads the whole object to a cache-line multiple.</li>
+      <li><strong>Trailer and channel spreading.</strong> First, unless you pass <code>RTE_MEMPOOL_F_NO_CACHE_ALIGN</code>, the trailer is grown so that header + element + trailer ends on a cache-line boundary. Then a DRAM system interleaves cache lines over several memory channels and ranks. Packet code mostly reads the <em>first</em> cache line of each buffer. If every object were 2 cache lines long and you have 4 channels, object starts would use only two of the four channels. So, unless you pass <code>RTE_MEMPOOL_F_NO_SPREAD</code>, the pool grows the object (header + element) to a number of cache lines that has no common factor with <code>channels &times; ranks</code> (EAL options <code>-n</code> and <code>-r</code>; 4 &times; 1 is assumed when unknown). 128 bytes = 2 lines becomes 3 lines = 192 bytes: that is the 64-byte trailer above. A 2304-byte mbuf-sized element plus its header is 37 lines, already coprime with 4, so its trailer is 0. The DPDK docs note that Arm interconnects hash addresses over channels, so this padding is not applied there.</li>
       <li><strong>No object crosses a page.</strong> The NIC needs each buffer to be contiguous in IO address space. Unless the pool has <code>RTE_MEMPOOL_F_NO_IOVA_CONTIG</code>, the default populate step places objects so that none straddles a page boundary; the leftover space at the end of each page is wasted. With 2 MB hugepages that waste is tiny. With <code>--no-huge</code>, pages are 4 KB, and a 2368-byte object leaves 1728 bytes unused in every page.</li>
     </ul>
     <p>Part 4 of <code>mempool_basics</code> measures this with <code>rte_mempool_mem_iter()</code>, which calls you back once per memory chunk; the program sums the chunk lengths and divides by the object count. Here are both runs side by side:</p>
@@ -515,7 +530,7 @@ main(int argc, char **argv)
           <span class="seg-btns" role="group" aria-label="page size"><button class="btn small" type="button" data-mm-page="4096">4 KB pages</button><button class="btn small" type="button" data-mm-page="2097152">2 MB pages</button></span>
           <span class="seg-btns" role="group" aria-label="channel spreading"><button class="btn small" type="button" data-mm-spread="1">spreading on</button><button class="btn small" type="button" data-mm-spread="0">NO_SPREAD</button></span>
         </div>
-        <svg viewBox="0 0 720 280" role="img" aria-label="Objects laid out over 16 KB of pool memory"></svg>
+        <div class="svg-scroll"><svg viewBox="0 0 720 280" role="img" aria-label="Objects laid out over 16 KB of pool memory"></svg></div>
         <div class="mm-legend"><span><span class="sw" style="background:var(--c7-soft)"></span>header</span><span><span class="sw" style="background:var(--c2-soft)"></span>element</span><span><span class="sw" style="background:var(--c3-soft)"></span>trailer (spreading)</span><span><span class="sw" style="background:transparent"></span>gap = wasted at the page end</span></div>
         <div class="stat-row">
           <div class="stat"><div class="stat-label">header / elt / trailer</div><div class="stat-value"><span class="mm-hdr"></span>/<span class="mm-elt"></span>/<span class="mm-tr"></span></div></div>
@@ -523,9 +538,9 @@ main(int argc, char **argv)
           <div class="stat"><div class="stat-label">objects per page</div><div class="stat-value mm-pp"></div></div>
           <div class="stat"><div class="stat-label">memory per object</div><div class="stat-value mm-bpo"></div><div class="stat-unit">bytes</div></div>
           <div class="stat"><div class="stat-label">wasted</div><div class="stat-value mm-waste"></div></div>
-          <div class="stat"><div class="stat-label">object starts on ch 0/1/2/3</div><div class="stat-value mm-ch"></div></div>
+          <div class="stat"><div class="stat-label">element starts on ch 0/1/2/3</div><div class="stat-value mm-ch"></div></div>
         </div>
-        <p class="w-note">The model applies the rules of <code>rte_mempool_calc_obj_size()</code> (4 channels &times; 1 rank, cache-aligned) and of the default populate helper (no object crosses a page). The channel count assumes simple line interleaving: channel = (address / 64) mod 4. Try 64 B with and without spreading: without it, every object starts on channel 0 or 2. Then try 2304 B on 4 KB pages: one object per page, 42% wasted, matching the measured 4097 bytes per object.</p>
+        <p class="w-note">The model applies the rules of <code>rte_mempool_calc_obj_size()</code> (4 channels &times; 1 rank, cache-aligned) and of the default populate helper (no object crosses a page). The channel count assumes simple line interleaving: channel = (address / 64) mod 4. Try 64 B with and without spreading: without it, the element starts (what packet code reads first) land on only two of the four channels, 1 and 3, because each 64-byte header takes the line before them; with it, all four are used evenly. Then try 2304 B on 4 KB pages: one object per page, 42% wasted, matching the measured 4097 bytes per object.</p>
       </div>
     </div>
 
@@ -548,7 +563,7 @@ main(int argc, char **argv)
 
     <!-- ===================================================================== -->
     <h2 id="cache"><span class="sec-num">5</span>The per-lcore cache</h2>
-    <p>The default handler is an MP/MC ring. Each get or put on it is at least one atomic compare-and-swap on the ring head, and when several lcores share the pool, the cache line holding that head moves between cores on every operation. The last part of this section measures what that costs here: about 70 cycles per object. The fix is the same as in any CPU: keep a small private stock.</p>
+    <p>The default handler is an MP/MC ring. Each get or put on it is at least one atomic compare-and-swap on the ring head, and when several lcores share the pool, the cache line holding that head moves between cores on every operation. The last part of this section measures what that costs here: tens of cycles per object, varying strongly between runs on this shared VM (56 in the captured run, anywhere from about 13 to 72 in others). The fix is the same as in any CPU: keep a small private stock.</p>
     <p>Each lcore gets a <span class="key-term">cache</span>: an array of object pointers used as a stack, plus a length. Because only that lcore ever touches it, no atomics are needed. In 26.11 the structure is:</p>
 <pre><code class="language-c">struct __rte_cache_aligned rte_mempool_cache {
 	uint32_t size;	      /* capacity, fixed at creation */
@@ -579,7 +594,7 @@ main(int argc, char **argv)
         <div class="ctl-row"><span>algorithm:</span>
           <span class="seg-btns" role="group" aria-label="cache algorithm"><button class="btn small" type="button" data-alg="new">26.11 (measured)</button><button class="btn small" type="button" data-alg="old">previous, flushthresh (simulated)</button></span>
         </div>
-        <svg viewBox="0 0 680 345" role="img" aria-label="Application, per-lcore cache and backend ring with object counts after each step"></svg>
+        <div class="svg-scroll"><svg viewBox="0 0 680 345" role="img" aria-label="Application, per-lcore cache and backend ring with object counts after each step"></svg></div>
         <div class="w-out"><span class="trace-meas"></span> &middot; ring calls so far: <strong class="trace-calls">0</strong></div>
         <p class="w-note">Each step is one line of <code>cache_explorer</code> part A below. In 26.11 mode the bars come from a model of the code and the widget checks the model against the measured numbers (the browser console would warn on a mismatch). The "previous" mode replays the same operations through a simplified model of the DPDK 23.07&ndash;26.03 algorithm: the cache could grow to <code>flushthresh</code> = 1.5 &times; size, an overflow flushed the whole cache, and a refill fetched <code>size</code> + remainder. Watch the red bar when it exceeds 256.</p>
       </div>
@@ -588,7 +603,7 @@ main(int argc, char **argv)
     <p>The program that produced the trace calls the normal API and prints <code>cache-&gt;len</code> (read through <code>rte_mempool_default_cache()</code>) and the ring's count after each call:</p>
 <div class="code-block">
   <div class="code-head"><span class="file">code/cache_explorer.c</span><span class="lang">C</span></div>
-<pre data-lines data-start="94" data-hl="97,100,103"><code class="language-c">	step_get(mp, c, 1,   "miss: refill size/2=128 from backend, hand out 1");
+<pre data-lines data-start="95" data-hl="98,101,104"><code class="language-c">	step_get(mp, c, 1,   "miss: refill size/2=128 from backend, hand out 1");
 	step_put(mp, c, 1,   "fits: push on top of the cache");
 	step_put(mp, c, 100, "fits: 128+100 &lt;= 256");
 	step_put(mp, c, 50,  "overflow: flush the bottom 128, keep hot 100, add 50");
@@ -643,7 +658,7 @@ main(int argc, char **argv)
     <p class="output-caption">A cache of 1024, twice the old maximum, is accepted; so is 4095 = <code>n</code>. One more than <code>n</code> fails with <code>EINVAL</code>. Note how fast <code>sizeof_cache_per_lcore</code> grows: 8 bytes per slot plus guard lines, times <code>RTE_MAX_LCORE</code> lcores, is reserved in every pool whether or not those lcores exist. With <code>RTE_MAX_LCORE</code> = 128 in this build, the 4095-entry cache costs 128 &times; 32896 bytes, about 4 MiB, per pool.</p>
 
     <h3 id="cache-pipeline">Pipelines: one lcore only gets, another only puts</h3>
-    <p>In a pipeline (ch15), the Rx lcore allocates buffers and the Tx lcore frees them. The Rx lcore's cache only drains and the Tx lcore's cache only fills, so the "absorb gets and puts locally" benefit is gone; what remains is batching ring accesses. Under the 26.11 algorithm, each refill brings <code>size/2</code> objects and each flush sends <code>size/2</code>. Under the old one, a refill brought <code>size</code> (plus the request) and a flush sent the whole cache, up to 1.5 &times; <code>size</code>. Same <code>cache_size</code>, roughly twice the ring traffic now: hence the advice to double it.</p>
+    <p>In a pipeline (ch15), the Rx lcore allocates buffers and the Tx lcore frees them. The Rx lcore's cache only drains and the Tx lcore's cache only fills, so the "absorb gets and puts locally" benefit is gone; what remains is batching ring accesses. Under the 26.11 algorithm, each refill brings <code>size/2</code> objects and each flush sends <code>size/2</code>. Under the old one, a refill brought <code>size</code> (plus the request) and a flush sent the whole cache, up to 1.5 &times; <code>size</code>. With bursts of 32 and the same <code>cache_size</code> of 128, the widget below counts about 31 ring calls per 1000 objects for 26.11 against about 10&ndash;11 for the previous algorithm: roughly three times as many, not two, because the old refill fetched <code>size</code> + request (160 objects, not 64) and the old flush sent the whole cache, up to 1.5 &times; <code>size</code> (192, not 64). Doubling <code>cache_size</code> to 256 halves the 26.11 rate to about 16, which is still about 50% above the old algorithm at 128. So the advice to double the cache size for pipelines is an approximation: it recovers most of the batching, not all of it.</p>
     <div class="widget" id="w-pipe">
       <div class="widget-head"><span class="widget-title">Two lcores, one pool: ring traffic</span><span class="badge">animation</span></div>
       <div class="widget-body">
@@ -652,12 +667,12 @@ main(int argc, char **argv)
           <span class="seg-btns" role="group" aria-label="algorithm"><button class="btn small" type="button" data-palg="new" aria-pressed="true">26.11</button><button class="btn small" type="button" data-palg="old" aria-pressed="false">previous</button></span>
           <label>cache_size <input type="range" id="pipe-size" min="64" max="512" step="64" value="128"> <output id="pipe-size-o">128</output></label>
         </div>
-        <svg viewBox="0 0 680 300" role="img" aria-label="Two per-lcore caches above a shared ring, with refills and flushes moving between them"></svg>
+        <div class="svg-scroll"><svg viewBox="0 0 680 300" role="img" aria-label="Two per-lcore caches above a shared ring, with refills and flushes moving between them"></svg></div>
         <div class="stat-row">
           <div class="stat"><div class="stat-label">objects moved</div><div class="stat-value pipe-objs">0</div></div>
           <div class="stat"><div class="stat-label">ring calls per 1000 objects</div><div class="stat-value pipe-rate">0</div></div>
         </div>
-        <p class="w-note">Each tick, lcore 1 gets a burst of 32 and lcore 2 puts a burst of 32 (pipeline), or each lcore gets and puts its own burst (run to completion). Purple blocks are ring calls, labelled with the objects they move. Compare the rate for 26.11 at 256 with "previous" at 128; then switch to run to completion, where both algorithms reach almost zero ring calls.</p>
+        <p class="w-note">Each tick, lcore 1 gets a burst of 32 and lcore 2 puts a burst of 32 (pipeline), or each lcore gets and puts its own burst (run to completion). Purple blocks are ring calls, labelled with the objects they move. Compare 26.11 and "previous" at 128 (about 31 vs about 10 ring calls per 1000 objects), then 26.11 at 256 (about 16): doubling closes most of the gap but not all of it. Then switch to run to completion, where both algorithms reach almost zero ring calls.</p>
       </div>
     </div>
 
@@ -665,7 +680,7 @@ main(int argc, char **argv)
     <p>Part D of <code>cache_explorer</code> runs the main lcore and one worker lcore at the same time, each doing <code>get_bulk(32)</code> + <code>put_bulk(32)</code> 200,000 times on the same pool:</p>
 <div class="code-block">
   <div class="code-head"><span class="file">code/cache_explorer.c</span><span class="lang">C</span></div>
-<pre data-lines data-start="179" data-hl="191,192"><code class="language-c">static int
+<pre data-lines data-start="188" data-hl="200,201"><code class="language-c">static int
 bench_loop(void *arg)
 {
 	uint64_t *cycles = arg;
@@ -687,11 +702,11 @@ bench_loop(void *arg)
   <div class="term-bar"><span class="title">code/expected_output.txt</span></div>
 <pre><span class="prompt">$ </span><span class="cmd">./cache_explorer -l 0-1 --no-pci --no-huge -m 64 --file-prefix=ch06-cache</span>
 [D] 2 lcores (0 and 1) each: get_bulk(32)+put_bulk(32) x 200000, 5 runs
-  cache 0    : median   71.95 cycles per get+put of one object (min 69.01, max 79.91)
-<span class="hl">  cache 256  : median    1.12 cycles per get+put of one object (min 1.11, max 1.33)</span>
-  cache 1024 : median    1.11 cycles per get+put of one object (min 1.09, max 1.12)</pre>
+  cache 0    : median   55.54 cycles per get+put of one object (min 53.52, max 56.64)
+<span class="hl">  cache 256  : median    1.14 cycles per get+put of one object (min 1.12, max 1.17)</span>
+  cache 1024 : median    1.13 cycles per get+put of one object (min 1.11, max 1.16)</pre>
 </div>
-    <p class="output-caption">With no cache, both lcores fight over the ring's head and tail cache lines: around 70 cycles per object (the spread between runs is large, which is itself typical of contention). With a cache, each lcore stays inside its own cache after the first refill: about 1.1 cycles per object, some 65 times faster. A cache of 1024 is no faster than 256 here because this loop never needs more than 32 cached objects. A bigger cache is not free: section 6 shows its cost.</p>
+    <p class="output-caption">With no cache, both lcores fight over the ring's head and tail cache lines: 56 cycles per object in this run, but the uncached figure swings several-fold from run to run on this shared VM (we have seen from about 13 to 72), which is itself typical of contention. With a cache, each lcore stays inside its own cache after the first refill: about 1.1 cycles per object in every run, one to two orders of magnitude cheaper. A cache of 1024 is no faster than 256 here because this loop never needs more than 32 cached objects. A bigger cache is not free: section 6 shows its cost.</p>
 
     <!-- ===================================================================== -->
     <h2 id="stranded"><span class="sec-num">6</span>Choosing the size: stranded objects</h2>
@@ -763,12 +778,17 @@ worker_balanced(void *arg)
     <p>A thread you create with <code>pthread_create()</code> is not an EAL lcore: <code>rte_lcore_id()</code> returns <code>LCORE_ID_ANY</code>, <code>rte_mempool_default_cache()</code> returns NULL, and every get and put goes to the ring. If such a thread allocates often (a control thread, a thread owned by another library), give it a <span class="key-term">user-owned cache</span>:</p>
 <div class="code-block">
   <div class="code-head"><span class="file">code/cache_explorer.c</span><span class="lang">C</span></div>
-<pre data-lines data-start="146" data-hl="146,151,155"><code class="language-c">	uc = rte_mempool_cache_create(256, SOCKET_ID_ANY);
+<pre data-lines data-start="147" data-hl="147,152,161"><code class="language-c">	uc = rte_mempool_cache_create(256, SOCKET_ID_ANY);
 	if (uc == NULL) {
 		printf("  cache_create failed\n");
 		return NULL;
 	}
-	rte_mempool_generic_get(mp, objs, BURST, uc);
+	if (rte_mempool_generic_get(mp, objs, BURST, uc) &lt; 0) {
+		/* rte_exit() is meant for EAL threads: report and return */
+		printf("  generic_get with user cache failed\n");
+		rte_mempool_cache_free(uc);
+		return NULL;
+	}
 	printf("  user cache: generic_get(32) -&gt; cache.len=%u (refill 128, hand out 32)\n", uc-&gt;len);
 	rte_mempool_generic_put(mp, objs, BURST, uc);
 	printf("  user cache: generic_put(32) -&gt; cache.len=%u\n", uc-&gt;len);
@@ -872,13 +892,13 @@ make_pool(const char *ops)
 <span class="dim">EAL: Selected IOVA mode 'VA'</span>
 pool n=2047, elt 64 B, cache 0, 1 lcore; burst 32 x 100000 iterations, 5 runs
 handler       median      min      max | singles: 1st get-&gt;reget | bulk64 reget[0..4] (got[0..4])
-ring_mp_mc      2.02     2.02     2.07 | 648,649,650-&gt;653,654,655 | 722 723 724 725 726 (658 659 660 661 662)
-<span class="hl">ring_sp_sc      1.56     1.55     1.57 | 648,649,650-&gt;653,654,655 | 722 723 724 725 726 (658 659 660 661 662)</span>
-ring_mt_hts     2.06     2.04     2.16 | 648,649,650-&gt;653,654,655 | 722 723 724 725 726 (658 659 660 661 662)
-<span class="hl">stack           2.65     2.64     3.90 | 2046,2045,2044-&gt;2042,2043,2044 | 1983 1984 1985 1986 1987 (2046 2045 2044 2043 2042)</span>
-lf_stack       10.93    10.89    11.05 | 2046,2045,2044-&gt;2042,2043,2044 | 1983 1984 1985 1986 1987 (2046 2045 2044 2043 2042)
-<span class="hl">pile            4.54     4.48     7.30 | 2014,2013,2012-&gt;2010,2011,2012 | 2014 2013 2012 2011 2010 (2046 2045 2044 2043 2042)</span>
-bucket         10.95    10.83    14.71 | 37,38,39-&gt;21,22,23     | 63 64 65 66 67 (0 1 2 3 4)
+ring_mp_mc      2.02     2.01     2.03 | 648,649,650-&gt;653,654,655 | 722 723 724 725 726 (658 659 660 661 662)
+<span class="hl">ring_sp_sc      1.55     1.54     1.57 | 648,649,650-&gt;653,654,655 | 722 723 724 725 726 (658 659 660 661 662)</span>
+ring_mt_hts     2.08     2.04     2.13 | 648,649,650-&gt;653,654,655 | 722 723 724 725 726 (658 659 660 661 662)
+<span class="hl">stack           2.65     2.64     2.66 | 2046,2045,2044-&gt;2042,2043,2044 | 1983 1984 1985 1986 1987 (2046 2045 2044 2043 2042)</span>
+lf_stack       10.89    10.88    10.91 | 2046,2045,2044-&gt;2042,2043,2044 | 1983 1984 1985 1986 1987 (2046 2045 2044 2043 2042)
+<span class="hl">pile            4.49     4.48     4.50 | 2014,2013,2012-&gt;2010,2011,2012 | 2014 2013 2012 2011 2010 (2046 2045 2044 2043 2042)</span>
+bucket         11.01    10.97    11.09 | 37,38,39-&gt;21,22,23     | 63 64 65 66 67 (0 1 2 3 4)
 (cycles per object for one get + one put; VM, software only)</pre>
 </div>
     <p class="output-caption">Reading the columns:</p>
@@ -894,18 +914,18 @@ bucket         10.95    10.83    14.71 | 37,38,39-&gt;21,22,23     | 63 64 65 66
 <pre><span class="prompt">$ </span><span class="cmd">./bakeoff_mp -l 0-2 --no-pci --no-huge -m 128 --file-prefix=ch06-opsmp</span>
 <span class="dim">EAL: Selected IOVA mode 'VA'</span>
 3 lcores hammer one pool (n=2047, cache 0), burst 32 x 50000, 5 runs
-  ring_mp_mc  median   115.56 cycles/obj (min 115.15, max 116.42)
-  ring_mt_hts median    66.47 cycles/obj (min 49.53, max 68.88)
+  ring_mp_mc  median   109.04 cycles/obj (min 96.89, max 113.93)
+  ring_mt_hts median    68.77 cycles/obj (min 62.65, max 72.91)
 <span class="err">  !! ring_mt_rts: 224 objects missing</span>
 <span class="err">  !! ring_mt_rts: 224 objects missing</span>
 <span class="err">  !! ring_mt_rts: 224 objects missing</span>
 <span class="err">  !! ring_mt_rts: 224 objects missing</span>
 <span class="err">  !! ring_mt_rts: 224 objects missing</span>
-<span class="hl">  ring_mt_rts median   165.92 cycles/obj (min 160.67, max 168.96)</span>
-  stack       median   114.28 cycles/obj (min 83.63, max 118.42)
-  lf_stack    median   190.22 cycles/obj (min 181.02, max 194.04)
-  pile        median   195.93 cycles/obj (min 187.64, max 210.58)
-  bucket      median   294.47 cycles/obj (min 289.89, max 315.82)
+<span class="hl">  ring_mt_rts median   136.75 cycles/obj (min 124.36, max 148.09)</span>
+  stack       median    90.16 cycles/obj (min 83.13, max 107.60)
+  lf_stack    median   184.18 cycles/obj (min 157.83, max 194.33)
+  pile        median   187.63 cycles/obj (min 171.43, max 200.88)
+  bucket      median   298.71 cycles/obj (min 113.74, max 299.90)
 (per lcore, one get + one put of one object; VM, software only)</pre>
 </div>
       <p>We traced it with a plain RTS ring (no mempool): some <code>rte_ring_enqueue_bulk()</code> calls <em>failed</em> although the objects being returned had just been dequeued from that same ring. An RTS ring advances its consumer tail only when <em>all</em> in-flight dequeues have finished (ch5), so a producer can see fewer free slots than there really are. The ring handler sizes its ring to exactly <code>n</code> objects when <code>n = 2<sup>q</sup> &minus; 1</code>, so there is no slack, and a mempool put returns <code>void</code>: the failed enqueue silently drops the objects (only a <code>RTE_LIBRTE_MEMPOOL_DEBUG</code> build logs it). We have not found this described in the DPDK docs; treat it as an observation from this build. The practical lesson stands either way: check <code>rte_mempool_avail_count()</code> at shutdown (exercise 3), and give a pool headroom when you use an RTS or HTS handler without a cache.</p>
@@ -1315,28 +1335,28 @@ struct rte_stack *rte_stack_lookup(const char *name);</code></pre>
   std  pushed 64 popped 64: out[0..3]=64 63 62 61  out[31..33]=33 32 31 | singles -&gt; 3 2 1
   lf   pushed 64 popped 64: out[0..3]=64 63 62 61  out[31..33]=33 32 31 | singles -&gt; 3 2 1
 <span class="hl">  pile pushed 64 popped 64: out[0..3]=33 34 35 36  out[31..33]=64 1 2 | singles -&gt; 3 2 1</span>
-[2] capacity 64: push 64 singles, then try one 64-object bulk
-  std  singles pushed=64 count=64 free_count=0 | bulk push(64) -&gt; 0, count=64
-  lf   singles pushed=64 count=64 free_count=0 | bulk push(64) -&gt; 0, count=64
-<span class="hl">  pile singles pushed=64 count=64 free_count=0 | bulk push(64) -&gt; 64, count=64</span></pre>
+[2] capacity 64: push 64 singles, then try one 64-object bulk, then pop until empty
+  std  singles pushed=64 count=64 free_count=0 | bulk push(64) -&gt; 0, count=64 | popped until empty: 64
+  lf   singles pushed=64 count=64 free_count=0 | bulk push(64) -&gt; 0, count=64 | popped until empty: 64
+<span class="hl">  pile singles pushed=64 count=64 free_count=0 | bulk push(64) -&gt; 64, count=64 | popped until empty: 128</span></pre>
 </div>
-    <p class="output-caption">Part 1: <code>std</code> and <code>lf</code> are strict LIFO: pushing 1..64 in one call and popping gives 64, 63, ... The <code>pile</code> gives 33, 34, ...: it popped the second bulk (33..64) first, keeping the order inside it. Single pushes are LIFO for all three. Part 2 is the other documented pile caveat, "not strictly bounded by its size": a pile created for 64 objects has 64 solo elements <em>and</em> 2 bulk elements, so after 64 single pushes it still accepts a bulk of 64. Its <code>count</code> is capped at the capacity and keeps saying 64, although it now holds 128.</p>
+    <p class="output-caption">Part 1: <code>std</code> and <code>lf</code> are strict LIFO: pushing 1..64 in one call and popping gives 64, 63, ... The <code>pile</code> gives 33, 34, ...: it popped the second bulk (33..64) first, keeping the order inside it. Single pushes are LIFO for all three. Part 2 is the other documented pile caveat, "not strictly bounded by its size": a pile created for 64 objects has 64 solo elements <em>and</em> 2 bulk elements, so after 64 single pushes it still accepts a bulk of 64. Its <code>count</code> is capped at the capacity and keeps saying 64, but popping until the pile is empty brings out 128 objects: it really held 128. The rings for <code>std</code> and <code>lf</code> refuse the bulk and give back exactly 64.</p>
 <div class="terminal" data-copy>
   <div class="term-bar"><span class="title">code/expected_output.txt</span></div>
 <pre><span class="prompt">$ </span><span class="cmd">./stack_demo -l 0-1 --no-pci --no-huge -m 64 --file-prefix=ch06-stack</span>
 [3] each lcore pops then pushes a burst, 100000 iterations, 5 runs
-  1 lcore  burst 1  std  median   69.44 cycles/obj (min 68.68, max 70.76)
-  1 lcore  burst 1  lf   median  129.26 cycles/obj (min 128.35, max 138.39)
-  1 lcore  burst 1  pile median  129.94 cycles/obj (min 129.35, max 130.68)
-<span class="hl">  1 lcore  burst 32 std  median    3.23 cycles/obj (min 3.21, max 3.25)</span>
-<span class="hl">  1 lcore  burst 32 lf   median   13.27 cycles/obj (min 13.17, max 13.74)</span>
-<span class="hl">  1 lcore  burst 32 pile median    4.33 cycles/obj (min 4.32, max 4.62)</span>
-  2 lcores burst 1  std  median  948.95 cycles/obj (min 744.75, max 1664.67)
-  2 lcores burst 1  lf   median 2485.38 cycles/obj (min 1294.14, max 3403.38)
-  2 lcores burst 1  pile median 2301.61 cycles/obj (min 1880.59, max 3225.04)
-  2 lcores burst 32 std  median   27.32 cycles/obj (min 26.24, max 40.63)
-  2 lcores burst 32 lf   median   86.63 cycles/obj (min 77.85, max 87.61)
-  2 lcores burst 32 pile median   59.35 cycles/obj (min 28.29, max 63.92)</pre>
+  1 lcore  burst 1  std  median   69.56 cycles/obj (min 69.10, max 69.93)
+  1 lcore  burst 1  lf   median  139.52 cycles/obj (min 128.32, max 144.09)
+  1 lcore  burst 1  pile median  130.20 cycles/obj (min 129.73, max 130.65)
+<span class="hl">  1 lcore  burst 32 std  median    3.23 cycles/obj (min 3.22, max 3.24)</span>
+<span class="hl">  1 lcore  burst 32 lf   median   13.20 cycles/obj (min 13.19, max 13.28)</span>
+<span class="hl">  1 lcore  burst 32 pile median    4.33 cycles/obj (min 4.33, max 4.34)</span>
+  2 lcores burst 1  std  median 1568.83 cycles/obj (min 1464.11, max 1698.89)
+  2 lcores burst 1  lf   median 2991.21 cycles/obj (min 2575.14, max 3184.17)
+  2 lcores burst 1  pile median 2730.26 cycles/obj (min 2619.37, max 3549.74)
+  2 lcores burst 32 std  median   47.26 cycles/obj (min 43.39, max 52.69)
+  2 lcores burst 32 lf   median   92.67 cycles/obj (min 88.70, max 96.24)
+  2 lcores burst 32 pile median   77.98 cycles/obj (min 74.59, max 78.93)</pre>
 </div>
     <p class="output-caption">One lcore alone: the locked stack is cheapest, lock-free costs about twice as much per single object, and bursts amortise everything. Two lcores sharing one stack: every operation pulls the head's cache line from the other core, and costs explode to thousands of cycles per single object on this VM (with a wide min&ndash;max spread: cross-core latency in a VM is noisy). Even under contention the spinlock version stays in the same range as the lock-free ones. The case for the lock-free variants is preemption: if a thread holding the spinlock is descheduled, every other thread spins until it runs again; a lock-free stack keeps working. On isolated, pinned lcores (the normal DPDK setup) that rarely happens, which is why <code>ring_mp_mc</code>, not a lock-free stack, is the default.</p>
 
@@ -1348,7 +1368,7 @@ struct rte_stack *rte_stack_lookup(const char *name);</code></pre>
         <div class="ctl-row"><span>CAS compares:</span>
           <span class="seg-btns" role="group" aria-label="CAS mode"><button class="btn small" type="button" data-aba-mode="ptr">pointer only (64-bit)</button><button class="btn small" type="button" data-aba-mode="cnt">{pointer, counter} (128-bit)</button></span>
         </div>
-        <svg viewBox="0 0 680 330" role="img" aria-label="Stack head, list, three threads and the elements they hold"></svg>
+        <div class="svg-scroll"><svg viewBox="0 0 680 330" role="img" aria-label="Stack head, list, three threads and the elements they hold"></svg></div>
         <p class="w-note">Run it once per mode. The step sequence is the one in <code>doc/guides/prog_guide/stack_lib.rst</code>, "Preventing the ABA problem". Chapter 14 reuses this widget and adds the memory-ordering side of the 128-bit CAS.</p>
       </div>
     </div>
@@ -1436,9 +1456,9 @@ round up to 2^q - 1 for a ring-backed pool: 16383</pre>
       <div class="box-title">Summary</div>
       <ul>
         <li>A mempool is N fixed-size objects allocated once; get and put are pointer moves. Each object is [header | element | trailer]; the trailer spreads object starts over memory channels, and no object crosses a page, which makes <code>--no-huge</code> pools of mbufs 1.7 times bigger.</li>
-        <li><code>rte_mempool_create()</code> = <code>create_empty</code> + <code>set_ops_byname</code> + <code>populate_default</code> + <code>obj_iter</code>. Use the step-wise form to pick a handler.</li>
+        <li><code>rte_mempool_create()</code> = <code>create_empty</code> (which picks the default ring handler from the flags) + optional <code>mp_init</code> + <code>populate_default</code> + <code>obj_iter</code>. To pick another handler, build the pool step by step and call <code>set_ops_byname</code> between <code>create_empty</code> and <code>populate</code>.</li>
         <li>Bulk gets are all or nothing; test <code>ret &lt; 0</code> (the ring returns <code>-ENOBUFS</code>).</li>
-        <li>The per-lcore cache (26.07 algorithm, 26.11 API) never exceeds <code>size</code>, refills and flushes <code>size/2</code>, and lets big requests bypass it. It took the shared-pool cost from about 70 to about 1.1 cycles per object here. <code>cache_size</code> is limited only by <code>n</code> since 26.11; pipelines should double it.</li>
+        <li>The per-lcore cache (26.07 algorithm, 26.11 API) never exceeds <code>size</code>, refills and flushes <code>size/2</code>, and lets big requests bypass it. It took the shared-pool cost from tens of cycles per object (noisy on this VM) to a steady 1.1 here. <code>cache_size</code> is limited only by <code>n</code> since 26.11; pipelines should double it.</li>
         <li>Cached objects are stranded from other lcores: <code>n &ge; descriptors + lcores &times; cache + lcores &times; burst</code>. Non-EAL threads need <code>rte_mempool_cache_create()</code> + <code>generic_get/put</code>, and a flush before freeing the cache.</li>
         <li>Handlers: rings (FIFO), stack / lf_stack / pile (LIFO, pile per 32-object bulk), bucket, hardware pools. The pool stores an ops <em>index</em>; you add your own with <code>RTE_MEMPOOL_REGISTER_OPS</code>.</li>
         <li><code>rte_stack</code> offers a locked, a lock-free and a pile LIFO. Lock-free buys preemption tolerance, not speed, and it needs a {pointer, counter} 128-bit CAS to defeat ABA.</li>

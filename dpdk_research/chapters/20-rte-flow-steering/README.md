@@ -31,6 +31,8 @@ cd code && ./run.sh               # builds everything, runs all examples (~20 s)
 Every run uses `--no-pci --no-huge`, a unique `--file-prefix=ch20-*` and
 `timeout -s INT`. net_tap creates `ch20tap0..7` and removes them on close; the
 trap in `run.sh` deletes leftovers and `/var/run/dpdk/ch20-*`.
+The binaries and `flows.pcap` it builds stay in `code/` (listed in
+`code/.gitignore`); `make clean` removes them.
 
 ## Limits on this VM
 

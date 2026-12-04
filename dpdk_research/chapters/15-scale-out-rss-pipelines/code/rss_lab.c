@@ -29,6 +29,8 @@
 #include <rte_ip.h>
 #include <rte_errno.h>
 #include <rte_random.h>
+#include <rte_vect.h>
+#include <rte_cpuflags.h>
 
 /* The 40-byte key from the Microsoft RSS specification. Many NICs ship it
  * as their default key, and the verification vectors below use it. */
@@ -102,7 +104,15 @@ part_a(void)
 		       i, l3, l3 == vec[i].want_l3 ? "ok" : "MISMATCH",
 		       l4, l4 == vec[i].want_l3l4 ? "ok" : "MISMATCH", l4be);
 	}
-	printf("  GFNI Toeplitz available on this CPU: %s\n",
+	/* rte_thash_gfni_supported() needs BOTH the CPU flag (GFNI + AVX-512)
+	 * AND an EAL SIMD limit of 512 bits. On x86 the EAL default limit is
+	 * 256, so the answer is "no" unless the app was started with
+	 * --force-max-simd-bitwidth=512 (or called
+	 * rte_vect_set_max_simd_bitwidth(RTE_VECT_SIMD_512)). */
+	printf("  CPU has GFNI: %s, EAL max SIMD bitwidth: %u -> "
+	       "rte_thash_gfni_supported(): %s\n",
+	       rte_cpu_get_flag_enabled(RTE_CPUFLAG_GFNI) > 0 ? "yes" : "no",
+	       rte_vect_get_max_simd_bitwidth(),
 	       rte_thash_gfni_supported() ? "yes" : "no");
 }
 
@@ -176,6 +186,10 @@ part_d(void)
 	printf("\n== Part D: rte_thash_adjust_tuple(): pick a source port per queue ==\n");
 	/* reta_sz is log2 of the RETA size: 7 -> 128 entries. Start from the
 	 * Microsoft key (a copy: the context changes its own key). */
+	/* rte_thash_add_helper() picks a random linear-feedback polynomial
+	 * (rte_rand()) to rewrite the key, so the chosen ports change from run
+	 * to run unless the PRNG is seeded. Seed it so the output is stable. */
+	rte_srand(1515);
 	ctx = rte_thash_init_ctx("ch15_snat", sizeof(ms_key), 7, ms_key, 0);
 	if (ctx == NULL) {
 		printf("  rte_thash_init_ctx failed: %s\n", rte_strerror(rte_errno));
@@ -262,6 +276,12 @@ print_queue_xstats(uint16_t port)
 		return;
 	names = calloc(n, sizeof(*names));
 	xs = calloc(n, sizeof(*xs));
+	if (names == NULL || xs == NULL) {
+		printf("  out of memory for xstats\n");
+		free(names);
+		free(xs);
+		return;
+	}
 	rte_eth_xstats_get_names(port, names, n);
 	rte_eth_xstats_get(port, xs, n);
 	printf("  per-queue xstats:");
@@ -340,8 +360,13 @@ part_e(uint16_t port)
 	if (ret != 0)
 		return;
 	for (q = 0; q < NB_Q; q++) {
-		rte_eth_rx_queue_setup(port, q, 256, rte_socket_id(), NULL, mp);
-		rte_eth_tx_queue_setup(port, q, 256, rte_socket_id(), NULL);
+		ret = rte_eth_rx_queue_setup(port, q, 256, rte_socket_id(), NULL, mp);
+		if (ret == 0)
+			ret = rte_eth_tx_queue_setup(port, q, 256, rte_socket_id(), NULL);
+		if (ret != 0) {
+			printf("  queue %u setup failed: %s\n", q, rte_strerror(-ret));
+			return;
+		}
 	}
 	if (rte_eth_dev_start(port) != 0) {
 		printf("  start failed\n");

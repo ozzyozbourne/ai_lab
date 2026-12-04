@@ -57,7 +57,8 @@ int main(int argc, char **argv)
 #endif
 	);
 	struct rte_mbuf *m = rte_pktmbuf_alloc(mp);
-	rte_pktmbuf_append(m, 100);
+	if (m == NULL || rte_pktmbuf_append(m, 100) == NULL)
+		rte_exit(EXIT_FAILURE, "alloc/append failed\n");
 	check("fresh mbuf with 100 bytes", m);
 
 	m->data_len = 2100;                       /* bigger than buffer - headroom */
@@ -95,6 +96,8 @@ int main(int argc, char **argv)
 	       rte_mempool_in_use_count(mp), rte_mempool_avail_count(mp));
 	struct rte_mbuf *a = rte_pktmbuf_alloc(mp);
 	struct rte_mbuf *b = rte_pktmbuf_alloc(mp);
+	if (a == NULL || b == NULL)
+		rte_exit(EXIT_FAILURE, "alloc failed\n");
 	printf("alloc -> a=%p\nalloc -> b=%p   %s\n", (void *)a, (void *)b,
 	       a == b ? "SAME mbuf handed out twice: two owners, silent corruption"
 		      : "different");

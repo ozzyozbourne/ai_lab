@@ -88,10 +88,19 @@
         if (r.d < 8) { s = 0; n = N24; }
         for (var x = s; x < s + n && x < N24; x++) { t.v[x] = 1; t.d[x] = r.d; t.nh[x] = r.nh; }
       });
-    /* freed groups: data stays, only entry 0 cleared (tbl8_free) */
+    /* freed groups: a group is freed only when its last > /24 rule is
+     * deleted. delete_depth_big() first rewrites the deleted rule's range
+     * with the covering (sub-)rule, or just clears valid when there is none;
+     * tbl8_recycle_check() then sees a uniform group, tbl24 gets the
+     * covering entry back and tbl8_free() clears ONLY entry 0. The other
+     * 255 entries keep that data (stale). */
     for (var gi = 0; gi < this.nGroups; gi++) {
       var wasKey = this.groupKey[gi];
       if (wasKey >= 0 && newGroupOf[wasKey] !== gi) {
+        for (var z = gi * 256; z < gi * 256 + 256; z++) {
+          if (t.v[wasKey]) { this.t8.v[z] = 1; this.t8.d[z] = t.d[wasKey]; this.t8.nh[z] = t.nh[wasKey]; }
+          else this.t8.v[z] = 0;              /* depth/next_hop bits stay */
+        }
         this.t8.v[gi * 256] = 0; this.t8.d[gi * 256] = 0; this.t8.nh[gi * 256] = 0;
         this.groupStale[gi] = true; this.groupKey[gi] = -1;
       }
@@ -143,7 +152,7 @@
   Dir24.prototype.lookup = function (ip) {
     if ((ip >>> 24) !== 10) return { reads: [{ t: 24, idx: ip >>> 8, v: 0 }], hit: false };
     var k = key24(ip), t = this.t24, res = { reads: [] };
-    res.reads.push({ t: 24, idx: k, v: t.v[k], g: t.g[k], d: t.d[k], nh: t.nh[k] });
+    res.reads.push({ t: 24, idx: ip >>> 8, v: t.v[k], g: t.g[k], d: t.d[k], nh: t.nh[k] });
     if (t.v[k] && t.g[k]) {
       var i = t.nh[k] * 256 + (ip & 255), e = this.t8;
       res.reads.push({ t: 8, grp: t.nh[k], idx: ip & 255, v: e.v[i], d: e.d[i], nh: e.nh[i] });
@@ -352,11 +361,11 @@
         { caption: 'Add 10.1.0.0/20, next hop 5, AFTER the longer routes.', run: add(A(10, 1, 0, 0), 20, 5),
           predict: { question: 'Which tbl24 entries change?', options: ['All 16 entries 10.1.0.x to 10.1.15.x', '15 of them: 10.1.1.x holds a longer route (a group pointer) and is skipped', 'None, /20 is shorter than /24'], answer: 1,
             explain: 'rte_lpm_add only overwrites entries whose depth is smaller or equal. 10.1.1.x points to a tbl8 group whose entries are /24 and /25, deeper than 20.' } },
-        { caption: 'Delete 10.1.1.128/25: the group only holds the /24 again, so it is freed and tbl24 gets the /24 back.', run: del(A(10, 1, 1, 128), 25) },
+        { caption: 'Delete 10.1.1.128/25: delete_depth_big() first rewrites group entries 128..255 with the covering /24 (3/24). Now the whole group holds the /24, so tbl8_recycle_check() lets it go: tbl24 gets {depth 24, nh 3} back and tbl8_free() clears only entry 0 (1 + 128 tbl8 writes).', run: del(A(10, 1, 1, 128), 25) },
         { caption: 'Delete 10.1.1.0/24.', run: del(A(10, 1, 1, 0), 24),
           predict: { question: 'What does tbl24 entry 10.1.1.x hold now?', options: ['valid=0: a miss', 'nh 5: the covering prefix 10.1.0.0/20 is re-expanded into it', 'nh 2 from the /16'], answer: 1,
             explain: 'Delete looks up the next-longest rule that covers the deleted prefix (here the /20) and writes it into the freed entries. That is why LPM keeps a rules table, and FIB keeps a RIB.' } },
-        { caption: 'Look up 10.1.1.200 again: one read, next hop 5. Dashed group 0 = freed but its old data is still there (only entry 0 was cleared).', run: look(A(10, 1, 1, 200)) }
+        { caption: 'Look up 10.1.1.200 again: one read, next hop 5. Dashed group 0 = freed, but the 3/24 data written during the /25 delete is still there (only entry 0 was cleared).', run: look(A(10, 1, 1, 200)) }
       ]
     });
   }
@@ -429,7 +438,8 @@
       ['del', A(10, 1, 1, 0), 24], ['del', A(10, 1, 6, 0), 24], ['del', A(10, 1, 1, 128), 25],
       ['del', A(10, 1, 4, 0), 22], ['del', A(10, 1, 0, 0), 16], ['del', A(10, 0, 0, 0), 8]
     ];
-    var PHASE = [1.0, 1.0, 1.4];   /* seconds: walk the tree, update RIB, write FIB */
+    var PHASE = [1.0, 1.0, 1.4];   /* seconds per phase. add: walk, insert RIB node, write FIB;
+                                  * delete: walk, write FIB from the parent, remove RIB node */
     var st;
     /* layout: tree on the left (x 0..330), FIB on the right (x 350..720) */
     function layoutTree(rules) {
@@ -521,7 +531,7 @@
       st.gTree = S.group(svg); st.gFib = S.group(svg);
       S.line(svg, 344, 10, 344, 290, 'svg-line', { style: 'stroke-dasharray:4 4' });
       drawTree(layoutTree(st.eng.rules), null); drawFib(null);
-      out.innerHTML = 'Press Play. Each route change goes to the RIB first, then the FIB rewrites only the array entries that change.';
+      out.innerHTML = 'Press Play. rte_fib_add()/rte_fib_delete() call the DIR24_8 modify callback, which keeps the RIB tree and the arrays in sync and rewrites only the array entries that change.';
       st.phase = -1;
     }
     function startPhase() {
@@ -549,16 +559,19 @@
             (node.parent && node.parent.r ? u32ToIp(node.parent.r.ip) + '/' + node.parent.r.d : '(none: entries become invalid)') + ', whose next hop will refill the freed entries.';
           if (node.parent && node.parent.r) drawTree(T, { node: node, path: path, parent: node.parent });
         }
-      } else if (st.phase === 1) {
-        T = layoutTree(op[0] === 'add' ? rules.concat([{ ip: op[1], d: op[2], nh: op[3] }]) :
-          rules.filter(function (r) { return !(r.ip === op[1] && r.d === op[2]); }));
+      } else if (op[0] === 'add' ? st.phase === 1 : st.phase === 2) {
+        /* RIB step: an add inserts the node BEFORE the arrays are written;
+         * a delete removes it only AFTER modify_fib() succeeded */
+        T = layoutTree(op[0] === 'add' ? rules.concat([{ ip: op[1], d: op[2], nh: op[3] }]) : rules);
         drawTree(T, null);
-        out.innerHTML = (op[0] === 'add' ? 'The RIB node is inserted' : 'The RIB node is removed') + '. The RIB is the single source of truth; now the DIR24_8 modify callback updates the arrays.';
+        out.innerHTML = op[0] === 'add' ?
+          'dir24_8_modify(): rte_rib_insert() adds the node first (for a depth &gt; 24 it checked earlier that a tbl8 group can be reserved, else -ENOSPC). Next, modify_fib() writes the arrays; if that fails, the node is removed again.' :
+          'Only now, after the arrays already point at the parent\'s next hop, rte_rib_remove() deletes the node from the RIB.';
       } else {
         st.diff = op[0] === 'add' ? st.eng.add(op[1], op[2], op[3]) : st.eng.del(op[1], op[2]);
         drawFib(st.diff);
-        out.innerHTML = '<strong>' + opText(op) + '</strong>: ' + CJ.fmt(st.diff.c24) + ' tbl24 and ' + CJ.fmt(st.diff.c8) +
-          ' tbl8 entries rewritten (outlined). Lookups never touch the tree.';
+        out.innerHTML = '<strong>' + opText(op) + '</strong>: modify_fib() rewrote ' + CJ.fmt(st.diff.c24) + ' tbl24 and ' + CJ.fmt(st.diff.c8) +
+          ' tbl8 entries (outlined)' + (op[0] === 'del' ? ' with the parent\'s next hop, while the RIB node still exists' : '') + '. Lookups never touch the tree.';
       }
     }
     var anim = new CJ.Animator({
@@ -649,10 +662,11 @@
       { d: 'udp 10.18.7.7', b: [17, 10, 18, 7, 7] }
     ];
     /* layout */
-    var X = function (l) { return 30 + l * 120; };
+    /* x starts at 56 so the lane chips (drawn 28 px LEFT of a node) fit */
+    var X = function (l) { return 56 + l * 116; };
     var pos = [];
     S.clear(svg);
-    var gEdges = S.group(svg), gNodes = S.group(svg), gLanes = S.group(svg);
+    var gEdges = S.group(svg), gLabels = S.group(svg), gNodes = S.group(svg), gLanes = S.group(svg);
     levels.forEach(function (lv, l) {
       pos[l] = [];
       var n = lv.length;
@@ -660,12 +674,28 @@
       if (l < 5) S.text(svg, X(l) + 60, 18, LEVEL_NAME[l], 'svg-label small center muted');
     });
     S.text(svg, X(5), 18, 'match', 'svg-label small center muted');
+    var placed = [];   /* label boxes already drawn */
     levels.forEach(function (lv, l) {
       lv.forEach(function (node, i) {
-        node.edges.forEach(function (e) {
+        node.edges.forEach(function (e, k) {
           var a = pos[l][i], b = pos[l + 1][e.to];
           S.line(gEdges, a.x + 12, a.y, b.x - 12, b.y, 'svg-line');
-          S.text(gEdges, a.x + 0.38 * (b.x - a.x), a.y + 0.38 * (b.y - a.y) - 4, rangeLabel(e.ranges), 'svg-label small center mono');
+          /* place each label at the first point along its edge where its
+           * box does not overlap a label already placed (greedy), so the
+           * labels of neighbouring edges do not collide; a halo in the
+           * page background keeps them readable where they cross an edge */
+          var txt = rangeLabel(e.ranges), w = txt.length * 7 + 4, best = null;
+          [0.3, 0.5, 0.7, 0.2, 0.4, 0.6, 0.8].some(function (f) {
+            var x = a.x + 12 + f * (b.x - a.x - 24), y = a.y + f * (b.y - a.y) - 5;
+            var box = { x0: x - w / 2, x1: x + w / 2, y0: y - 8, y1: y + 6 };
+            if (!best) best = box;
+            var hit = placed.some(function (q) { return box.x0 < q.x1 && q.x0 < box.x1 && box.y0 < q.y1 && q.y0 < box.y1; });
+            if (!hit) { best = box; return true; }
+            return false;
+          });
+          placed.push(best);
+          S.text(gLabels, (best.x0 + best.x1) / 2, best.y0 + 8, txt, 'svg-label small center mono',
+            { style: 'paint-order:stroke;stroke:var(--surface);stroke-width:4px;stroke-linejoin:round' });
         });
         var isLeaf = l === 5;
         node.el = S.el('circle', { cx: pos[l][i].x, cy: pos[l][i].y, r: 11, 'class': 'svg-box ' + (isLeaf ? 'c2' : 'c7') }, gNodes);
@@ -707,7 +737,7 @@
         if (pi >= PKTS.length) break;
         var p = S.packet(gLanes, pos[0][0].x, pos[0][0].y, 22, 14, ['c1', 'c2', 'c5', 'c4'][j % 4], String(pi + 1));
         st.pk.push({ i: pi, node: 0, el: p, lane: j, off: (j - (L0 - 1) / 2) * 6 });
-        S.moveTo(p, pos[0][0].x - 18, pos[0][0].y + st.pk[st.pk.length - 1].off);
+        S.moveTo(p, pos[0][0].x - 28, pos[0][0].y + st.pk[st.pk.length - 1].off);
       }
       st.level = 0;
       updateOut();
@@ -732,7 +762,7 @@
         var e = node.edges.filter(function (ed) { return ed.ranges.some(function (r) { return byte >= r[0] && byte <= r[1]; }); })[0];
         p.node = e.to; st.trans++;
         var to = pos[l + 1][p.node], from = { x: p.el._x, y: p.el._y };
-        CJ.tween({ from: { x: from.x, y: from.y }, to: { x: to.x - 18, y: to.y + p.off }, duration: 450 / anim.speed,
+        CJ.tween({ from: { x: from.x, y: from.y }, to: { x: to.x - 28, y: to.y + p.off }, duration: 450 / anim.speed,
           onUpdate: function (v) { S.moveTo(p.el, v.x, v.y); } });
         levels[l + 1][p.node].el.classList.add('svg-highlight');
       });

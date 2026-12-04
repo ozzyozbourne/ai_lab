@@ -15,6 +15,10 @@
  *   7. History across ops: four 4 KB chunks compressed independently
  *      (FLUSH_FINAL each) vs as one continued stream (FLUSH_SYNC, then FINAL),
  *      which in the zlib PMD keeps the 32 KB window between ops.
+ *      NOTE: part 7(b) deliberately BREAKS the API contract. rte_comp.h says
+ *      a STATELESS op must use FLUSH_FULL or FLUSH_FINAL. It is done here
+ *      only to measure what history is worth, on this one driver; the real
+ *      API for this is a stateful stream (RTE_COMP_FF_STATEFUL_COMPRESSION).
  *   8. Writes the level-6 output to deflate_l6.bin so an independent
  *      decoder (python zlib, raw DEFLATE, wbits=-15) can check it.
  *
@@ -316,8 +320,13 @@ int main(int argc, char **argv)
 			rte_comp_op_free(op);
 			rte_pktmbuf_free(dst);
 		}
-		/* (b) one stream in four ops: SYNC keeps the history (zlib PMD
-		 * does not call deflateReset after FLUSH_SYNC), FINAL closes it. */
+		/* (b) one stream in four ops: SYNC keeps the history, FINAL closes it.
+		 * CONTRACT VIOLATION, on purpose: rte_comp.h (enum rte_comp_op_type,
+		 * RTE_COMP_OP_STATELESS) requires FLUSH_FULL or FLUSH_FINAL for a
+		 * stateless op. This only "works" because zlib_pmd.c skips
+		 * deflateReset() when flush == SYNC. Do not copy this into real
+		 * code: use RTE_COMP_OP_STATEFUL + rte_compressdev_stream_create()
+		 * on a device advertising RTE_COMP_FF_STATEFUL_COMPRESSION. */
 		for (uint32_t c = 0; c < NCH; c++) {
 			struct rte_comp_op *op = do_op(cx, src, c * CH, CH, joined, woff,
 				c == NCH - 1 ? RTE_COMP_FLUSH_FINAL : RTE_COMP_FLUSH_SYNC);

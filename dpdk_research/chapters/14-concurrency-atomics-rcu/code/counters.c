@@ -17,7 +17,10 @@
  *   - with a "stats reader" on the main lcore that keeps summing all
  *     counters while the workers count (like a telemetry thread polling), and
  *   - with a locked fetch_add instead of load+store (a common mistake: an
- *     atomic RMW on a counter that only one lcore writes).
+ *     atomic RMW on a counter that only one lcore writes), and
+ *   - with some "packet work" (a chain of dependent multiplies) between
+ *     plain increments, to see whether false sharing shows up again once
+ *     the loop is not a tight stream of stores to one address.
  *
  * Each run: every worker does ITERS increments; we time it with the TSC and
  * report cycles per increment (median, min, max of RUNS runs), then the
@@ -68,7 +71,7 @@ enum layout { SHARED, PACKED, PADDED, LCOREVAR, NB_LAYOUTS };
 static const char *lname[NB_LAYOUTS] = {
 	"shared atomic", "packed array", "padded+GUARD", "lcore variable",
 };
-enum inc_kind { INC_PLAIN, INC_LOCKED };
+enum inc_kind { INC_PLAIN, INC_LOCKED, INC_WORK };
 
 /* the experiments, one output row each */
 static const struct row {
@@ -80,12 +83,14 @@ static const struct row {
 	{ PACKED,   INC_PLAIN,  0 }, { PADDED, INC_PLAIN,  0 }, { LCOREVAR, INC_PLAIN,  0 },
 	{ PACKED,   INC_PLAIN,  1 }, { PADDED, INC_PLAIN,  1 }, { LCOREVAR, INC_PLAIN,  1 },
 	{ PACKED,   INC_LOCKED, 0 }, { PADDED, INC_LOCKED, 0 }, { LCOREVAR, INC_LOCKED, 0 },
+	{ PACKED,   INC_WORK,   0 }, { PADDED, INC_WORK,   0 }, { LCOREVAR, INC_WORK,   0 },
 };
 static enum layout cur;
 static enum inc_kind cur_inc;
 static RTE_ATOMIC(int) running;	/* workers still counting */
 static RTE_ATOMIC(int) go;
 static struct __rte_cache_aligned { uint64_t cycles; } wcyc[RTE_MAX_LCORE];
+static struct __rte_cache_aligned { uint64_t v; } wsink[RTE_MAX_LCORE];
 
 /* single-writer increment: load + store, both relaxed, no lock prefix */
 static inline void
@@ -119,6 +124,16 @@ worker(void *arg)
 	} else if (cur_inc == INC_LOCKED) {
 		for (uint64_t i = 0; i < ITERS; i++)	/* lock xadd / lock inc */
 			rte_atomic_fetch_add_explicit(mine, 1, rte_memory_order_relaxed);
+	} else if (cur_inc == INC_WORK) {
+		uint64_t h = id + 1;
+		for (uint64_t i = 0; i < ITERS; i++) {
+			/* stand-in for per-packet work: 8 dependent multiplies */
+			for (int k = 0; k < 8; k++)
+				h = h * 0x9E3779B97F4A7C15ULL + k;
+			__asm__ volatile("" : "+r"(h));	/* keep the work */
+			inc_owned(mine);
+		}
+		wsink[id].v = h;
 	} else {
 		for (uint64_t i = 0; i < ITERS; i++)	/* plain mov; inc; mov */
 			inc_owned(mine);
@@ -201,9 +216,9 @@ main(int argc, char **argv)
 	printf("  lcorevar %p %p  (distance %zu B = RTE_MAX_LCORE_VAR)\n\n",
 	       (void *)RTE_LCORE_VAR_LCORE(1, lv), (void *)RTE_LCORE_VAR_LCORE(2, lv),
 	       (size_t)((char *)RTE_LCORE_VAR_LCORE(2, lv) - (char *)RTE_LCORE_VAR_LCORE(1, lv)));
-	printf("%-15s %-9s %-6s %10s %8s %8s %10s %s\n", "layout", "increment", "poller",
+	printf("%-15s %-10s %-6s %10s %8s %8s %10s %s\n", "layout", "increment", "poller",
 	       "median", "min", "max", "total", "check");
-	printf("%-15s %-9s %-6s %10s %8s %8s\n", "", "", "", "cyc/inc", "cyc/inc", "cyc/inc");
+	printf("%-15s %-10s %-6s %10s %8s %8s\n", "", "", "", "cyc/inc", "cyc/inc", "cyc/inc");
 
 	for (unsigned int ri = 0; ri < RTE_DIM(rows); ri++) {
 		double r[RUNS];
@@ -235,8 +250,9 @@ main(int argc, char **argv)
 			ok &= (total == ITERS * nw);
 		}
 		qsort(r, RUNS, sizeof(r[0]), cmp_d);
-		printf("%-15s %-9s %-6s %10.2f %8.2f %8.2f %10" PRIu64 " %s\n", lname[cur],
-		       (cur == SHARED || cur_inc == INC_LOCKED) ? "fetch_add" : "ld+st",
+		printf("%-15s %-10s %-6s %10.2f %8.2f %8.2f %10" PRIu64 " %s\n", lname[cur],
+		       (cur == SHARED || cur_inc == INC_LOCKED) ? "fetch_add" :
+		       cur_inc == INC_WORK ? "work+ld+st" : "ld+st",
 		       rows[ri].poll ? "yes" : "no",
 		       r[RUNS / 2], r[0], r[RUNS - 1], total, ok ? "ok" : "WRONG");
 		(void)polls;

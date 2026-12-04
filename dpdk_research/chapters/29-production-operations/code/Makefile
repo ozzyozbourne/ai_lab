@@ -2,11 +2,15 @@
 # Chapter 29 - Running DPDK in production. Static link against libdpdk.
 #   make            build everything
 #   make fuzz       only the sanitizer-built fuzz drivers
+#   make EXTRA_CFLAGS="-O1 -Werror -fsanitize=address"   add flags (CI); do NOT
+#                   pass CFLAGS=... on the command line: that would REPLACE the
+#                   CFLAGS below and drop the pkg-config DPDK include paths.
 PKGCONF ?= pkg-config
-CC      ?= gcc
+# plain '=' (not '?='): make's built-in default CC=cc would win over '?='
+CC      = gcc
 DPDK_CFLAGS := $(shell $(PKGCONF) --cflags libdpdk)
 DPDK_LDLIBS := $(shell $(PKGCONF) --libs --static libdpdk)
-CFLAGS  += -O2 -g -Wall $(DPDK_CFLAGS)
+CFLAGS  += -O2 -g -Wall $(DPDK_CFLAGS) $(EXTRA_CFLAGS)
 LDLIBS  += $(DPDK_LDLIBS)
 SAN     := -g -O1 -Wall -fsanitize=address,undefined -fno-omit-frame-pointer
 

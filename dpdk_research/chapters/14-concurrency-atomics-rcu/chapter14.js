@@ -12,11 +12,14 @@
       MP: { relaxed: 0, relacq: 0 },
       SB: { relaxed: 150288, relacq: 176609, fence: 0 } },
     counters: [            /* cycles per increment, median of 5, 3 workers */
-      { id: 'shared-fa',  label: 'shared atomic, fetch_add',     v: 165.29 },
-      { id: 'packed-fa',  label: 'packed array, fetch_add',      v: 236.32 },
-      { id: 'padded-fa',  label: 'padded + guard, fetch_add',    v: 12.81 },
-      { id: 'lv-fa',      label: 'lcore variable, fetch_add',    v: 12.81 },
-      { id: 'packed-ls',  label: 'packed array, load+store',     v: 0.74 },
+      { id: 'shared-fa',  label: 'shared atomic, fetch_add',     v: 201.09 },
+      { id: 'packed-fa',  label: 'packed array, fetch_add',      v: 186.87 },
+      { id: 'padded-fa',  label: 'padded + guard, fetch_add',    v: 12.72 },
+      { id: 'lv-fa',      label: 'lcore variable, fetch_add',    v: 12.75 },
+      { id: 'packed-wk',  label: 'packed array, work+load+store',  v: 32.36 },
+      { id: 'padded-wk',  label: 'padded + guard, work+load+store', v: 22.80 },
+      { id: 'lv-wk',      label: 'lcore variable, work+load+store', v: 22.64 },
+      { id: 'packed-ls',  label: 'packed array, load+store',     v: 0.75 },
       { id: 'padded-ls',  label: 'padded + guard, load+store',   v: 0.71 },
       { id: 'lv-ls',      label: 'lcore variable, load+store',   v: 0.71 }
     ]
@@ -320,12 +323,13 @@
         var r = st.core[i];
         r.timer -= dt;
         if (r.state === 'think' && r.timer <= 0) {
-          if (st.sn & 1) { r.state = 'spinodd'; }
-          else { r.state = 'read'; r.begin = st.sn; r.timer = 0.45; }
-        } else if (r.state === 'spinodd') {
-          if (!(st.sn & 1)) { r.state = 'read'; r.begin = st.sn; r.timer = 0.45; }
+          /* rte_seqlock_read_begin() is one acquire load: it never waits,
+             even if sn is odd; the odd value is caught by read_retry(). */
+          r.state = 'read'; r.begin = st.sn; r.timer = 0.45;
         } else if (r.state === 'read' && r.timer <= 0) {
-          if (st.sn !== r.begin) { r.retries++; r.state = 'think'; r.timer = 0.05; r.flash = 0.5; st.flashT = 0.6; }
+          if ((r.begin & 1) || st.sn !== r.begin) {
+            r.why = (r.begin & 1) ? 'begin sn was odd' : 'sn changed';
+            r.retries++; r.state = 'think'; r.timer = 0.05; r.flash = 0.7; st.flashT = 0.6; }
           else { r.reads++; r.state = 'think'; r.timer = 0.15 + Math.random() * 0.3; }
         }
         r.flash = Math.max(0, (r.flash || 0) - dt);
@@ -334,18 +338,31 @@
 
     function render() {
       S.clear(st.wires); S.clear(st.nodes);
-      var col = { think: 'c7', wait: 'c4', cs: 'c2', read: 'c1', spinodd: 'c4' };
+      var col = { think: 'c7', wait: 'c4', cs: 'c2', read: 'c1' };
+      /* path from a core to the protected data that does not cross the
+         core's two status labels (they sit right of the circle) */
+      /* a waiter/reader polling the lock word: leave the circle on the side
+         away from the core's labels */
+      function pollPath(i) {
+        if (cy[i] < 100) return 'M78,' + (cy[i] + 20) + ' L288,140';
+        if (cy[i] > 180) return 'M78,' + (cy[i] - 20) + ' L288,140';
+        return 'M78,' + (cy[i] + 20) + ' L288,160';
+      }
+      function csPath(i) {
+        if (cy[i] < 100) return 'M60,' + (cy[i] - 26) + ' Q 300,0 518,140';
+        return 'M60,' + (cy[i] + 26) + ' Q 400,' + (cy[i] < 180 ? 290 : 280) + ' 518,140';
+      }
       st.core.forEach(function (c, i) {
         var el = st.coreEl[i];
         el.circ.setAttribute('class', 'svg-box ' + (col[c.state] || 'c1'));
         if (kind === 'seq') {
           el.s1.textContent = i === 0 ? (c.state === 'cs' ? 'writer: writing (sn odd)' : 'writer: idle')
-            : (c.state === 'read' ? 'reader: copying (begin sn=' + c.begin + ')' : c.state === 'spinodd' ? 'reader: sn odd, waits' : (c.flash > 0 ? 'reader: sn changed, RETRY' : 'reader: between reads'));
+            : (c.state === 'read' ? 'reader: copying (begin sn=' + c.begin + ((c.begin & 1) ? ', odd: copy is doomed)' : ')') : (c.flash > 0 ? 'reader: RETRY (' + c.why + ')' : 'reader: between reads'));
           el.s2.textContent = i === 0 ? 'writes ' + c.acq : 'ok ' + c.reads + '  retries ' + c.retries;
-          if (i > 0 && (c.state === 'read' || c.state === 'spinodd'))
-            S.path(st.wires, 'M88,' + cy[i] + ' L288,140', 'svg-arrow c1 dashed flow');
+          if (i > 0 && c.state === 'read')
+            S.path(st.wires, pollPath(i), 'svg-arrow c1 dashed flow');
           if (i === 0 && c.state === 'cs')
-            S.path(st.wires, 'M88,' + cy[i] + ' Q 400,30 518,140', 'svg-arrow c2');
+            S.path(st.wires, csPath(i), 'svg-arrow c2');
           return;
         }
         el.s1.textContent = { think: 'outside', wait: 'waiting (spinning)', cs: 'HOLDS the lock' }[c.state];
@@ -354,10 +371,10 @@
           if (kind === 'mcs') {
             S.path(st.wires, 'M88,' + (cy[i] + 18) + ' L' + 198 + ',' + (cy[i] + 18), 'svg-arrow c3 dashed flow');
           } else {
-            S.path(st.wires, 'M88,' + cy[i] + ' L288,140', 'svg-arrow c4 dashed flow');
+            S.path(st.wires, pollPath(i), 'svg-arrow c4 dashed flow');
           }
         }
-        if (c.state === 'cs') S.path(st.wires, 'M88,' + cy[i] + ' Q 400,' + (cy[i] < 140 ? 30 : 250) + ' 518,140', 'svg-arrow c2');
+        if (c.state === 'cs') S.path(st.wires, csPath(i), 'svg-arrow c2');
       });
       if (kind === 'mcs') {   /* queue nodes (holder first) and links */
         st.queue.forEach(function (ci) {
@@ -636,10 +653,10 @@
       S.text(svg, 340, 236, 'line transfers so far: ' + st.transfers + '   (increments: ' + (st.cnt[0] + st.cnt[1]) + ')', 'svg-label small center bold');
       var key = (layoutMode === 'packed' ? 'packed' : 'padded') + '-' + inc;
       var m = MEASURED.counters.filter(function (r) { return r.id === key; })[0];
-      out.innerHTML = 'Measured by counters.c on this VM (3 workers, median of 5): <strong>' + m.label + ' = ' + m.v +
+      out.innerHTML = 'Measured by counters.c on this VM (3 workers, median of 5, TSC cycles): <strong>' + m.label + ' = ' + m.v +
         ' cycles/increment</strong>. ' + (inc === 'fa'
           ? (layoutMode === 'packed' ? 'Every locked add needs the line in M, so it ping-pongs.' : 'Each core keeps its own line in M: no traffic.')
-          : 'Here plain stores were as cheap in the packed layout as in the padded one: the store buffer absorbs repeated stores to one address (the likely reason; the measurement only shows that it is cheap on this CPU). Locked RMWs cannot hide this way.');
+          : 'In a tight loop plain stores were as cheap in the packed layout as in the padded one; the likely reason is that store forwarding / memory renaming and the store buffer hide the line transfers (the measurement only shows that it is cheap on this CPU). Add some work between increments (the work+load+store bars) and the packed layout is about 40% slower again. Locked RMWs cannot hide this way.');
       bars.querySelectorAll('.bar-row').forEach(function (r) { r.classList.toggle('sel', r.getAttribute('data-id') === key); });
     }
 

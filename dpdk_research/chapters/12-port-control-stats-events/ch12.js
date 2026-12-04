@@ -10,6 +10,10 @@
   var S = CourseJS.svg;
   function $(id) { return document.getElementById(id); }
   function esc(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+  /* Measured numbers: generated from code/expected_output.txt by
+   * tools/sync_output.py into ch12-data.js (loaded before this file). */
+  var M = (window.CH12_DATA && window.CH12_DATA.fmt) || {};
+  function m(k) { return M[k] !== undefined ? M[k] : '?'; }
 
   /* ==================================================================
    * 1. Callback chain inside rte_eth_rx_burst / rte_eth_tx_burst
@@ -80,8 +84,8 @@
           run: function () { place(60, 100); } },
         { caption: 'The app calls tx_burst on port 1. T runs before the PMD and computes now - t0 for each packet.',
           predict: { question: 'W = 2000 cycles per packet, burst of 32. Roughly what latency does T report per packet?', options: ['about 2,000 cycles', 'about 33,000 cycles (half the burst)', 'about 64,000 cycles (the whole burst)'], answer: 2,
-            explain: 'T runs only when the whole burst is handed to tx_burst, so every packet waited for all 32 packets of work: measured median 67,436 cycles = 2000 x 32 + ~2,200 overhead.' },
-          run: function () { place(305, 155); hl(bT, true); lat.textContent = 'latency = now - t0  (67,436 cycles measured)'; } },
+            explain: 'T runs only when the whole burst is handed to tx_burst, so every packet waited for all 32 packets of work: measured median ' + m('lat_w2000') + ' cycles, close to 2000 x 32 = 64,000 plus the ' + m('lat_w0') + '-cycle overhead of the no-work row.' },
+          run: function () { place(305, 155); hl(bT, true); lat.textContent = 'latency = now - t0  (' + m('lat_w2000') + ' cycles measured)'; } },
         { caption: 'The PMD sends what T returned. A callback may also drop packets: free some and return a smaller n.',
           run: function () { place(470, 155); } }
       ]
@@ -168,7 +172,9 @@
               addLog('<b>' + t.kind + '</b> callback ran in <b>' + thr + '</b>; lcores 1 and 2 kept polling.');
             }
           }
-          if (t.x > 620) {
+          /* once its callback has run, the token is consumed: removing it
+           * keeps it from sliding over the on_event(...) label */
+          if (t.x > 620 || (t.ran && t.lane === 2)) {
             t.done = true;
             t.el.remove();
           } else {
@@ -191,10 +197,10 @@
    *    ("probed") or from the PMD's eth_dev_ops table ("source").
    * ================================================================ */
   var PMD = {
-    tap:  { name: 'net_tap', qStart: true, deferredHonoured: false, deferredSetup: true, runtimeCapa: false, mtu: 'OK', reta: '-ENOTSUP', mac: 'OK', outage: '214.5 us median (tap, stop+configure+setup+start)', stateWrite: true },
+    tap:  { name: 'net_tap', qStart: true, deferredHonoured: false, deferredSetup: true, runtimeCapa: false, mtu: 'OK', reta: '-ENOTSUP', mac: 'OK', outage: m('tap_restart_us') + ' us median (tap, stop+configure+setup+start)', stateWrite: true },
     pcap: { name: 'net_pcap', qStart: true, deferredHonoured: false, deferredSetup: true, runtimeCapa: false, mtu: '-ENOTSUP', reta: '-ENOTSUP', mac: '-ENOTSUP', src: true, outage: 'not measured', stateWrite: true },
-    null: { name: 'net_null', qStart: false, deferredHonoured: false, deferredSetup: false, runtimeCapa: false, mtu: 'OK', reta: 'OK', mac: 'OK', outage: '10.4 us median (null)', stateWrite: true },
-    ring: { name: 'net_ring', qStart: false, deferredHonoured: false, deferredSetup: false, runtimeCapa: false, mtu: '-ENOTSUP', reta: '-ENOTSUP', mac: '-ENOTSUP', outage: 'not measured', stateWrite: false },
+    null: { name: 'net_null', qStart: false, deferredHonoured: false, deferredSetup: false, runtimeCapa: false, mtu: 'OK', reta: 'OK', mac: 'OK', outage: m('null_restart_us') + ' us median (null)', stateWrite: true },
+    ring: { name: 'net_ring', qStart: false, deferredHonoured: false, deferredSetup: false, runtimeCapa: false, mtu: '-ENOTSUP', reta: '-ENOTSUP', mac: '-ENOTSUP', outage: 'not measured', stateWrite: false, preassigned: true },
     fs:   { name: 'net_failsafe (over net_tap)', qStart: true, deferredHonoured: true, deferredSetup: true, runtimeCapa: true, mtu: 'OK', reta: '-ENOTSUP', mac: 'OK', src: true, outage: 'not measured', stateWrite: true }
   };
   function qExplorer() {
@@ -243,7 +249,9 @@
         return ['OK', 'Port configured with 2 RX and 2 TX queues. Every queue must be set up again after configure.', function () { st.port = 1; st.q.forEach(function (x) { x.setup = false; x.def = false; }); }];
       case 'setup0':
         if (st.port === 0) return ['(crash or -EINVAL)', 'Queue setup before configure: on net_null it crashes (ch08 lifecycle_rules), on net_tap it returns -EINVAL. Always configure first.'];
-        if (started) return ['-EBUSY', 'q0 is started and the PMD lacks RUNTIME_RX_QUEUE_SETUP for a started queue.'];
+        if (started) return ['-EBUSY', p.runtimeCapa ?
+          'This PMD advertises RUNTIME_RX_QUEUE_SETUP, but runtime setup is allowed only on a STOPPED queue, and q0 is started. Stop q0 first.' :
+          'The port is started and dev_capa lacks RUNTIME_RX_QUEUE_SETUP ("(none)"): no queue can be set up until the port is stopped.'];
         return ['OK', 'q0 set up.', function () { st.q[0].setup = true; }];
       case 'setup1def':
         if (st.port === 0) return ['(crash or -EINVAL)', 'Configure first.'];
@@ -259,11 +267,13 @@
       case 'qstart':
       case 'qstop':
         if (!started) return ['-EINVAL', '"Port N must be started before start any queue": queue start/stop only on a started port.'];
-        if (!q1.setup) return ['-EINVAL', '"Queue 1 has not been setup".'];
-        if (!p.qStart) return ['-ENOTSUP', 'The PMD has no rx_queue_start/stop op.'];
+        if (!q1.setup && !p.preassigned) return ['-EINVAL', '"Queue 1 has not been setup".'];
+        if (!p.qStart) return ['-ENOTSUP', 'The PMD has no rx_queue_start/stop op.' + (!q1.setup && p.preassigned ?
+          ' (q1 was never set up, but net_ring pre-assigns its queue pointers at probe, so ethdev\'s "has not been setup" check passes and the call reaches the missing op: measured -ENOTSUP.)' : '')];
         if (api === 'qstart') return ['OK', 'q1 STARTED. On tap/pcap this only flips the state the app reads; backlog that queued meanwhile is delivered now (stale frames).', function () { q1.s = 1; }];
-        return ['OK', 'q1 STOPPED. On tap/pcap this is bookkeeping only: rx_burst on q1 still returns packets (probed: 124). Stop polling it first.', function () { q1.s = 0; }];
+        return ['OK', 'q1 STOPPED. On tap/pcap this is bookkeeping only: rx_burst on q1 still returns packets (probed: ' + m('q1_stale') + '). Stop polling it first.', function () { q1.s = 0; }];
       case 'setup1rt':
+        if (st.port === 0) return ['(crash or -EINVAL)', 'Queue setup before configure: configure the port first.'];
         if (!started) return ['OK', 'Port not started: ordinary queue setup.', function () { q1.setup = true; q1.def = false; }];
         if (!p.runtimeCapa) return ['-EBUSY', 'dev_capa lacks RUNTIME_RX_QUEUE_SETUP (printed with rte_eth_dev_capability_name: "(none)").'];
         if (q1.s) return ['-EBUSY', 'Capability present, but the queue must be stopped first.'];
@@ -382,7 +392,7 @@
     function updNote() {
       var mode = modeSel.value, s = '';
       if (cable.checked) {
-        s = lscKind.value === 'tap' ? 'member 0 is down, but net_tap raises no LSC: the bond keeps it active and loses its share'
+        s = lscKind.value === 'tap' ? 'net_tap raises no LSC: the bond keeps member 0 active and tx_burst refuses its share'
                                     : 'member 0 raised LSC (or was polled): the bond removed it from the active list';
       } else s = { rr: 'round-robin: packet k -> member k % 2', ab: 'active-backup: only the primary transmits', bc: 'broadcast: every packet on every member (refcnt++)',
                   l2: 'L2: one MAC pair -> one hash -> one member (all 16 flows!)', l23: 'L23: MACs ^ IPs: the 16 src IPs split 8/8',
@@ -418,7 +428,8 @@
           else {
             if (linkUp(p.m)) { cnt[p.m]++; } else { cnt[2]++; }
             p.g.remove();
-            c0.textContent = cnt[0] + (cnt[2] && cable.checked ? ' (+' + cnt[2] + ' lost)' : '');
+            c0.textContent = cnt[0];
+            if (cable.checked && cnt[2]) x0.textContent = 'cable pulled: ' + cnt[2] + ' refused (back to app)';
             c1.textContent = cnt[1];
             return false;
           }
@@ -449,23 +460,23 @@
     healthy: { label: 'healthy', ctr: { rx: 'up', nombuf: 'flat', imissed: 'flat', oerr: 'flat', drops: 'flat', inuse: 'steady', link: 'UP' },
       sig: 'All drop counters flat, in_use steady at "RX rings + in flight".', rec: [] },
     pool_dry: { label: 'pool dry', ctr: { rx: 'flat', nombuf: 'up', imissed: 'flat*', oerr: 'flat', drops: 'flat', inuse: 'max', link: 'UP' },
-      sig: 'ipackets stops, rx_nombuf climbs once per poll, in_use = pool size (measured: 255 received, rx_nombuf 193, in_use 255). With pcap infinite_rx the PMD returns 0 and counts NOTHING. *on a NIC the RX ring then fills and imissed climbs too.',
-      rec: ['Find who holds mbufs: compare rte_mempool_in_use_count() with what you expect', 'Free them (here: the app releases its 255 held mbufs)', 'RX resumes on the next poll: 640 received in 20 polls, rx_nombuf stops growing', 'Fix the cause: size the pool for RX rings + TX rings + app rings + caches + in-flight'] },
+      sig: 'ipackets stops, rx_nombuf climbs once per poll, in_use = pool size (measured: ' + m('pool_recv') + ' received, rx_nombuf ' + m('pool_nombuf') + ', in_use ' + m('pool_inuse') + '). With pcap infinite_rx the PMD returns 0 and counts NOTHING. *on a NIC the RX ring then fills and imissed climbs too.',
+      rec: ['Find who holds mbufs: compare rte_mempool_in_use_count() with what you expect', 'Free them (here: the app releases its ' + m('pool_inuse') + ' held mbufs)', 'RX resumes on the next poll: ' + m('pool_after') + ' received in 20 polls, rx_nombuf stops growing', 'Fix the cause: size the pool for RX rings + TX rings + app rings + caches + in-flight'] },
     tx_drop: { label: 'TX full: drop', ctr: { rx: 'up', nombuf: 'flat', imissed: 'flat', oerr: 'flat**', drops: 'up', inuse: 'steady', link: 'UP' },
-      sig: 'tx_burst returns less than asked; the app frees the rest. Measured: 4,793,005 app drops, oerrors 0 (net_ring does not count them; no PMD counts what tx_burst refused). The fast port still sent 5,173,376.',
+      sig: 'tx_burst returns less than asked; the app frees the rest. Measured: ' + m('drop_app') + ' app drops, oerrors ' + m('drop_oerr') + ' (net_ring does not count them; no PMD counts what tx_burst refused). The fast port still sent ' + m('drop_fast') + '.',
       rec: ['Count your own TX drops: the PMD will not', 'Decide the policy per traffic class', 'Fix capacity: faster consumer, more TX queues, bigger rings'] },
     tx_retry: { label: 'TX full: retry', ctr: { rx: 'slow', nombuf: 'flat', imissed: 'up*', oerr: 'flat', drops: 'flat', inuse: 'steady', link: 'UP' },
-      sig: 'No loss, but the lcore spins in the retry loop: the FAST port fell from 5,173,376 to 131,840 packets, exactly the slow port\'s rate. Head-of-line blocking. *its RX input backs up -> imissed on a NIC.',
-      rec: ['Bound the retry (a few attempts or a time budget)', 'Then drop or buffer per destination, never block the shared loop', 'Measure loops/stalls: 4,120 loops vs 37,932,567 stalls here'] },
+      sig: 'No loss, but the lcore spins in the retry loop: the FAST port fell from ' + m('drop_fast') + ' (drop policy) to ' + m('retry_fast') + ' packets, exactly the slow port\'s rate. Head-of-line blocking. *its RX input backs up -> imissed on a NIC.',
+      rec: ['Bound the retry (a few attempts or a time budget)', 'Then drop or buffer per destination, never block the shared loop', 'Measure loops/stalls: ' + m('retry_loops') + ' loops vs ' + m('retry_stalls') + ' stalls here'] },
     tx_bp: { label: 'TX full: back-pressure', ctr: { rx: 'slow', nombuf: 'flat', imissed: 'up*', oerr: 'flat', drops: 'flat', inuse: 'steady', link: 'UP' },
-      sig: 'Hold the unsent burst and stop taking new input for that path. Slow port 79,962, fast port 5,104,992, no app drops. The loss moves upstream: *the NIC RX ring fills and imissed climbs.',
+      sig: 'Hold the unsent burst and stop taking new input for that path. Slow port ' + m('bp_slow') + ', fast port ' + m('bp_fast') + ', no app drops. The loss moves upstream: *the NIC RX ring fills and imissed climbs.',
       rec: ['Keep per-destination pending buffers (like rte_eth_tx_buffer)', 'Let RX drop at the NIC (imissed) instead of blocking every port', 'Alert on imissed, it is now your congestion signal'] },
     link_flap: { label: 'link flap', ctr: { rx: 'flat', nombuf: 'flat', imissed: 'flat', oerr: 'up', drops: 'flat', inuse: 'steady', link: 'DOWN' },
-      sig: 'Link DOWN seen by polling 0 ms after `ip link set down`; oerrors +1,584 while down; zero LSC callbacks on net_tap (it never raises them).',
+      sig: 'Link DOWN seen by polling ' + m('flap_detect_ms') + ' ms after `ip link set down`; oerrors +' + m('flap_oerr') + ' while down; zero LSC callbacks on net_tap (it never raises them).',
       rec: ['Detect: LSC callback where the PMD raises it, else poll rte_eth_link_get_nowait() (alarm every 50 ms)', 'Stop sending to the dead port (or let bonding/failsafe fail over)', 'On UP: resume; counters show the outage window'] },
     reset: { label: 'reset (INTR_RESET)', ctr: { rx: 'flat', nombuf: 'flat', imissed: 'flat', oerr: 'flat', drops: 'flat', inuse: 'steady', link: 'DOWN' },
       sig: 'The PMD raises RTE_ETH_EVENT_INTR_RESET (passive mode). The callback only sets a flag. Configure while started -> -EBUSY.',
-      rec: ['Callback: set reset_pending, return', 'Control thread: pause the data path and WAIT for the ack', 'rte_eth_dev_stop()', 'rte_eth_dev_reset() (-ENOTSUP on every vdev here: fallback close + rte_dev_remove + rte_dev_probe)', 'configure + queue setup + start (all queues: reset forgets them)', 'Resume the data path: measured outage 0.140 ms, 5.85 M pkts in the next 50 ms'] }
+      rec: ['Callback: set reset_pending, return', 'Control thread: pause the data path and WAIT for the ack', 'rte_eth_dev_stop()', 'rte_eth_dev_reset() (-ENOTSUP on every vdev here: fallback close + rte_dev_remove + rte_dev_probe)', 'configure + queue setup + start (all queues: reset forgets them)', 'Resume the data path: measured outage ' + m('reset_ms') + ' ms, ' + m('reset_pkts_M') + ' pkts in the next 50 ms'] }
   };
   function failBoard() {
     var root = $('w-fail');

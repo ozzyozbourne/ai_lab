@@ -400,7 +400,10 @@
             else if (a.type === 'jump') { group = a.group; hops++; continue outer; }
           }
         }
-        break; /* no terminating rule matched in this group: a miss */
+        break; /* no terminating rule matched in this group: a miss.
+                  SIMPLIFICATION: a miss in group 1 (after a JUMP) is
+                  undefined / device-specific in rte_flow (flow_offload.rst,
+                  Action: JUMP); this model treats it like a group-0 miss. */
       }
       steps.push({ group: group, rule: null });
       if (isoBox.checked) return { steps: steps, fate: 'drop', miss: true, mark: mark };
@@ -456,7 +459,9 @@
       var text = [];
       res.steps.forEach(function (s) {
         pts.push(s.group === 0 ? [245, 62] : [245, 182]);
-        text.push(s.rule === null ? 'g' + s.group + ': no rule matched' : 'g' + s.group + ': rule #' + s.rule);
+        text.push(s.rule === null ?
+          'g' + s.group + ': no rule matched' + (s.group > 0 ? ' (miss after JUMP: undefined in rte_flow, this model uses the port default)' : '') :
+          'g' + s.group + ': rule #' + s.rule);
       });
       if (res.miss && !isoBox.checked) pts.push([455, 125]);
       if (res.miss && isoBox.checked) pts.push([455, 125]);

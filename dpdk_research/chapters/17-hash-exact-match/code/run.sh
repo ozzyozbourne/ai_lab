@@ -17,6 +17,7 @@ cleanup() {
 	kill $(jobs -p) 2>/dev/null
 	rm -rf /var/run/dpdk/ch17-* /run/dpdk/ch17-*
 	rm -f /dev/hugepages/ch17-*map_* 2>/dev/null
+	rm -f flows.pcap
 }
 trap cleanup EXIT INT TERM
 

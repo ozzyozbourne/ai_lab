@@ -140,7 +140,7 @@ main(int argc, char **argv)
 	/* ---- application side: where and whether it runs ---- */
 	ret = rte_service_map_lcore_set(svc_id, svc_lcore, 1);
 	printf("map service %u -> lcore %u: %d\n", svc_id, svc_lcore, ret);
-	rte_service_set_stats_enable(svc_id, 1);   /* needed for the cycle counter */
+	rte_service_set_stats_enable(svc_id, 1);   /* needed for every service counter read below */
 	/* rte_eal_init() already called rte_service_start_with_defaults(),
 	 * which started every -S lcore, so this normally says -EALREADY. */
 	ret = rte_service_lcore_start(svc_lcore);

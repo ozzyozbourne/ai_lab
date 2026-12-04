@@ -7,7 +7,9 @@
  *         headers + an INDIRECT mbuf pointing at a slice of the original
  *         payload (zero copy), so the original's refcnt goes up.
  * Part 2  rte_gro_reassemble_burst() (lightweight mode): the segments, given
- *         in a shuffled order inside one burst, are merged back into one packet.
+ *         in a shuffled order inside one burst: in order they merge back into one
+ *         packet; shuffled, into fewer packets (each segment merges with
+ *         at most one neighbour already in the table).
  * Part 3  heavyweight mode: a GRO context that keeps packets across calls,
  *         a flow with a missing segment, rte_gro_get_pkt_count() and
  *         rte_gro_timeout_flush().
@@ -41,6 +43,8 @@ static struct rte_mbuf *
 make_tcp(uint16_t payload, uint32_t seq, uint16_t sport, uint8_t tcp_flags)
 {
 	struct rte_mbuf *m = rte_pktmbuf_alloc(direct);
+	if (m == NULL)
+		rte_exit(EXIT_FAILURE, "alloc: %s\n", rte_strerror(rte_errno));
 	char *p = rte_pktmbuf_append(m, HDRS + payload);
 	if (p == NULL)
 		rte_exit(EXIT_FAILURE, "append\n");

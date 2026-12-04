@@ -66,6 +66,8 @@ main(int argc, char **argv)
 	printf("Rx+Tx rings %u + %u lcores x cache %d + %u lcores x burst %d = %u objects\n",
 	       rings, nl, CACHE, nl, BURST, need);
 	held = malloc(sizeof(void *) * (rings + hands));
+	if (held == NULL)
+		rte_exit(EXIT_FAILURE, "malloc failed\n");
 
 	for (t = 0; t < 2; t++) {
 		unsigned int full = 0;
@@ -94,7 +96,8 @@ main(int argc, char **argv)
 		}
 		printf(" | full caches %u/%u -> %s\n", full, nl,
 		       full == nl ? "worst case fits" : "TOO SMALL: some lcore would fail a get");
-		/* hand the objects back; caches are flushed when the pool is freed */
+		/* hand the objects back; freeing the pool discards the cached
+		 * pointers along with the memory (it does not flush caches) */
 		rte_mempool_generic_put(mp, held, rings + hands, NULL);
 		rte_mempool_free(mp);
 	}

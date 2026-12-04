@@ -2,66 +2,66 @@
 window.CH24_PERF = [
  {
   "label": "split: defaults (in_order)",
-  "med": 4.53,
-  "min": 4.4,
-  "max": 5.3,
+  "med": 4.41,
+  "min": 4.24,
+  "max": 4.47,
   "c": "c1"
  },
  {
   "label": "split: in_order=0",
-  "med": 4.4,
-  "min": 3.88,
-  "max": 5.4,
+  "med": 4.17,
+  "min": 3.68,
+  "max": 4.66,
   "c": "c1"
  },
  {
   "label": "split: vectorized=1",
-  "med": 6.81,
-  "min": 4.36,
-  "max": 7.95,
+  "med": 5.02,
+  "min": 4.57,
+  "max": 5.52,
   "c": "c1"
  },
  {
   "label": "split: vectorized=1, simd 64",
-  "med": 2.66,
-  "min": 2.25,
-  "max": 3.22,
+  "med": 4.95,
+  "min": 4.75,
+  "max": 5.27,
   "c": "c1"
  },
  {
   "label": "packed: defaults",
-  "med": 4.49,
-  "min": 4.11,
-  "max": 6.52,
+  "med": 11.11,
+  "min": 7.78,
+  "max": 12.91,
   "c": "c5"
  },
  {
   "label": "packed: vectorized=1 (AVX-512)",
-  "med": 9.68,
-  "min": 9.33,
-  "max": 13.38,
+  "med": 13.41,
+  "min": 13.31,
+  "max": 13.48,
   "c": "c5"
  },
  {
   "label": "packed: vectorized=1, simd 256",
-  "med": 4.79,
-  "min": 3.7,
-  "max": 9.44,
+  "med": 12.94,
+  "min": 9.18,
+  "max": 13.18,
   "c": "c5"
  },
  {
   "label": "memif: zero-copy=no",
-  "med": 25.02,
-  "min": 19.45,
-  "max": 30.46,
+  "med": 20.94,
+  "min": 19.19,
+  "max": 26.07,
   "c": "c2"
  },
  {
   "label": "memif: zero-copy=yes",
-  "med": 14.49,
-  "min": 10.87,
-  "max": 15.88,
+  "med": 22.62,
+  "min": 19.44,
+  "max": 23.1,
   "c": "c2"
  }
 ];
-window.CH24_REGION = { gpa: 0x100338000, size: 0x10000000, hva: 0x7fc5d8000000 };
+window.CH24_REGION = { gpa: 0x100338000, size: 0x10000000, hva: 0x7f3684000000 };

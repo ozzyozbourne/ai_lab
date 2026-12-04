@@ -7,7 +7,17 @@
 # secondary several times with different filters and snap lengths. For each
 # phase we take the primary's per-second Rx-pps samples while dumpcap is
 # attached (5 samples, the ones at the edges of the phase are dropped) and
-# print the median, min and max, plus dumpcap's own received/dropped counts.
+# print the median, min and max, plus dumpcap's final counters.
+#
+# Read the last two columns carefully. dumpcap always captures BOTH directions
+# (RTE_PDUMP_FLAG_RXTX, app/dumpcap/main.c), so with --forward-mode=io every
+# forwarded packet passes the pdump RX callback and the pdump TX callback.
+# "seen" is what dumpcap reports as "received": pdump's accepted + filtered
+# counters summed over RX and TX (app/dumpcap/main.c, report_packet_stats()).
+# It counts packets the primary's callbacks examined (about 2x the packets
+# forwarded), NOT packets dumpcap received: with a filter that matches
+# nothing dumpcap receives zero. "dropped" is nombuf + ringfull: copies pdump
+# made (or tried to make) but could not hand over to dumpcap.
 #
 # dumpcap writes to /dev/null here: a full-rate capture to a real file writes
 # ~800 MB/s (we measured 2.4 GB in 3 s) and would fill the disk.
@@ -88,11 +98,11 @@ stop_primary() {
 	rm -rf "/run/dpdk/$PREFIX" /dev/hugepages/"$PREFIX"map_*
 }
 
-echo "frame,phase,median_mpps,min_mpps,max_mpps,samples,dumpcap_received,dumpcap_dropped" > "$CSV"
+echo "frame,phase,median_mpps,min_mpps,max_mpps,samples,pdump_seen_rx_tx,pdump_dropped" > "$CSV"
 hdr() {
 	printf '%-34s %8s %8s %8s %3s %12s %10s\n' "phase (dumpcap filter/snaplen)" \
-		"median" "min" "max" "n" "received" "dropped"
-	printf '%-34s %8s %8s %8s %3s %12s %10s\n' "" "Mpps" "Mpps" "Mpps" "" "by dumpcap" "by pdump"
+		"median" "min" "max" "n" "seen by" "dropped"
+	printf '%-34s %8s %8s %8s %3s %12s %10s\n' "" "Mpps" "Mpps" "Mpps" "" "pdump cbs*" "by pdump"
 }
 
 echo "== A. 60-byte frames: testpmd io, 1 forwarding lcore, dumpcap on lcore 2 =="
@@ -120,4 +130,6 @@ phase "filter matches 100%, -s 64"       "$O" -f 'udp' -s 64
 phase "filter matches 100%, -s 1514"     "$O" -f 'udp' -s 1514
 stop_primary
 echo
+echo "* seen by pdump callbacks = accepted + filtered, RX + TX (dumpcap prints it"
+echo "  as \"received\"). Each forwarded packet is seen twice: once on RX, once on TX."
 echo "(wrote $CSV)"

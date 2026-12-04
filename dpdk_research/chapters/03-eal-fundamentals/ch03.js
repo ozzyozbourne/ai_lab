@@ -183,7 +183,8 @@ CourseJS.ready(function () {
     var svg = root.querySelector('svg');
     var input = $('map-in');
     var presets = ['-l 0-3', "--lcores='0,(1-3)@(1,2)'", '-l 2-3 -R', '-l 1-3 --main-lcore 3',
-                   "--lcores='0@0,(1,2)@(1-3)'", "--lcores='(0-3)@0'", '-l 0-2 -S 2', '-l 0-5', '-c 0x6'];
+                   "--lcores='0@0,(1,2)@(1-3)'", "--lcores='(0-3)@0'", '-l 0-2 -S 2', "--lcores='0,1@3'", '-l 0-5', '-c 0x6',
+                   "--lcores='0-1@2'", "--lcores='0,(1-3)@(1,2)' -R", "--lcores='(0,6)'"];
     presets.forEach(function (p) {
       var b = document.createElement('button');
       b.type = 'button'; b.className = 'btn small'; b.textContent = p;
@@ -191,7 +192,8 @@ CourseJS.ready(function () {
       $('map-presets').appendChild(b);
     });
 
-    /* "0-2,5" or "(1,2)" content -> sorted unique array, or throws */
+    /* Plain list "0-2,5" -> sorted unique array, or throws (the -l path,
+       parsed by rte_argparse's corelist type). */
     function parseSet(s) {
       var out = [];
       s.split(',').forEach(function (part) {
@@ -199,44 +201,90 @@ CourseJS.ready(function () {
         var m = /^(\d+)(?:-(\d+))?$/.exec(part);
         if (!m) throw new Error('cannot parse "' + part + '"');
         var a = +m[1], b = m[2] != null ? +m[2] : a;
-        if (b < a) throw new Error('range "' + part + '" goes backwards');
-        for (var k = a; k <= b; k++) if (out.indexOf(k) < 0) out.push(k);
+        for (var k = Math.min(a, b); k <= Math.max(a, b); k++) if (out.indexOf(k) < 0) out.push(k);
       });
       return out.sort(function (x, y) { return x - y; });
     }
-    function splitTop(s) {          /* split on commas outside parentheses */
-      var parts = [], depth = 0, cur = '';
-      for (var i = 0; i < s.length; i++) {
-        var c = s[i];
-        if (c === '(') depth++;
-        if (c === ')') depth--;
-        if (c === ',' && depth === 0) { parts.push(cur); cur = ''; } else cur += c;
+    function isDigit(c) { return c >= '0' && c <= '9'; }
+    function isBlank(c) { return c === ' ' || c === '\t'; }
+    /* Port of eal_parse_set() (lib/eal/common/eal_common_options.c): parse a
+       number, a range or a "(...)" group starting at s[i]. Returns
+       {set: [...], end: index} or null on a syntax error. Note the rule that
+       trips people up: a bare range must be followed by ',' or the end, so
+       "0-1@2" is invalid (write "(0-1)@2"). */
+    function parseSetC(s, i) {
+      var set = [], j, a, b, min;
+      function num() { var k = j; while (j < s.length && isDigit(s[j])) j++; return k === j ? null : +s.slice(k, j); }
+      function add(x, y) { for (var k = Math.min(x, y); k <= Math.max(x, y); k++) if (set.indexOf(k) < 0) set.push(k); }
+      j = i;
+      while (j < s.length && isBlank(s[j])) j++;
+      if (j >= s.length || (!isDigit(s[j]) && s[j] !== '(')) return null;
+      if (s[j] !== '(') {
+        a = num(); b = a;
+        while (j < s.length && isBlank(s[j])) j++;
+        if (s[j] === '-') {
+          j++;
+          while (j < s.length && isBlank(s[j])) j++;
+          b = num();
+          if (b == null) return null;
+          while (j < s.length && isBlank(s[j])) j++;
+          if (j < s.length && s[j] !== ',') return null;     /* range: only ',' or end */
+        }
+        if (j < s.length && s[j] !== ',' && s[j] !== '@') return null;
+        add(a, b);
+        return { set: set.sort(function (x, y) { return x - y; }), end: j };
       }
-      parts.push(cur);
-      return parts;
-    }
-    function side(s) {             /* "(1,2)" or "1-3" or "4" */
-      s = s.trim();
-      var grp = s[0] === '(';
-      if (grp) {
-        if (s[s.length - 1] !== ')') throw new Error('missing ")" in "' + s + '"');
-        s = s.slice(1, -1);
+      j++;
+      min = null;
+      for (;;) {
+        while (j < s.length && isBlank(s[j])) j++;
+        a = num();
+        if (a == null) return null;
+        while (j < s.length && isBlank(s[j])) j++;
+        if (s[j] === '-') { if (min != null) return null; min = a; }
+        else if (s[j] === ',' || s[j] === ')') { add(min != null ? min : a, a); min = null; }
+        else return null;
+        if (s[j++] === ')') break;
+        if (j >= s.length) return null;
       }
-      return { set: parseSet(s), group: grp };
+      while (j < s.length && isBlank(s[j])) j++;
+      return { set: set.sort(function (x, y) { return x - y; }), end: j };
     }
-    function parseLcores(str) {     /* -> {lcoreId: [cpus]} */
-      var map = {};
-      splitTop(str).forEach(function (el) {
-        el = el.trim();
-        if (!el) throw new Error('empty element in the lcore list');
-        var at = el.indexOf('@'), left, right;
-        if (at >= 0) { left = side(el.slice(0, at)); right = side(el.slice(at + 1)); }
-        else left = side(el);
-        left.set.forEach(function (lc) {
-          if (map[lc]) throw new Error('lcore ' + lc + ' is given twice');
-          map[lc] = right ? right.set.slice() : (left.group ? left.set.slice() : [lc]);
-        });
-      });
+    /* Port of eal_parse_lcores(): the '@' / '()' syntax. Returns
+       {lcoreId: [cpus]}; pushes EAL's own log lines; throws on failure. */
+    function parseLcores(str, log) {
+      var map = {}, i = 0, start, at, end, left, right, lflags, k;
+      str = str.replace(/^[ \t]+/, '');
+      do {
+        while (i < str.length && isBlank(str[i])) i++;
+        if (i >= str.length) return null;
+        start = i;
+        if (str[i] === '(') { k = str.indexOf(')', i); if (k < 0) return null; i = k + 1; }
+        while (i < str.length && str[i] !== '@' && str[i] !== ',') i++;
+        at = str[i] === '@';
+        lflags = false;
+        if (at) {
+          right = parseSetC(str, i + 1);
+          if (!right) return null;
+          end = right.end;
+        } else {
+          end = i;
+          k = str.slice(start, end).search(/[(-]/);
+          if (k >= 0 && str[start + k] !== '(') lflags = true;   /* "1-3": one CPU each */
+        }
+        if (end < str.length && str[end] !== ',') return null;
+        left = parseSetC(str, start);
+        if (!left) return null;
+        for (k = 0; k < left.set.length; k++) {
+          var lc = left.set[k];
+          if (lc >= MAXL) return null;
+          var cpus = lflags ? [lc] : (at ? right.set : left.set).slice();
+          for (var c = 0; c < cpus.length; c++)
+            if (cpus[c] >= NCPU) { log.push('EAL: core ' + cpus[c] + ' unavailable'); return null; }
+          map[lc] = cpus;                     /* a later element overrides */
+        }
+        i = end + 1;
+      } while (end < str.length);
       return map;
     }
     function tokenize(s) {
@@ -256,11 +304,19 @@ CourseJS.ready(function () {
       }
       return out.join(',');
     }
+    function maskList(mask) {
+      var n = parseInt(mask, 16), list = [];
+      if (!/^(0x)?[0-9a-f]+$/i.test(mask) || isNaN(n) || n <= 0) return null;
+      for (var b = 0; b < 31; b++) if (n & (1 << b)) list.push(b);
+      return list;
+    }
 
+    /* Mirrors eal_parse_args() for the lcore options. Error texts are copied
+       from lib/eal/common/eal_common_options.c (26.11). */
     function analyse(text) {
       var tok = tokenize(text), r = { msgs: [], log: [], lcores: {}, main: null, svc: [], error: null };
-      var lstr = null, mask = null, remap = null, mainOpt = null, svcStr = null;
-      var i, a, v;
+      var lstr = null, mask = null, remap = null, mainOpt = null, svcStr = null, svcMask = null;
+      var i, a;
       function val() { if (a.indexOf('=') > 0) return a.slice(a.indexOf('=') + 1); i++; return tok[i]; }
       for (i = 0; i < tok.length; i++) {
         a = tok[i];
@@ -271,48 +327,84 @@ CourseJS.ready(function () {
         else if (a.indexOf('--remap-lcore-ids=') === 0) remap = +a.split('=')[1];
         else if (a === '--main-lcore' || a.indexOf('--main-lcore=') === 0) mainOpt = val();
         else if (a === '-S' || a === '--service-corelist' || a.indexOf('--service-corelist=') === 0) svcStr = val();
-        else if (a === '-s') { v = val(); r.msgs.push(['warn', '-s is deprecated: use -S with a list of lcores']); svcStr = null; }
+        else if (a === '-s' || a === '--service-coremask' || a.indexOf('--service-coremask=') === 0) svcMask = val();
         else if (/^--?/.test(a)) r.msgs.push(['warn', 'ignored option "' + a + '" (the mapper only knows the lcore options)']);
       }
       try {
-        if (lstr != null && mask != null) throw new Error('give either -l or -c, not both');
-        if (mask != null) {
-          r.msgs.push(['warn', "'-c <coremask>' option is deprecated, and will be removed in a future release. Use '-l <corelist>' instead."]);
-          var n = parseInt(mask, 16), list = [];
-          if (isNaN(n) || n <= 0) throw new Error('bad coremask "' + mask + '"');
-          for (var b = 0; b < 31; b++) if (n & (1 << b)) list.push(b);
-          lstr = list.join(',');
+        var L = r.log, map = {}, ids, k;
+        if (lstr != null && mask != null) throw new Error("Options 'coremask' and 'lcores' can't be used at the same time");
+        if (svcStr != null && svcMask != null) throw new Error("Options 'service-coremask' and 'service-corelist' can't be used at the same time");
+        var manual = lstr != null && (lstr.indexOf('@') >= 0 || lstr.indexOf('(') >= 0);
+        if (manual && remap != null) throw new Error("cannot use '@' or core groupings '()' in lcore list when remapping lcores");
+        if (manual) {
+          map = parseLcores(lstr, L);
+          if (!map) {
+            if (/(^|,)\s*\d+\s*-\s*\d+\s*@/.test(lstr))
+              r.msgs.push(['warn', 'why: a range on the left of @ needs parentheses. for example (0-1)@2, not 0-1@2 (eal_parse_set() accepts only "," or the end after a bare range).']);
+            throw new Error("invalid lcore mapping list: '" + lstr + "'");
+          }
+        } else {
+          var cpus, src;
+          if (mask != null) {
+            L.push("EAL: '-c <coremask>' option is deprecated, and will be removed in a future release");
+            L.push("EAL: \tUse '-l <corelist>' or '--lcores=<corelist>' option instead");
+            r.msgs.push(['warn', '-c is deprecated: use -l with a list of CPUs.']);
+            cpus = maskList(mask);
+            if (!cpus) throw new Error('invalid coremask syntax');
+            src = 'coremask';
+          } else if (lstr != null) {
+            try { cpus = parseSet(lstr); } catch (e) { throw new Error("Error parsing lcore list: '" + lstr + "'"); }
+            src = 'core list';
+          } else {
+            cpus = [];
+            for (k = 0; k < NCPU; k++) cpus.push(k);
+            src = 'affinity auto-detection';
+            r.msgs.push(['warn', 'no -l given: EAL uses every CPU the process may run on, one lcore each (-l 0-3 here)']);
+          }
+          L.push('EAL: Cores selected by ' + src + ': ' + cpustr(cpus));
+          var bad = cpus.filter(function (c) { return c >= NCPU; });
+          if (bad.length) {
+            bad.forEach(function (c) { L.push('EAL: lcore ' + c + ' unavailable'); });
+            throw new Error('invalid coremask or core-list parameter, please check specified cores are part of 0-' + (NCPU - 1));
+          }
+          cpus.forEach(function (c, n) {
+            var id = remap != null ? remap + n : c;
+            if (id >= MAXL) throw new Error('lcore ' + id + ' >= RTE_MAX_LCORE (' + MAXL + '), cannot use.');
+            map[id] = [c];
+            L.push('EAL: lcore ' + id + ' mapped to physical core ' + c);
+          });
         }
-        if (lstr == null) { lstr = '0-' + (NCPU - 1); r.msgs.push(['warn', 'no -l given: EAL uses every allowed CPU, one lcore each (-l 0-3 here)']); }
-        var map = parseLcores(lstr);
-        var ids = Object.keys(map).map(Number).sort(function (x, y) { return x - y; });
-        /* CPU checks */
-        var bad = [];
-        ids.forEach(function (id) { map[id].forEach(function (c) { if (c >= NCPU && bad.indexOf(c) < 0) bad.push(c); }); });
-        if (bad.length) {
-          bad.forEach(function (c) { r.log.push('EAL: lcore ' + c + ' unavailable'); });
-          throw new Error('invalid coremask or core-list parameter, please check specified cores are part of 0-' + (NCPU - 1));
+        ids = Object.keys(map).map(Number).sort(function (x, y) { return x - y; });
+        /* service lcores (eal_parse_service_corelist / _coremask) */
+        var svc = [];
+        if (svcMask != null) {
+          L.push("EAL: '-s <service-coremask>' is deprecated, and will be removed in a future release.");
+          L.push("EAL: \tUse '-S <service-corelist>' option instead.");
+          svc = maskList(svcMask);
+          if (!svc) throw new Error("invalid service coremask: '" + svcMask + "'");
+        } else if (svcStr != null) {
+          try { svc = parseSet(svcStr); } catch (e) { throw new Error("invalid service core list: '" + svcStr + "'"); }
         }
-        if (remap != null) {
-          var nm = {};
-          ids.forEach(function (id, k) { nm[remap + k] = map[id]; });
-          map = nm; ids = Object.keys(map).map(Number).sort(function (x, y) { return x - y; });
+        if (svc.length) {
+          var outside = svc.filter(function (s) { return ids.indexOf(s) < 0; });
+          if (outside.length) {
+            L.push('EAL: Not all service cores were in the coremask. Please ensure -c or -l includes service cores');
+            r.msgs.push(['warn', 'service lcore ' + outside.join(', ') + ' is not in -l: EAL only warns, marks it SERVICE and starts no thread for it. List it in -l.']);
+          }
+          L.push('EAL: Service cores configured: ' + cpustr(svc));
         }
-        ids.forEach(function (id) { if (id >= MAXL) throw new Error('lcore id ' + id + ' >= RTE_MAX_LCORE (128)'); });
+        /* main lcore (eal_parse_main_lcore, or the lowest enabled id) */
         var main = ids[0];
         if (mainOpt != null) {
           main = +mainOpt;
-          if (ids.indexOf(main) < 0) throw new Error('Main lcore is not enabled for DPDK');
+          if (svc.indexOf(main) >= 0) throw new Error('Error: Main lcore is used as a service core');
+          if (ids.indexOf(main) < 0) throw new Error('Error: Main lcore is not enabled for DPDK');
+        } else if (svc.indexOf(main) >= 0) {
+          r.msgs.push(['bad', 'lcore ' + main + ' is both the default main lcore and a service lcore. EAL checks this only for an explicit --main-lcore, so it starts; do not do this.']);
         }
-        var svc = svcStr != null ? parseSet(svcStr) : [];
-        svc.forEach(function (s) {
-          if (ids.indexOf(s) < 0) r.msgs.push(['warn', 'service lcore ' + s + ' is not in -l: the course rule is to list it there too']);
-          if (s === main) throw new Error('the main lcore cannot be a service lcore');
-        });
         /* control threads: all CPUs minus every lcore cpuset; else main's */
         var used = [];
         ids.forEach(function (id) { map[id].forEach(function (c) { if (used.indexOf(c) < 0) used.push(c); }); });
-        svc.forEach(function (s) { if (ids.indexOf(s) < 0 && s < NCPU && used.indexOf(s) < 0) used.push(s); });
         var ctl = [];
         for (var c = 0; c < NCPU; c++) if (used.indexOf(c) < 0) ctl.push(c);
         var ctlFallback = !ctl.length;
@@ -322,12 +414,11 @@ CourseJS.ready(function () {
         for (c = 0; c < NCPU; c++) per.push(0);
         ids.forEach(function (id) { map[id].forEach(function (cc) { per[cc]++; }); });
         r.lcores = map; r.ids = ids; r.main = main; r.svc = svc; r.ctl = ctl; r.per = per;
-        if (remap != null || (lstr.indexOf('@') < 0 && lstr.indexOf('(') < 0)) ids.forEach(function (id) { r.log.push('EAL: lcore ' + id + ' mapped to physical core ' + map[id][0]); });
-        r.log.push('EAL: Control threads will use cores: ' + cpustr(ctl));
-        r.log.push('EAL: Main lcore ' + main + ' is ready (cpuset=[' + cpustr(map[main]) + '])');
+        L.push('EAL: Control threads will use cores: ' + cpustr(ctl));
+        L.push('EAL: Main lcore ' + main + ' is ready (cpuset=[' + cpustr(map[main]) + '])');
         ids.forEach(function (id) {
           if (id === main) return;
-          r.log.push('EAL: lcore ' + id + ' is ready (cpuset=[' + cpustr(map[id]) + '])' + (svc.indexOf(id) >= 0 ? '   <- role SERVICE' : ''));
+          L.push('EAL: lcore ' + id + ' is ready (cpuset=[' + cpustr(map[id]) + '])' + (svc.indexOf(id) >= 0 ? '   <- role SERVICE' : ''));
         });
         var over = [];
         per.forEach(function (n, cc) { if (n > 1) over.push(cc); });
@@ -335,8 +426,9 @@ CourseJS.ready(function () {
         if (over.length) r.msgs.push(['bad', 'oversubscribed: CPU ' + over.join(', ') + ' can be used by more than one lcore thread. They time-share; never measure like this.']);
         if (ctlFallback) r.msgs.push(['warn', 'no CPU left for control threads: they share the main lcore\'s CPU ' + cpustr(ctl) + '.']);
         ids.forEach(function (id) { if (map[id].length > 1) r.msgs.push(['warn', 'lcore ' + id + ' floats over CPUs ' + cpustr(map[id]) + ': the kernel may move it.']); });
-        if (remap != null) r.msgs.push(['good', '-R: lcore ids renumbered from ' + remap + ' (the CPUs stay the same).']);
-        if (svc.length) r.msgs.push(['good', 'rte_lcore_count() = ' + ids.length + ', but RTE_LCORE_FOREACH visits only ' + (ids.length - svc.filter(function (s) { return ids.indexOf(s) >= 0; }).length) + ' (service lcores are skipped).']);
+        if (remap != null) r.msgs.push(['good', '-R: lcore ids renumbered from ' + remap + ' (the CPUs stay the same). rte_lcore_to_cpu_id() still reports the old numbering.']);
+        var svcIn = svc.filter(function (s) { return ids.indexOf(s) >= 0; });
+        if (svcIn.length) r.msgs.push(['good', 'rte_lcore_count() = ' + ids.length + ', but RTE_LCORE_FOREACH visits only ' + (ids.length - svcIn.length) + ' (service lcores are skipped).']);
         if (!r.msgs.length) r.msgs.push(['good', 'one thread per CPU and a free CPU for control threads: a good layout.']);
       } catch (e) {
         r.error = e.message;

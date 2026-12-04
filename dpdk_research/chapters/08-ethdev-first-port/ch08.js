@@ -72,7 +72,7 @@
 
     var m, logEl = $('w-state-log');
     function resetModel() {
-      m = { configured: false, ready: false, started: false, everStarted: false, closed: false, warned: false };
+      m = { configured: false, ready: false, started: false, everStarted: false, closed: false, warned: false, noq: false, crashed: false };
       logEl.innerHTML = '';
       draw();
       log('EAL probed net_null0 &rarr; port 0 exists. Click an API call.', 'muted');
@@ -80,6 +80,7 @@
     function state() {
       if (m.closed) return 'closed';
       if (m.started) return 'started';
+      if (m.noq && m.everStarted && !m.ready) return 'configured';
       if (m.everStarted && m.configured && m.ready) return 'stopped';
       if (m.ready) return 'ready';
       if (m.configured) return 'configured';
@@ -90,7 +91,11 @@
       Object.keys(boxes).forEach(function (k) {
         boxes[k].setAttribute('class', 'svg-box svg-fade ' + (k === s ? 'c3 svg-highlight' : 'c7'));
       });
-      if (m.started) {
+      if (m.started && m.noq) {
+        fpFn.textContent = '.rx_pkt_burst = eth_null_rx          (the PMD’s function)';
+        fpQ.textContent = m.crashed ? '.rxq.data     = NULL   ->  eth_null_rx crashed (SIGSEGV)'
+          : '.rxq.data     = NULL   (rx_queues[0] was never set up!)';
+      } else if (m.started) {
         fpFn.textContent = '.rx_pkt_burst = eth_null_rx          (the PMD’s function)';
         fpQ.textContent = '.rxq.data     = dev->data->rx_queues  (the PMD’s queue structs)';
       } else {
@@ -130,10 +135,13 @@
         if (!m.configured) return { ret: -22, msg: 'ETHDEV: Device with port_id=0 is not configured.' };
         if (m.started) return { ret: 0, msg: 'ETHDEV: Device with port_id=0 already started' };
         var n = m.ready ? 'dev_start ran, then eth_dev_fp_ops_setup() copied the PMD’s burst functions into rte_eth_fp_ops[0].'
-          : 'Returns 0: ethdev does NOT check that you set the queues up. The fast path now points at missing queues. Never do this.';
-        return { ret: 0, note: n, fp: true, apply: function () { m.started = true; m.everStarted = true; if (!m.ready) m.ready = true; } };
+          : 'Returns 0: ethdev does NOT check that you set the queues up. dev->data->rx_queues[0] is still NULL, and eth_dev_fp_ops_setup() copies that NULL into rxq.data. Never do this.';
+        return { ret: 0, note: n, fp: true, apply: function () { m.started = true; m.everStarted = true; m.noq = !m.ready; } };
       },
       rx: function () {
+        if (m.started && m.noq) return { ret: 'SIGSEGV', rx: true, crash: true,
+          note: 'eth_null_rx(NULL, pkts, 32) dereferences the queue pointer (drivers/net/null/rte_eth_null.c): segmentation fault. q is NULL because the queue was never set up. The process is dead; press Reset.',
+          apply: function () { m.crashed = true; } };
         if (m.started) return { ret: 32, rx: true, note: 'eth_null_rx allocated 32 mbufs from the pool. They are now yours: free them or send them.' };
         var r = { ret: 0, rx: true, note: 'dummy_eth_rx_burst: returns 0, rte_errno = ENOTSUP. Your loop just sees "no packets".' };
         if (!m.warned) { r.msg = 'ETHDEV: lcore 0 called rx_pkt_burst for not ready port 0  (+ stack dump, once)'; m.warned = true; }
@@ -160,10 +168,10 @@
     var predictOn = $('w-state-predict');
     var pBox = $('w-state-ask');
     function doCall(k) {
-      var r = api[k]();
+      var r = m.crashed ? { ret: 'n/a', note: 'The process crashed (SIGSEGV) on the previous rx_burst. Press Reset to start again.' } : api[k]();
       var finish = function (guessOk) {
         log((r.msg ? '<div class="mono small muted">' + esc(r.msg) + '</div>' : '') +
-          '<span class="mono">' + names[k] + '</span> &rarr; <b class="' + (r.ret < 0 ? 'err' : 'ok') + '">' + fmtRet(r.ret) + '</b>' +
+          '<span class="mono">' + names[k] + '</span> &rarr; <b class="' + ((r.crash || r.ret < 0 || r.ret === 'n/a') ? 'err' : 'ok') + '">' + fmtRet(r.ret) + '</b>' +
           (guessOk === true ? ' <span class="ok">(your prediction was right)</span>' : guessOk === false ? ' <span class="err">(not what you predicted)</span>' : '') +
           (r.note ? '<div class="muted small">' + r.note + '</div>' : ''), '');
         if (r.apply) r.apply();
@@ -171,7 +179,7 @@
         draw();
       };
       if (predictOn && predictOn.checked) {
-        var opts = k === 'rx' ? ['0', '32'] : ['0', '-16 (EBUSY)', '-22 (EINVAL)', '-19 (ENODEV)'];
+        var opts = k === 'rx' ? ['0', '32', 'SIGSEGV'] : ['0', '-16 (EBUSY)', '-22 (EINVAL)', '-19 (ENODEV)'];
         pBox.innerHTML = '<span>Predict: <span class="mono">' + names[k] + '</span> returns&hellip;</span> ';
         opts.forEach(function (o) {
           var b = document.createElement('button');

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: BSD-3-Clause
 # Chapter 13: build and run every example, the exercise solutions, the five
-# debug labs and the band 2 project acceptance check. About 90 s.
+# debug labs and the band 2 project acceptance check. About 60 s.
 # To refresh the captured output:
 #     ./run.sh 2>&1 | tee expected_output.txt
 #
@@ -167,9 +167,15 @@ timeout -s KILL 60 gdb -q -batch -nx -x gdb_live.gdb --args ./panic_demo -l 0-1 
 	--file-prefix=ch13-gdb --vdev=net_null0 2>&1 | strip | noeal |
 	grep -vE "^\[(New |Thread debugging|Inferior)|libthread_db|^warning: [0-9]+\s" |
 	sed "s#$HERE/##g"
-echo "\$ addr2line -f -e panic_demo 0xb2f73   (frame 2 of rte_dump_stack has no symbol: a static function)"
-addr2line -f -e panic_demo "$(timeout 10 ./panic_demo -l 0-1 --no-pci --no-huge -m 64 --file-prefix=ch13-gdb \
-	--vdev=net_null0 2>&1 | sed -n 's/^2: .*+\(0x[0-9a-f]*\)).*/\1/p')" | sed "s#$HERE/##"
+OFF=$(timeout 10 ./panic_demo -l 0-1 --no-pci --no-huge -m 64 --file-prefix=ch13-gdb \
+	--vdev=net_null0 2>&1 | sed -n 's/^2: .*+\(0x[0-9a-f]*\)).*/\1/p')
+echo "\$ addr2line -f -e panic_demo $OFF   (frame 2 of rte_dump_stack has no symbol: a static function)"
+addr2line -f -e panic_demo "$OFF" | sed "s#$HERE/##"
+echo "--- rte_pktmbuf_dump() of the healthy mbuf, then rte_mbuf_sanity_check() on the corrupted one (no core: ulimit -c 0)"
+echo "\$ ./panic_demo -l 0-1 --no-pci --no-huge -m 64 --file-prefix=ch13-gdb --vdev=net_null0 -- --dump --sanity"
+sh -c 'ulimit -c 0; timeout -s INT -k 5 10 stdbuf -oL ./panic_demo -l 0-1 --no-pci --no-huge -m 64 \
+	--file-prefix=ch13-gdb --vdev=net_null0 -- --dump --sanity 2>&1; echo "[exit status $?]"' |
+	strip | noeal | sed "s#$HERE/##g; s#/lib/x86_64-linux-gnu/##"
 
 echo
 echo "########## 8. AddressSanitizer (gcc) on a DPDK app"

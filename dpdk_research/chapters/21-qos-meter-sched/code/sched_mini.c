@@ -13,6 +13,8 @@
  *   phase A  dequeue in a tight loop: NO pacing (the classic mistake)
  *   phase B  dequeue paced by an emulated 1 MB/s link: TC0 uncapped
  *   phase C  paced, TC0 capped at 25% of the pipe rate, BE WRR weights 1:2:4:8
+ *            (watch pipe 0: 25% of 100 kB/s x 40 ms = 1000 B of TC0 credits
+ *            per period, less than one 1024 B frame, so its TC0 never sends)
  *
  * Build with -DPIPE0_X2 (solutions/sched_pipe0x2.c) for exercise 2.
  *
@@ -110,6 +112,7 @@ run_phase(const struct phase *ph)
 {
 	struct rte_sched_port *port = build_hierarchy(ph);
 	uint64_t bytes[NPIPES] = {0}, tcb[NTC] = {0}, beq[RTE_SCHED_BE_QUEUES_PER_PIPE] = {0};
+	uint64_t p0tc[NTC] = {0};       /* pipe 0 bytes per traffic class */
 	struct rte_mbuf *in[32], *out[32];
 	uint32_t seq = 0;
 	uint64_t hz = rte_get_tsc_hz(), start = rte_get_tsc_cycles(), end = start + hz;
@@ -151,6 +154,8 @@ run_phase(const struct phase *ph)
 			rte_sched_port_pkt_read_tree_path(port, out[i], &s, &p, &tc, &q);
 			bytes[p] += out[i]->pkt_len;
 			tcb[tc] += out[i]->pkt_len;
+			if (p == 0)
+				p0tc[tc] += out[i]->pkt_len;
 			if (tc == BE && p == 1)
 				beq[q] += out[i]->pkt_len;
 			if (ph->pace)
@@ -171,6 +176,13 @@ run_phase(const struct phase *ph)
 	       "              also counts %u B framing overhead per packet)\n",
 	       sum / secs, PORT_BPS, RTE_SCHED_FRAME_OVERHEAD_DEFAULT);
 	printf("  by class:   TC0 %.0f B/s   TC12(BE) %.0f B/s\n", tcb[0] / secs, tcb[BE] / secs);
+	/* Per-TC credits are NOT accumulated: every tc_period they are reset
+	 * to tc_rate * tc_period. If that is smaller than one frame
+	 * (pkt_len + frame_overhead) the class can never send. */
+	uint64_t p0_tc0_rate = PIPE0_RATE * ph->tc0_pct / 100;   /* bytes/s */
+	printf("  pipe 0 by class: TC0 %.0f B/s   BE %.0f B/s\n", p0tc[0] / secs, p0tc[BE] / secs);
+	printf("  pipe 0 TC0 credits per 40 ms period: %" PRIu64 " B (one frame = %u B)\n",
+	       p0_tc0_rate * 40 / 1000, PKT + RTE_SCHED_FRAME_OVERHEAD_DEFAULT);
 	printf("  pipe 1 BE queues (WRR %u:%u:%u:%u): %" PRIu64 " %" PRIu64 " %" PRIu64
 	       " %" PRIu64 " bytes\n", ph->wrr[0], ph->wrr[1], ph->wrr[2], ph->wrr[3],
 	       beq[0], beq[1], beq[2], beq[3]);
@@ -187,6 +199,9 @@ run_phase(const struct phase *ph)
 	/* queue id inside the port: pipe * 16 + queue-in-pipe (TC0 = 0, BE = 12..15) */
 	rte_sched_queue_read_stats(port, 1 * 16 + 0, &qs, &qlen);
 	printf("  queue pipe1/TC0: enq %" PRIu64 " dropped %" PRIu64 ", length now %u\n",
+	       qs.n_pkts, qs.n_pkts_dropped, qlen);
+	rte_sched_queue_read_stats(port, 0 * 16 + 0, &qs, &qlen);
+	printf("  queue pipe0/TC0: enq %" PRIu64 " dropped %" PRIu64 ", length now %u\n",
 	       qs.n_pkts, qs.n_pkts_dropped, qlen);
 
 	/* drain what is left and free the scheduler */

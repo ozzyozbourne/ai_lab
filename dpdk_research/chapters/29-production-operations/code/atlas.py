@@ -6,7 +6,8 @@
 # every program under examples/ and app/ and every script in usertools/,
 # then joins three sources of truth:
 #   - the build directory: is there a binary for it here?
-#   - the course: which chapter's run.sh actually runs it ("ran_in"), and
+#   - the course: which chapter's scripts (run.sh and its helpers under
+#     code/) actually run it ("ran_in"), and
 #     which chapter pages mention it ("mentioned_in"), found by grep
 #   - the table below: owning chapter, device class, and whether/why it can
 #     run on this machine (4-vCPU VM, no physical NIC for DPDK, no IOMMU)
@@ -89,26 +90,35 @@ TOOLS = {
 
 
 def grep_course(chdir, binary):
-    """Chapters whose run.sh runs `binary` and whose page mentions it."""
+    """Chapters whose scripts run `binary`, and chapter pages that mention it.
+
+    "ran": any *.sh or *.py under a chapter's code/ directory (run.sh and the
+    helper scripts it calls) names the binary outside a comment line. This
+    chapter's own atlas.py is skipped: its tables name every program.
+    "mentioned": the chapter's index.html names it."""
     ran, men = set(), set()
     if not chdir or not os.path.isdir(chdir):
         return [], []
-    pat = re.compile(re.escape(binary) + r"(?![\w-])")
+    pat = re.compile(r"(?<![\w-])" + re.escape(binary) + r"(?![\w-])")
     for ch in sorted(os.listdir(chdir)):
         m = re.match(r"(\d\d)-", ch)
-        if not m or m.group(1) == "29":
+        if not m:
             continue
         n = int(m.group(1))
-        for root, _, files in os.walk(os.path.join(chdir, ch)):
+        cands = [(os.path.join(chdir, ch, "index.html"), men)]
+        for root, _, files in os.walk(os.path.join(chdir, ch, "code")):
             for f in files:
-                if f not in ("run.sh", "index.html"):
-                    continue
-                try:
-                    text = open(os.path.join(root, f), errors="replace").read()
-                except OSError:
-                    continue
-                if pat.search(text):
-                    (ran if f == "run.sh" else men).add(n)
+                if f.endswith((".sh", ".py")) and not (n == 29 and f == "atlas.py"):
+                    cands.append((os.path.join(root, f), ran))
+        for path, dest in cands:
+            try:
+                text = open(path, errors="replace").read()
+            except OSError:
+                continue
+            if dest is ran:
+                text = "\n".join(l for l in text.split("\n") if not l.lstrip().startswith("#"))
+            if pat.search(text):
+                dest.add(n)
     return sorted(ran), sorted(men)
 
 
@@ -174,8 +184,11 @@ def main():
         s[1] += r["built"]
         s[2] += r["runnable"]
         s[3] += bool(r["ran_in"])
+    # "prebuilt": a binary in $DPDK_SRC/build (or a usertools script).
+    # "runnable here" can be larger for app/: a few tools are not prebuilt
+    # but a chapter builds them from source and runs them.
     for kind, (n, b, run, ran) in k.items():
-        print("%-9s %3d total, %3d built, %3d runnable here, %3d run by a course chapter"
+        print("%-9s %3d total, %3d prebuilt, %3d runnable here, %3d run by a course chapter"
               % (kind, n, b, run, ran), file=sys.stderr)
     missing = [r["name"] for r in rows if r["chapter"] is None]
     print("not in the table:", ", ".join(missing) or "none", file=sys.stderr)

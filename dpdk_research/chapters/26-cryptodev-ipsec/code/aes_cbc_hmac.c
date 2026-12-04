@@ -190,7 +190,7 @@ main(int argc, char **argv)
 	op = run_one(dev, op);
 	hex("  ciphertext: ", data, DATA_LEN);
 	hex("  hmac-sha1:  ", data + DATA_LEN, DIGEST_LEN);
-	hex("  (ESP would send the first 12 bytes: ", data + DATA_LEN, 12);
+	hex("  HMAC-SHA1-96, the 12 bytes ESP sends: ", data + DATA_LEN, 12);
 	rte_crypto_op_free(op);
 
 	/* 8. inbound session: AUTH verify first, then decrypt */

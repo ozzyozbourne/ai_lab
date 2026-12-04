@@ -150,7 +150,10 @@ echo "################ prebuilt samples"
 run 4 "$E/dpdk-timer" -l 0-1 --no-pci --no-huge -m 64 --file-prefix=ch11-tmr
 echo "# service_cores wants 6 lcores (5 service + main): with 4 it refuses its first profile"
 run 3 "$E/dpdk-service_cores" -l 0-3 --no-pci --no-huge -m 64 --file-prefix=ch11-svc
-run 5 "$E/dpdk-l2fwd-keepalive" -l 0-2 --no-pci --no-huge -m 256 --file-prefix=ch11-ka \
+# Its workers "die" after a random lifetime of 0..8 s (rte_rand_max(8 * tsc_hz)),
+# so the run lasts 10 s to make a death near certain. Which core dies, when,
+# and how many deaths you see vary from run to run.
+run 10 "$E/dpdk-l2fwd-keepalive" -l 0-2 --no-pci --no-huge -m 256 --file-prefix=ch11-ka \
 	--vdev=net_ring0 --vdev=net_ring1 -- -p 0x3 -K 100 -T 2
 run 3 "$E/dpdk-l2fwd-jobstats" -l 0-1 --no-pci --no-huge -m 256 --file-prefix=ch11-js \
 	--vdev=net_ring0 --vdev=net_ring1 -- -p 0x3 -q 2 -T 2

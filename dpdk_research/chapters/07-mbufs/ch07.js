@@ -29,7 +29,7 @@ var FIELDS = [
   ['vlan_tci', 42, 2, 'rx', 'vlan', 'VLAN TCI (CPU order), valid if RTE_MBUF_F_RX_VLAN is set (RX) or used for insertion with RTE_MBUF_F_TX_VLAN.'],
   ['hash', 44, 8, 'rx', 'hash', 'Union: RSS hash (hash.rss), flow director id, QoS scheduler fields, event TX-adapter queue, user tag.'],
   ['vlan_tci_outer', 52, 2, 'rx', 'ovl', 'Outer VLAN TCI for QinQ.'],
-  ['buf_len', 54, 2, 'const', 'blen', 'Size of the segment buffer (headroom + data room). 2176 for RTE_MBUF_DEFAULT_BUF_SIZE.'],
+  ['buf_len', 54, 2, 'const', 'blen', 'Size of the segment buffer (the data room: headroom + room for the frame). 2176 for RTE_MBUF_DEFAULT_BUF_SIZE.'],
   ['pool', 56, 8, 'const', 'pool', 'The mempool this mbuf came from. This is why rte_pktmbuf_free(m) needs no pool argument.'],
   ['next', 64, 8, 'tx', 'next', 'Next segment of a chained packet, NULL in the last (or only) segment. Second cache line: read on TX and when walking chains.'],
   ['tx_offload', 72, 8, 'tx', 'tx_offload', 'Bitfields for TX offloads: l2_len:7, l3_len:9, l4_len:8, tso_segsz:16, outer_l3_len:9, outer_l2_len:7.'],
@@ -86,7 +86,7 @@ function anatomy() {
   // ----- buffer bar -----
   var BUF = 2176, HR = 128, BX = 40, BWID = 600, BY = 232, BH = 34;
   function bx(o) { return BX + o * BWID / BUF; }
-  txt(svg, BX, 194, 'The buffer, to scale: buf_len = 2176 (128 headroom + 2048 data room)', 'svg-label small bold');
+  txt(svg, BX, 194, 'The buffer, to scale: buf_len = 2176-byte data room (128 headroom + 2048 for the frame)', 'svg-label small bold');
   var rHead = el('rect', { x: BX, y: BY, width: 10, height: BH, 'class': 'svg-slot' }, svg);
   var rData = el('rect', { x: BX, y: BY, width: 0, height: BH, 'class': 'svg-box c3' }, svg);
   var rTail = el('rect', { x: BX, y: BY, width: 10, height: BH, 'class': 'svg-slot' }, svg);
@@ -387,7 +387,7 @@ function refcnt() {
   var badge = el('g', {}, payG);
   var badgeC = el('circle', { cx: 190, cy: 30, r: 17, 'class': 'svg-fill-c4' }, badge);
   var badgeT = txt(badge, 190, 30, '1', 'svg-label center bold ch7-badge-t');
-  txt(payG, 210, 58, 'refcnt', 'svg-label small muted');
+  txt(payG, 211, 22, 'refcnt', 'svg-label small muted'); // above the clone-0 arrow
   var paySpot = el('g', {}, A); // holder to animate payload freeing
   var doneT = txt(A, 340, 130, '', 'svg-label center muted');
   var dests = [];

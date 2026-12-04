@@ -29,6 +29,11 @@
   code.k { white-space: nowrap; }
   .scroll-x > svg { min-width: 600px; }
   .tbl-tight td, .tbl-tight th { padding: .3rem .5rem; }
+/* split-ring table: let the struct layouts wrap so the Meaning column stays visible on phones */
+table.split-areas { min-width: 560px; }
+table.split-areas td:nth-child(3) code { white-space: normal; overflow-wrap: anywhere; }
+table.split-areas td:nth-child(3) { min-width: 150px; max-width: 220px; }
+table.split-areas td:nth-child(4) { min-width: 180px; }
 </style>
 </head>
 <body>
@@ -169,7 +174,7 @@
     <p>The names "guest RX" and "guest TX" are always from the driver's point of view. That matters for the host: the host <em>dequeues</em> from the guest's TX queue and <em>enqueues</em> into the guest's RX queue. Keep that in mind; it trips everybody up once.</p>
 
     <figure class="diagram">
-      <div class="scroll-x"><svg viewBox="0 0 740 150" role="img" aria-labelledby="f-status-t">
+      <div class="scroll-x"><svg viewBox="0 0 740 150" role="img" aria-labelledby="f-status-t" style="font-variant-ligatures: none">
         <title id="f-status-t">virtio device status progression captured from the vhost log: 0x0b then 0x0f</title>
         <rect class="svg-box c7" x="10" y="45" width="110" height="46"/>
         <text class="svg-label center small" x="65" y="64">reset</text>
@@ -192,7 +197,7 @@
         <path class="svg-arrow" d="M560,68 L586,68"/>
         <text class="svg-label center small muted" x="430" y="30">features written here, then re-read: did the device keep FEATURES_OK?</text>
         <text class="svg-label center small muted" x="495" y="118">rings sized, addressed, kick/call fds set</text>
-        <text class="svg-label center small muted" x="660" y="136">vhost: "virtio is now ready for processing"</text>
+        <text class="svg-label small muted" x="735" y="136" text-anchor="end">vhost: "virtio is now ready for processing"</text>
       </svg></div>
       <figcaption><span class="fig-num"></span>The status values are not invented: the vhost side of the lab in section 6 logs <code>new device status(0x0000000b)</code> and later <code>(0x0000000f)</code>.</figcaption>
     </figure>
@@ -200,7 +205,7 @@
     <!-- ===================================================== 3 -->
     <h2 id="split"><span class="sec-num">3</span>The split virtqueue</h2>
     <p>The original ("split") layout splits a queue of size <var>N</var> (a power of two) into three arrays that live in the <em>driver's</em> memory:</p>
-    <div class="table-wrap"><table class="compact">
+    <div class="table-wrap"><table class="compact split-areas">
       <thead><tr><th>Area</th><th>Written by</th><th>Layout</th><th>Meaning</th></tr></thead>
       <tbody>
         <tr><td>Descriptor table</td><td>driver</td><td><code>N &times; {u64 addr; u32 len; u16 flags; u16 next}</code> (16 bytes)</td><td>A buffer: guest address, length. <code>flags</code>: <code>NEXT</code> (1, chained), <code>WRITE</code> (2, device writes into it, used for RX buffers), <code>INDIRECT</code> (4).</td></tr>
@@ -357,8 +362,8 @@ VHOST_CONFIG: (./vh.sock) read message VHOST_USER_GET_STATUS
 VHOST_CONFIG: (./vh.sock) guest memory region size: 0x10000000
 <span class="hl">VHOST_CONFIG: (./vh.sock) 	 guest physical addr: 0x100338000</span>
 VHOST_CONFIG: (./vh.sock) 	 guest virtual  addr: 0x100338000
-<span class="hl">VHOST_CONFIG: (./vh.sock) 	 host  virtual  addr: 0x7fc5d8000000</span>
-VHOST_CONFIG: (./vh.sock) 	 mmap addr : 0x7fc5d8000000
+<span class="hl">VHOST_CONFIG: (./vh.sock) 	 host  virtual  addr: 0x7f3684000000</span>
+VHOST_CONFIG: (./vh.sock) 	 mmap addr : 0x7f3684000000
 VHOST_CONFIG: (./vh.sock) 	 mmap size : 0x10000000
 VHOST_CONFIG: (./vh.sock) 	 mmap align: 0x1000
 VHOST_CONFIG: (./vh.sock) 	 mmap off  : 0x0
@@ -404,9 +409,9 @@ VHOST_CONFIG: (./vh.sock) set queue enable: 0 to qp idx: 1
 Port 0: queue state event
 VHOST_CONFIG: (./vh.sock) read message VHOST_USER_GET_VRING_BASE
 Port 0: link state change event
-VHOST_CONFIG: (./vh.sock) vring base idx:0 file:6240
+VHOST_CONFIG: (./vh.sock) vring base idx:0 file:52448
 VHOST_CONFIG: (./vh.sock) read message VHOST_USER_GET_VRING_BASE
-VHOST_CONFIG: (./vh.sock) vring base idx:1 file:6240
+VHOST_CONFIG: (./vh.sock) vring base idx:1 file:52448
 VHOST_CONFIG: (./vh.sock) vhost peer closed<!--/OUT:hs_end--></pre>
     </div>
     <p class="output-caption">When B exits it disables the rings and asks for <code>GET_VRING_BASE</code>: the back-end reports how far it got (<code>file:</code> is the last index), so a reconnecting front-end could continue. The <code>link state change</code> and <code>queue state</code> events are the ethdev events of ch12, raised by <code>net_vhost</code>.</p>
@@ -415,56 +420,48 @@ VHOST_CONFIG: (./vh.sock) vhost peer closed<!--/OUT:hs_end--></pre>
       <div class="term-bar"><span class="title">code/expected_output.txt (section 1, xstats and virtio side)</span></div>
 <pre><!--OUT:xstats--><span class="dim">--- process A: 'show port xstats 0' while traffic runs (non-zero lines + size bins)</span>
 ###### NIC extended statistics for port 0 
-rx_good_packets: 16961600
-tx_good_packets: 16961600
-rx_good_bytes: 1085542400
-tx_good_bytes: 1085542400
-rx_q0_packets: 16961600
-rx_q0_bytes: 1085542400
-tx_q0_packets: 16961600
-tx_q0_bytes: 1085542400
-rx_q0_good_packets: 16961600
-rx_q0_good_bytes: 1085542400
+rx_good_packets: 19697120
+tx_good_packets: 19697120
+rx_good_bytes: 1260615680
+tx_good_bytes: 1260615680
+rx_q0_packets: 19697120
+rx_q0_bytes: 1260615680
+tx_q0_packets: 19697120
+tx_q0_bytes: 1260615680
+rx_q0_good_packets: 19697120
+rx_q0_good_bytes: 1260615680
 rx_q0_undersize_packets: 0
-<span class="hl">rx_q0_size_64_packets: 16961600</span>
+<span class="hl">rx_q0_size_64_packets: 19697120</span>
 rx_q0_size_65_127_packets: 0
 rx_q0_size_128_255_packets: 0
 rx_q0_size_256_511_packets: 0
 rx_q0_size_512_1023_packets: 0
 rx_q0_size_1024_1518_packets: 0
 rx_q0_size_1519_max_packets: 0
-tx_q0_good_packets: 16961600
-tx_q0_good_bytes: 1085542400
+tx_q0_good_packets: 19697120
+tx_q0_good_bytes: 1260615680
 tx_q0_undersize_packets: 0
-<span class="hl">tx_q0_size_64_packets: 16961600</span>
+<span class="hl">tx_q0_size_64_packets: 19697120</span>
 tx_q0_size_65_127_packets: 0
 tx_q0_size_128_255_packets: 0
 tx_q0_size_256_511_packets: 0
 tx_q0_size_512_1023_packets: 0
 tx_q0_size_1024_1518_packets: 0
-tx_q0_size_1519_max_packets: 0
-<span class="dim">--- process B (virtio side)</span>
-VIRTIO_DRIVER: virtio_user_dev_init_mac(): (./vh.sock) No valid MAC in devargs or device, use random
-Port 0 Link up at Unknown FDX Autoneg None
-  Rx-pps:            0          Rx-bps:            0
-  Rx-pps:      4402362          Rx-bps:   2254009608
-  Rx-pps:      4756971          Rx-bps:   2435569512
-  ---------------------- Forward statistics for port 0  ----------------------
-  RX-packets: 27859008       RX-dropped: 0             RX-total: 27859008
-  TX-packets: 27859040       TX-dropped: 0             TX-total: 27859040<!--/OUT:xstats-->
+tx_q0_size_1519_max_packets: 0<!--/OUT:xstats-->
 <!--OUT:vside--><span class="dim">--- process B (virtio side)</span>
 VIRTIO_DRIVER: virtio_user_dev_init_mac(): (./vh.sock) No valid MAC in devargs or device, use random
 Port 0 Link up at Unknown FDX Autoneg None
   Rx-pps:            0          Rx-bps:            0
-  Rx-pps:      4402362          Rx-bps:   2254009608
-  Rx-pps:      4756971          Rx-bps:   2435569512
+  Rx-pps:      5438702          Rx-bps:   2784615672
+  Rx-pps:      5071325          Rx-bps:   2596518888
   ---------------------- Forward statistics for port 0  ----------------------
-  RX-packets: 27859008       RX-dropped: 0             RX-total: 27859008
-  TX-packets: 27859040       TX-dropped: 0             TX-total: 27859040
-  RX-packets: 27859008       RX-dropped: 0             RX-total: 27859008
-  TX-packets: 27859040       TX-dropped: 0             TX-total: 27859040<!--/OUT:vside--></pre>
+  RX-packets: 30788800       RX-dropped: 0             RX-total: 30788800
+  TX-packets: 30788832       TX-dropped: 0             TX-total: 30788832
+  +++++++++++++++ Accumulated forward statistics for all ports+++++++++++++++
+  RX-packets: 30788800       RX-dropped: 0             RX-total: 30788800
+  TX-packets: 30788832       TX-dropped: 0             TX-total: 30788832<!--/OUT:vside--></pre>
     </div>
-    <p class="output-caption"><code>net_vhost</code> keeps software xstats per queue, including a size histogram (all 64-byte packets here). Between 4 and 5 Mpps circulate in each direction in this capture (two processes on a shared 4-vCPU VM): each packet is copied twice per lap, once by vhost dequeue (guest TX &rarr; host mbuf) and once by vhost enqueue (host mbuf &rarr; guest RX buffer).</p>
+    <p class="output-caption"><code>net_vhost</code> keeps software xstats per queue, including a size histogram (all 64-byte packets here). About 5 Mpps circulate in each direction in this capture (two processes on a shared 4-vCPU VM; as section 8 explains, this closed loop of 32 packets measures round-trip latency more than throughput): each packet is copied twice per lap, once by vhost dequeue (guest TX &rarr; host mbuf) and once by vhost enqueue (host mbuf &rarr; guest RX buffer).</p>
 
     <!-- ===================================================== 7 -->
     <h2 id="virtio-user"><span class="sec-num">7</span>The guest side: virtio PMD and virtio_user</h2>
@@ -490,7 +487,8 @@ Port 0 Link up at Unknown FDX Autoneg None
     <p>Like the NIC PMDs of ch23, the virtio PMD has several Rx and Tx functions and chooses one at start time from the negotiated features, the offloads and the allowed SIMD width (<code>--force-max-simd-bitwidth</code>, ch22). The choice is made in <code>virtio_dev_configure()</code>/<code>set_rxtx_funcs()</code> of <span class="src-path">drivers/net/virtio/virtio_ethdev.c</span>, and two rules stand out:</p>
     <ul>
       <li>Vector paths are considered <strong>only</strong> if the devarg <code>vectorized=1</code> is given (it is off by default).</li>
-      <li>The <strong>split</strong> ring has a vectorized <em>Rx</em> function (<code>virtio_recv_pkts_vec</code>, SSE on x86, 128-bit) but no vectorized Tx; it needs <code>mrg_rxbuf=0</code> and no Rx offloads. The <strong>packed</strong> ring has AVX-512 Rx <em>and</em> Tx, and needs a 512-bit SIMD width, an AVX-512 CPU and <code>mrg_rxbuf=0</code>. (The nics/virtio.rst text "There is no vector callbacks for packed virtqueue" is older than that code; the log and the burst-mode string below are authoritative.)</li>
+      <li><strong>Split ring</strong>: there is a vectorized <em>Rx</em> function (<code>virtio_recv_pkts_vec</code>, SSE on x86, 128-bit) but no vectorized Tx. Vector Rx needs <code>vectorized=1</code>, <strong><code>in_order=0</code></strong>, <code>mrg_rxbuf=0</code>, no Rx checksum / LRO / VLAN-strip offloads, and a SIMD width of at least 128 bits. The <code>in_order</code> condition is the trap: <code>virtio_user</code> requests <code>VIRTIO_F_IN_ORDER</code> by default (<code>in_order=1</code>), and when it is negotiated on a split ring <code>virtio_dev_configure()</code> switches to the in-order scalar functions and clears <code>use_vec_rx</code> <em>without logging anything</em>. That is why every split <code>vectorized=1</code> row of the matrix below passes <code>in_order=0</code>.</li>
+      <li><strong>Packed ring</strong>: there are AVX-512 Rx <em>and</em> Tx functions. Either one needs an AVX-512F CPU, a SIMD width of 512, and <em>both</em> <code>VIRTIO_F_IN_ORDER</code> and <code>VIRTIO_F_VERSION_1</code> negotiated (the opposite of the split ring: here <code>in_order=1</code> is required); if any is missing, both are disabled with the log line "disabled packed ring vectorized path for requirements not met". Vector Rx additionally needs <code>mrg_rxbuf=0</code> and no LRO / RSS_HASH offload; vector Tx does not care about <code>mrg_rxbuf</code> (<span class="src-path">doc/guides/nics/virtio.rst</span>, "Virtio paths Selection"). (Older text in nics/virtio.rst, "There is no vector callbacks for packed virtqueue", predates that code; the log and the burst-mode string below are authoritative.)</li
     </ul>
     <p><code>matrix.sh</code> keeps one <code>net_vhost</code> testpmd running in <code>macswap</code> mode and starts a fresh <code>virtio_user</code> testpmd for each row with different devargs and SIMD widths. It greps the PMD's "using ... Rx path" log line, the Tx burst mode from <code>show txq info</code>, the features the driver set, and the Rx rate, five runs per row:</p>
     <div class="code-block">
@@ -514,22 +512,22 @@ printf '%-44s %-5s %-34s %-22s %-12s %s\n' "virtio_user devargs" "simd" \<!--/SR
 <pre><!--OUT:matrix--><span class="prompt">$ </span><span class="cmd">./matrix.sh</span>
 <span class="hl">virtio_user devargs                          simd  Rx function picked                 Tx burst mode          features     Mpps median [min..max]</span>
 ------------------------------------------------------------------------------------------------------------------------------------------------------
-                                             512   inorder                            Scalar in order        0x910008000  4.53 [4.40..5.30]
-in_order=0                                   512   mergeable buffer                   Scalar                 0x110008000  4.40 [3.88..5.40]
-<span class="hl">mrg_rxbuf=0,in_order=0,vectorized=1          512   vectorized                         Scalar                 0x110000000  6.81 [4.36..7.95]</span>
-<span class="hl">mrg_rxbuf=0,in_order=0,vectorized=1          64    standard                           Scalar                 0x110000000  2.66 [2.25..3.22]</span>
+                                             512   inorder                            Scalar in order        0x910008000  4.41 [4.24..4.47]
+in_order=0                                   512   mergeable buffer                   Scalar                 0x110008000  4.17 [3.68..4.66]
+<span class="hl">mrg_rxbuf=0,in_order=0,vectorized=1          512   vectorized                         Scalar                 0x110000000  5.02 [4.57..5.52]</span>
+<span class="hl">mrg_rxbuf=0,in_order=0,vectorized=1          64    standard                           Scalar                 0x110000000  4.95 [4.75..5.27]</span>
 <span class="hl">                                                   note: disabled split ring vectorized rx, max SIMD bitwidth too low</span>
-packed_vq=1                                  512   packed ring mergeable buffer       Scalar packed ring     0xd10008000  4.49 [4.11..6.52]
-<span class="hl">packed_vq=1,mrg_rxbuf=0,vectorized=1         512   packed ring vectorized             Vector packed ring     0xd10000000  9.68 [9.33..13.38]</span>
-<span class="hl">packed_vq=1,mrg_rxbuf=0,vectorized=1         256   packed ring standard               Scalar packed ring     0xd10000000  4.79 [3.70..9.44]</span>
+packed_vq=1                                  512   packed ring mergeable buffer       Scalar packed ring     0xd10008000  11.11 [7.78..12.91]
+<span class="hl">packed_vq=1,mrg_rxbuf=0,vectorized=1         512   packed ring vectorized             Vector packed ring     0xd10000000  13.41 [13.31..13.48]</span>
+<span class="hl">packed_vq=1,mrg_rxbuf=0,vectorized=1         256   packed ring standard               Scalar packed ring     0xd10000000  12.94 [9.18..13.18]</span>
 <span class="hl">                                                   note: disabled packed ring vectorized path for requirements not met</span>
 (5 runs per row, 1.5 s window each; software PMDs on a shared 4-vCPU VM)<!--/OUT:matrix--></pre>
     </div>
-    <p class="output-caption">Read the "Rx function picked" and "Tx burst mode" columns first: they are deterministic. The defaults give the in-order scalar path; <code>vectorized=1</code> on the split ring gives a vectorized Rx but a scalar Tx; dropping the SIMD width to 64 bits silently falls back, with a log note saying why; the packed ring with <code>vectorized=1</code> at 512 bits is the only row where Tx says "Vector packed ring", and at 256 bits it falls back. Then read the Mpps with care. In this capture the packed ring with the AVX-512 path is clearly fastest (median 9.68 against about 4.5 for the scalar rows), and split <code>vectorized=1</code> is second; but the two processes share 4 vCPUs with other jobs, so min and max are far apart (look at the 256-bit row: 3.70 to 9.44). Rerun before you believe a 10% difference. The vector path only speeds up the virtio side; the two copies in vhost stay.</p>
+    <p class="output-caption">Read the "Rx function picked" and "Tx burst mode" columns first: they are deterministic. The defaults give the in-order scalar path; <code>vectorized=1</code> on the split ring gives a vectorized Rx but a scalar Tx; dropping the SIMD width to 64 bits silently falls back, with a log note saying why; the packed ring with <code>vectorized=1</code> at 512 bits is the only row where Tx says "Vector packed ring", and at 256 bits it falls back. Those two columns are the result of the matrix. Treat the Mpps column as noisy and illustrative only, for two reasons. First, the test is a closed loop: <code>start tx_first</code> injects a <em>single</em> burst of 32 packets, which then bounce virtio &rarr; vhost macswap &rarr; virtio for the rest of the run. With only 32 packets in flight, the rate measures how fast one batch makes a round trip (latency, including both processes' polling loops), not how many packets a path can push. Second, the two processes share 4 vCPUs with other jobs. The ranking did not reproduce: in an earlier full run the packed AVX-512 row had the highest median and the packed scalar rows were near the split rows; in another the packed defaults row beat the packed vector row; in this capture all three packed rows are close together and ahead of the split rows. Note also the wide min..max ranges. If you want a ranking, put many more packets in flight (<code>start tx_first 8</code> or more), or use <code>txonly</code>/<code>rxonly</code> on the two sides, pin each process to its own idle cores, and compare medians over many runs. Even then, the vector path only speeds up the virtio side; the vhost copies stay.</p>
 
     <figure class="diagram">
       <div class="scroll-x"><svg id="perf-chart" viewBox="0 0 720 300" role="img" aria-label="Measured Mpps per virtio path and for memif copy vs zero-copy, median with min-max whiskers"></svg></div>
-      <figcaption><span class="fig-num"></span>Throughput by path, drawn from <code>code/expected_output.txt</code> by <code>perf_to_js.py</code> (median of 5 runs; the line is min..max). Virtio rows are a virtio_user/vhost loop measured on the virtio side; memif rows are a one-way client &rarr; server stream (section 11). They measure different things: compare within a colour, not across.</figcaption>
+      <figcaption><span class="fig-num"></span>Throughput by path, drawn from <code>code/expected_output.txt</code> by <code>perf_to_js.py</code> (median of 5 runs; the line is min..max). Virtio rows are a virtio_user/vhost loop measured on the virtio side; memif rows are a one-way client &rarr; server stream (section 11). They measure different things: compare within a colour, not across. The bars are illustrative only: the virtio loop has just 32 packets in flight (latency-bound), the VM is shared, and the order of the bars changed between full runs.</figcaption>
     </figure>
 
     <!-- ===================================================== 9 -->
@@ -1032,43 +1030,43 @@ rte_vhost_driver_register() flags = 0x100
 <span class="dim">  [ ] bit 10  RTE_VHOST_USER_ASYNC_CONNECT</span>
 features offered by this backend: 0xd7c66ffcb
 listening (server mode) on ./app.sock, data path on lcore 2
+[ctrl] vring_state_changed vid=0 vq=0 (guest RX) enabled
+[ctrl] vring_state_changed vid=0 vq=1 (guest TX) enabled
+<span class="hl">[ctrl] new_device vid=0 socket=./app.sock</span>
+<span class="hl">[ctrl]   negotiated virtio features  0x950008000</span>
+<span class="hl">[ctrl]   negotiated protocol features 0x10009</span>
+[ctrl]   vrings=2  guest RX vq0 avail entries=0
 [data] dequeued        0 (+      0)  echoed        0 (+      0)  dropped        0  guest-RX avail=0
+<span class="hl">[data] dequeued 15404704 (+15404704)  echoed      256 (+    256)  dropped 15404448  guest-RX avail=0</span>
+<span class="hl">[data] dequeued 30326784 (+14922080)  echoed      256 (+      0)  dropped 30326528  guest-RX avail=0</span>
+<span class="hl">[data] dequeued 44823776 (+14496992)  echoed      256 (+      0)  dropped 44823520  guest-RX avail=0</span>
+<span class="hl">[data] dequeued 59400032 (+14576256)  echoed      256 (+      0)  dropped 59399776  guest-RX avail=0</span>
+[ctrl] vring_state_changed vid=0 vq=0 (guest RX) disabled
+[ctrl] vring_state_changed vid=0 vq=1 (guest TX) disabled
+<span class="hl">[ctrl] destroy_device vid=0</span>
+<span class="hl">[data] dequeued 61680448 (+2280416)  echoed      256 (+      0)  dropped 61680192  guest-RX avail=0</span>
 [ctrl] vring_state_changed vid=0 vq=0 (guest RX) enabled
 [ctrl] vring_state_changed vid=0 vq=1 (guest TX) enabled
 <span class="hl">[ctrl] new_device vid=0 socket=./app.sock</span>
 <span class="hl">[ctrl]   negotiated virtio features  0x950008000</span>
 <span class="hl">[ctrl]   negotiated protocol features 0x10009</span>
 [ctrl]   vrings=2  guest RX vq0 avail entries=0
-<span class="hl">[data] dequeued  7843680 (+7843680)  echoed      256 (+    256)  dropped  7843424  guest-RX avail=0</span>
-<span class="hl">[data] dequeued 17366112 (+9522432)  echoed      256 (+      0)  dropped 17365856  guest-RX avail=0</span>
-<span class="hl">[data] dequeued 23941408 (+6575296)  echoed      256 (+      0)  dropped 23941152  guest-RX avail=0</span>
-<span class="hl">[data] dequeued 30334176 (+6392768)  echoed      256 (+      0)  dropped 30333920  guest-RX avail=0</span>
+[data] dequeued 63981824 (+2301376)  echoed  2301632 (+2301376)  dropped 61680192  guest-RX avail=224
+[data] dequeued 68368672 (+4386848)  echoed  6688480 (+4386848)  dropped 61680192  guest-RX avail=224
+[data] dequeued 72783648 (+4414976)  echoed 11103456 (+4414976)  dropped 61680192  guest-RX avail=256
+[data] dequeued 77203840 (+4420192)  echoed 15523648 (+4420192)  dropped 61680192  guest-RX avail=224
+[data] dequeued 81817536 (+4613696)  echoed 20137344 (+4613696)  dropped 61680192  guest-RX avail=224
 [ctrl] vring_state_changed vid=0 vq=0 (guest RX) disabled
 [ctrl] vring_state_changed vid=0 vq=1 (guest TX) disabled
 <span class="hl">[ctrl] destroy_device vid=0</span>
-<span class="hl">[data] dequeued 31276896 (+ 942720)  echoed      256 (+      0)  dropped 31276640  guest-RX avail=0</span>
-[ctrl] vring_state_changed vid=0 vq=0 (guest RX) enabled
-[ctrl] vring_state_changed vid=0 vq=1 (guest TX) enabled
-<span class="hl">[ctrl] new_device vid=0 socket=./app.sock</span>
-<span class="hl">[ctrl]   negotiated virtio features  0x950008000</span>
-<span class="hl">[ctrl]   negotiated protocol features 0x10009</span>
-[ctrl]   vrings=2  guest RX vq0 avail entries=0
-[data] dequeued 32117280 (+ 840384)  echoed   840640 (+ 840384)  dropped 31276640  guest-RX avail=224
-[data] dequeued 34439232 (+2321952)  echoed  3162592 (+2321952)  dropped 31276640  guest-RX avail=256
-[data] dequeued 36934560 (+2495328)  echoed  5657920 (+2495328)  dropped 31276640  guest-RX avail=224
-[data] dequeued 39204288 (+2269728)  echoed  7927648 (+2269728)  dropped 31276640  guest-RX avail=224
-[data] dequeued 41398336 (+2194048)  echoed 10121696 (+2194048)  dropped 31276640  guest-RX avail=224
-[ctrl] vring_state_changed vid=0 vq=0 (guest RX) disabled
-[ctrl] vring_state_changed vid=0 vq=1 (guest TX) disabled
-<span class="hl">[ctrl] destroy_device vid=0</span>
-[data] dequeued 42634624 (+1236288)  echoed 11357984 (+1236288)  dropped 31276640  guest-RX avail=0
-exiting: dequeued=42634624 echoed=11357984 dropped=31276640
+[data] dequeued 84585024 (+2767488)  echoed 22904832 (+2767488)  dropped 61680192  guest-RX avail=0
+exiting: dequeued=84585024 echoed=22904832 dropped=61680192
 <span class="dim">--- peer 1 (txonly) forward stats</span>
   RX-packets: 0              RX-dropped: 0             RX-total: 0
-  TX-packets: 31276896       TX-dropped: 92819424      TX-total: 124096320
+  TX-packets: 61680448       TX-dropped: 382016        TX-total: 62062464
 <span class="dim">--- peer 2 (io --tx-first) forward stats</span>
-  RX-packets: 11357696       RX-dropped: 0             RX-total: 11357696
-  TX-packets: 11357728       TX-dropped: 0             TX-total: 11357728<!--/OUT:vhostapp--></pre>
+  RX-packets: 22904544       RX-dropped: 0             RX-total: 22904544
+  TX-packets: 22904576       TX-dropped: 0             TX-total: 22904576<!--/OUT:vhostapp--></pre>
     </div>
     <p class="output-caption">With the txonly peer, exactly <strong>256</strong> packets are echoed and then nothing: the guest's RX queue has 256 buffers, and a driver that never calls <code>rx_burst</code> never gives them back (<code>guest-RX avail=0</code>). Every further enqueue returns 0, and vhostapp drops (frees) the packets. That is back-pressure working as designed: the host cannot push into a guest that does not read. The flag table shows only <code>NET_COMPLIANT_OL_FLAGS</code>, and the offered feature mask <code>0xd7c66ffcb</code> is what the decoder in section 5 starts with. With the io peer, dequeued and echoed grow together and the RX ring keeps being refilled.</p>
 
@@ -1324,7 +1322,7 @@ API probe on port 0:
       <tbody>
         <tr><td><code>role=</code></td><td>client</td><td><code>server</code> or <code>client</code></td></tr>
         <tr><td><code>id=</code></td><td>0</td><td>pairs interfaces that share one socket</td></tr>
-        <tr><td><code>socket=</code>, <code>socket-abstract=</code></td><td>/tmp/memif.sock, yes</td><td>socket name; abstract (no file, Linux-only namespace) or a filesystem path</td></tr>
+        <tr><td><code>socket=</code>, <code>socket-abstract=</code></td><td>/run/memif.sock, yes</td><td>socket name; abstract (no file, Linux-only namespace) or a filesystem path. The default name is <code>ETH_MEMIF_DEFAULT_SOCKET_FILENAME</code> = "/run/memif.sock" in <span class="src-path">drivers/net/memif/rte_eth_memif.h</span>; the table in nics/memif.rst still says /tmp/memif.sock</td></tr>
         <tr><td><code>owner-uid=</code>, <code>owner-gid=</code></td><td>unchanged</td><td>owner of a filesystem server socket (access control by file permissions)</td></tr>
         <tr><td><code>secret=</code></td><td>none</td><td>up to 24 characters that must match on both sides</td></tr>
         <tr><td><code>rsize=</code>, <code>bsize=</code></td><td>10, 2048</td><td>log2 of ring size, buffer size</td></tr>
@@ -1366,12 +1364,12 @@ MEMIF: memif_msg_receive(): Received msg type: 6.
 MEMIF: memif_connect(): Connected.
 MEMIF: memif_msg_receive_connect(): Remote interface net_memif0 connected.
 MEMIF: memif_msg_send_from_queue(): Sent msg type 7.
-  Rx-pps:      2404735          Rx-bps:   1231230968
-  Rx-pps:     15918760          Rx-bps:   8150399256
-  Rx-pps:     10198896          Rx-bps:   5221839088
+  Rx-pps:      6261058          Rx-bps:   3205663904
+  Rx-pps:     25657952          Rx-bps:  13136872104
+  Rx-pps:     27195886          Rx-bps:  13924293560
 MEMIF: memif_msg_receive(): Invalid message size = 0
 MEMIF: memif_disconnect(): Disconnected, id: 0, role: server.
-  Rx-pps:      3206790          Rx-bps:   1641872848
+  Rx-pps:      6873330          Rx-bps:   3519143192
 MEMIF: memif_disconnect(): Disconnected, id: 0, role: server.
 MEMIF: memif_msg_enq_disconnect(): Missing control channel.
 MEMIF: memif_disconnect(): Disconnected, id: 0, role: server.
@@ -1392,15 +1390,15 @@ MEMIF: memif_msg_send_from_queue(): Sent msg type 6.
 MEMIF: memif_msg_receive(): Received msg type: 7.
 MEMIF: memif_connect(): Connected.
 MEMIF: memif_msg_receive_connected(): Remote interface net_memif0 connected.
-  TX-packets: 63499168       TX-dropped: 107581280     TX-total: 171080448
-  TX-packets: 63499168       TX-dropped: 107581280     TX-total: 171080448
+  TX-packets: 131992800      TX-dropped: 483712        TX-total: 132476512
+  TX-packets: 131992800      TX-dropped: 483712        TX-total: 132476512
 MEMIF: memif_disconnect(): Disconnected, id: 0, role: client.
 MEMIF: memif_msg_enq_disconnect(): Missing control channel.
 MEMIF: memif_disconnect(): Disconnected, id: 0, role: client.
 <span class="prompt">$ </span><span class="cmd">ls memif.sock   # after both exited</span>
 ls: cannot access 'memif.sock': No such file or directory<!--/OUT:memif_a--></pre>
     </div>
-    <p class="output-caption">The socket file exists while the server runs (<code>srwx...</code>) and is gone after it exits. Match the "Sent msg type / Received msg type" lines with the figure: 2 (HELLO), 3 (INIT), 1 (ACK), 4 (ADD_REGION), 5 (ADD_RING) twice, 6 (CONNECT), 7 (CONNECTED). Copy mode moves 10 to 16 Mpps one way in this capture (and 30+ Mpps in 6d below): there is no virtio header and no translation table, just one copy on each side between mbufs and the shared buffers. The client's TX-dropped count is testpmd's txonly generator outrunning the ring, the same back-pressure as before.</p>
+    <p class="output-caption">The socket file exists while the server runs (<code>srwx...</code>) and is gone after it exits. Match the "Sent msg type / Received msg type" lines with the figure: 2 (HELLO), 3 (INIT), 1 (ACK), 4 (ADD_REGION), 5 (ADD_RING) twice, 6 (CONNECT), 7 (CONNECTED). Copy mode moves about 25 Mpps one way in this capture (6d below, with a zero-copy client, is in the same range; both vary a lot between runs on this shared VM): there is no virtio header and no translation table, just one copy on each side between mbufs and the shared buffers. The client's TX-dropped count is testpmd's txonly generator outrunning the ring, the same back-pressure as before.</p>
     <div class="terminal">
       <div class="term-bar"><span class="title">code/expected_output.txt (section 6b: secret=wrong on the client)</span></div>
 <pre><!--OUT:memif_b--><span class="dim">--- 6b. wrong secret on the client</span>
@@ -1451,24 +1449,24 @@ MEMIF: memif_msg_send_from_queue(): Sent msg type 6.
 MEMIF: memif_msg_receive(): Received msg type: 7.
 MEMIF: memif_connect(): Connected.
 MEMIF: memif_msg_receive_connected(): Remote interface net_memif0 connected.
-  TX-packets: 165671328      TX-dropped: 25130592      TX-total: 190801920
-  TX-packets: 165671328      TX-dropped: 25130592      TX-total: 190801920
+  TX-packets: 121974848      TX-dropped: 56112576      TX-total: 178087424
+  TX-packets: 121974848      TX-dropped: 56112576      TX-total: 178087424
 MEMIF: memif_disconnect(): Disconnected, id: 0, role: client.
 MEMIF: memif_disconnect(): Disconnected, id: 0, role: client.
 server:
 MEMIF: memif_msg_receive_add_region(): Port 0 region 1 fd is not sealed against shrinking
-  Rx-pps:      8506952          Rx-bps:   4355559520
-  Rx-pps:     30014725          Rx-bps:  15367547512
-  Rx-pps:     36458148          Rx-bps:  18666564384
-  Rx-pps:      7846901          Rx-bps:   4017612584<!--/OUT:memif_d--></pre>
+  Rx-pps:      8425638          Rx-bps:   4313927080
+  Rx-pps:     24129101          Rx-bps:  12354100088
+  Rx-pps:     23523419          Rx-bps:  12043990712
+  Rx-pps:      4901704          Rx-bps:   2509672776<!--/OUT:memif_d--></pre>
     </div>
     <p class="output-caption">With <code>--no-huge</code> zero-copy cannot even probe. On hugepages with <code>-m 64 --single-file-segments</code> it works: the client sends <strong>two</strong> ADD_REGION messages (type 4 twice: the ring region and its memseg file), and the server maps the client's own DPDK memory. The "not sealed against shrinking" line is a server-side warning that the region fd could be truncated by the client.</p>
     <div class="terminal">
       <div class="term-bar"><span class="title">code/expected_output.txt (section 7: exercise 3, measured)</span></div>
-<pre><!--OUT:bench--><span class="hl">zero-copy=no   Mpps median 25.02  min 19.45  max 30.46  (n=5)</span>
-<span class="hl">zero-copy=yes  Mpps median 14.49  min 10.87  max 15.88  (n=5)</span><!--/OUT:bench--></pre>
+<pre><!--OUT:bench--><span class="hl">zero-copy=no   Mpps median 20.94  min 19.19  max 26.07  (n=5)</span>
+<span class="hl">zero-copy=yes  Mpps median 22.62  min 19.44  max 23.10  (n=5)</span><!--/OUT:bench--></pre>
     </div>
-    <p class="output-caption">Five runs each on a shared VM, and here zero-copy is <em>slower</em> (median 14.49 against 25.02). An earlier complete run of the same script on the same machine gave 14.91 (copy) and 15.93 (zero-copy), so do not trust either run alone. Why zero-copy does not simply win: it removes the client's copy into the shared buffer, but the server still copies out in both modes, the client must now hold every mbuf until the server has consumed it and then reclaim it (extra ring bookkeeping on the client's hot path), and the buffers are spread over the client's whole hugepage segment instead of a compact region, which costs cache and TLB locality. Measure on your workload, with pinned, otherwise idle cores.</p>
+    <p class="output-caption">Five runs each on a shared VM. In this capture the two modes are close (median 20.94 for copy against 22.62 for zero-copy, with overlapping min..max ranges). Earlier complete runs of the same script on the same machine gave 25.02 against 14.49, 14.91 against 15.93, and 19.74 against 19.97, so the ranking does not reproduce and no single run should be trusted. Why zero-copy does not simply win: it removes the client's copy into the shared buffer, but the server still copies out in both modes, the client must now hold every mbuf until the server has consumed it and then reclaim it (extra ring bookkeeping on the client's hot path), and the buffers are spread over the client's whole hugepage segment instead of a compact region, which costs cache and TLB locality. Measure on your workload, with pinned, otherwise idle cores.</p>
 
     <!-- ===================================================== 13 -->
     <h2 id="choosing"><span class="sec-num">13</span>Choosing an interface</h2>
@@ -1477,7 +1475,7 @@ MEMIF: memif_msg_receive_add_region(): Port 0 region 1 fd is not sealed against 
       <tbody>
         <tr><td>peer</td><td>VM (QEMU), container, process</td><td>container, process, VPP</td><td>DPDK secondary of the same primary</td><td>Linux kernel</td></tr>
         <tr><td>standard</td><td>virtio + vhost-user (any guest OS)</td><td>memif (DPDK, VPP, libmemif)</td><td>DPDK internal</td><td>Linux</td></tr>
-        <tr><td>copies per packet</td><td>2 per round trip (vhost copies in and out)</td><td>1 (0 on the client with zero-copy)</td><td>0 (pointers in shared hugepages)</td><td>kernel copies + syscalls</td></tr>
+        <tr><td>copies per packet (one way)</td><td>1: the vhost dequeue or enqueue copy (2 per round trip)</td><td>2 in copy mode (client and server each copy); 1 with a zero-copy client (the server still copies)</td><td>0 (pointers in shared hugepages)</td><td>kernel copies + syscalls</td></tr>
         <tr><td>trust</td><td>host must distrust the guest (address checks)</td><td>peers share memory; socket is the gate</td><td>full trust, same DPDK memory</td><td>kernel enforced</td></tr>
         <tr><td>hugepages</td><td>no (memfd with --no-huge)</td><td>no, except zero-copy client</td><td>yes for the primary (ch16)</td><td>no</td></tr>
       </tbody>
@@ -1492,7 +1490,7 @@ MEMIF: memif_msg_receive_add_region(): Port 0 region 1 fd is not sealed against 
       <li><strong>Crash in the data path when a guest disconnects</strong>: <code>destroy_device</code> returned while a burst was still using the vid; guest memory was unmapped under it. Wait for the data path before returning (vhostapp's <code>dp_busy</code>).</li>
       <li><strong><code>bind: Address already in use</code></strong> for a vhost or memif server: a stale socket file from a killed run. Remove it before starting (vhostapp <code>unlink()</code>s it), and do not start two servers on one path.</li>
       <li><strong>Server socket unreachable from a container</strong>: abstract sockets are per network namespace and filesystem sockets need a shared mount; pick deliberately (and see the security warning).</li>
-      <li><strong>Expecting a vector path and getting scalar</strong>: <code>vectorized=1</code> is not set, <code>mrg_rxbuf</code> is still 1, an Rx offload is enabled, or the SIMD width is too low. Turn on <code>pmd.net.virtio.init:info</code> logging and read the "disabled ... vectorized" line, or ask with <code>rte_eth_rx_burst_mode_get</code>.</li>
+      <li><strong>Expecting a vector path and getting scalar</strong>: <code>vectorized=1</code> is not set, <code>in_order</code> is still 1 (the default; on a split ring this disables vector Rx with no log message at all), <code>mrg_rxbuf</code> is still 1, an Rx offload is enabled, or the SIMD width is too low. (On a packed ring it is the reverse: <code>in_order=0</code> disables the vector paths.) Turn on <code>pmd.net.virtio.init:info</code> logging and read the "disabled ... vectorized" line, or ask with <code>rte_eth_rx_burst_mode_get</code>.</li>
       <li><strong>memif zero-copy fails to probe</strong> with "Zero-copy doesn't support multi-file segments": add <code>--single-file-segments</code> and run on hugepages.</li>
       <li><strong>Trusting guest addresses</strong> in your own back-end code: always translate through the memory table (<code>rte_vhost_va_from_guest_pa</code> with a length check). An untranslated GPA is a way for a VM to read host memory.</li>
       <li><strong>Legacy offload flags surprise</strong>: without <code>RTE_VHOST_USER_NET_COMPLIANT_OL_FLAGS</code>, dequeued mbufs may carry Tx offload requests for checksums the guest did not compute, which confuses an application that expects ethdev Rx semantics.</li>
@@ -1556,11 +1554,11 @@ MEMIF: memif_msg_receive_add_region(): Port 0 region 1 fd is not sealed against 
         <div class="terminal"><div class="term-bar"><span class="title">code/expected_output.txt (section 8)</span></div>
 <pre><!--OUT:tel--><span class="prompt">$ </span><span class="cmd">./vhostapp_tel -l 2 --no-pci --no-huge -m 256 --file-prefix=ch24-tel -- --seconds 7 ./tel.sock</span>
 <span class="prompt">$ </span><span class="cmd">echo /vhostapp/stats | dpdk-telemetry.py -f ch24-tel</span>
-{"/vhostapp/stats": {"vid": 0, "q1_guest_tx_dequeued": 9145152, "q0_guest_rx_enqueued": 9145152, "q0_guest_rx_full_drops": 0}}
+{"/vhostapp/stats": {"vid": 0, "q1_guest_tx_dequeued": 12004544, "q0_guest_rx_enqueued": 12004544, "q0_guest_rx_full_drops": 0}}
 <span class="prompt">$ </span><span class="cmd">echo /vhostapp/stats | dpdk-telemetry.py -f ch24-tel</span>
-{"/vhostapp/stats": {"vid": 0, "q1_guest_tx_dequeued": 14097504, "q0_guest_rx_enqueued": 14097504, "q0_guest_rx_full_drops": 0}}
+{"/vhostapp/stats": {"vid": 0, "q1_guest_tx_dequeued": 16683424, "q0_guest_rx_enqueued": 16683392, "q0_guest_rx_full_drops": 0}}
 telemetry command /vhostapp/stats registered
-exiting: dequeued=19256672 echoed=19256672 dropped=0<!--/OUT:tel--></pre></div>
+exiting: dequeued=26399200 echoed=26399200 dropped=0<!--/OUT:tel--></pre></div>
       </details>
     </div>
     <div class="exercise">
@@ -1578,7 +1576,7 @@ rte_vhost_driver_register() flags = 0x101
 <span class="hl">  [x] bit  8  RTE_VHOST_USER_NET_COMPLIANT_OL_FLAGS</span>
 connecting (client mode) on ./rc.sock, data path on lcore 2
 <span class="hl">[ctrl] new_device vid=0 socket=./rc.sock</span>
-exiting: dequeued=32851200 echoed=256 dropped=32850944
+exiting: dequeued=40229088 echoed=256 dropped=40228832
 <span class="hl">[ctrl] destroy_device vid=0</span>
 <span class="prompt">$ </span><span class="cmd">./vhostapp -l 2 --no-huge -m 256 --no-pci --file-prefix=ch24-rc -- --client --seconds 3 ./rc.sock   # start 2</span>
 rte_vhost_driver_register() flags = 0x101
@@ -1587,28 +1585,28 @@ rte_vhost_driver_register() flags = 0x101
 connecting (client mode) on ./rc.sock, data path on lcore 2
 <span class="hl">VHOST_CONFIG: (./rc.sock) last_used_idx (0) and vq-&gt;used-&gt;idx (256) mismatches;</span>
 VHOST_CONFIG: (./rc.sock) some packets maybe resent for Tx and dropped for Rx
-<span class="hl">VHOST_CONFIG: (./rc.sock) last_used_idx (0) and vq-&gt;used-&gt;idx (17664) mismatches;</span>
+<span class="hl">VHOST_CONFIG: (./rc.sock) last_used_idx (0) and vq-&gt;used-&gt;idx (55520) mismatches;</span>
 VHOST_CONFIG: (./rc.sock) some packets maybe resent for Tx and dropped for Rx
 <span class="hl">[ctrl] new_device vid=0 socket=./rc.sock</span>
-exiting: dequeued=34844192 echoed=0 dropped=34844192
+exiting: dequeued=26637920 echoed=0 dropped=26637920
 <span class="hl">[ctrl] destroy_device vid=0</span>
 <span class="dim">--- virtio side (server=1) log</span>
 VIRTIO_DRIVER: vhost_user_start_server(): (./rc.sock) waiting for client connection...
   Tx-pps:            0          Tx-bps:            0
 VIRTIO_DRIVER: vhost_user_update_link_state(): virtio-user port 0 is down
 Port 0: link state change event
-  Tx-pps:     10937189          Tx-bps:   5599841056
+  Tx-pps:     13408111          Tx-bps:   6864953320
 <span class="hl">VIRTIO_INIT: virtio_user_dev_server_reconnect(): server mode virtio-user reconnection succeeds!</span>
 Port 0: link state change event
-  Tx-pps:      7352561          Tx-bps:   3764511272
+  Tx-pps:      6800486          Tx-bps:   3481849200
 Port 0: link state change event
-  Tx-pps:      4261189          Tx-bps:   2181729256
+  Tx-pps:      2077841          Tx-bps:   1063854768
   Tx-pps:            0          Tx-bps:            0
-  TX-packets: 67695648       TX-dropped: 719229056     TX-total: 786924704
-  TX-packets: 67695648       TX-dropped: 719229056     TX-total: 786924704
+  TX-packets: 66867264       TX-dropped: 481489216     TX-total: 548356480
+  TX-packets: 66867264       TX-dropped: 481489216     TX-total: 548356480
 
 done<!--/OUT:reconnect--></pre></div>
-        <p>The virtio side survives both back-end restarts and logs <em>reconnection succeeds</em>. On the second connect librte_vhost restores the ring positions from the front-end and warns that <code>last_used_idx</code> does not match <code>used-&gt;idx</code>: packets that were in flight when the first back-end died "maybe resent for Tx and dropped for Rx". The peer here is txonly, so the first run shows the 256-packet stall of Lab 2 again, and the second run echoes nothing at all: the guest RX ring it inherits is still full from the first run.</p>
+        <p>The virtio side survives both back-end restarts and logs <em>reconnection succeeds</em>. On the second connect, <code>virtio_user</code> sends <code>SET_VRING_BASE</code> with 0 again (it does not remember where the old back-end stopped), so librte_vhost starts with <code>last_used_idx</code> = 0. When it maps the rings (<code>translate_ring_addresses()</code> in <span class="src-path">lib/vhost/vhost_user.c</span>) it compares that with <code>used-&gt;idx</code>, which it can read in shared memory and which still holds the old back-end's progress (256 and 55520 here). They disagree, so it adopts <code>used-&gt;idx</code> and warns: that resynchronisation from the shared ring is what makes the reconnect work. Packets the old back-end had taken but not finished are lost from its view, hence "some packets maybe resent for Tx and dropped for Rx". The peer here is txonly, so the first run shows the 256-packet stall of Lab 2 again, and the second run echoes nothing at all: the guest RX ring it inherits is still full from the first run.</p>
       </details>
     </div>
     <div class="exercise">
@@ -1628,7 +1626,7 @@ done<!--/OUT:reconnect--></pre></div>
         <li>virtio standardizes a paravirtual NIC: negotiated feature bits, a status byte walked to <code>DRIVER_OK</code>, virtqueues (guest RX = 2q, guest TX = 2q+1) and suppressible notifications.</li>
         <li>A split ring uses a descriptor table plus avail and used rings with free-running indexes; a packed ring writes AVAIL/USED flags into one descriptor array and uses wrap counters instead of indexes, touching fewer cache lines.</li>
         <li>vhost-user shares rings between processes: a unix socket carries messages and memory fds; the back-end mmaps the regions and translates every guest address. DPDK's <code>--no-huge</code> memory is a memfd, so this works without hugepages.</li>
-        <li><code>virtio_user</code> is the virtio PMD without PCI; <code>net_vhost</code> wraps librte_vhost as an ethdev. Vector paths need <code>vectorized=1</code>; the packed ring's AVX-512 path is the only vector Tx.</li>
+        <li><code>virtio_user</code> is the virtio PMD without PCI; <code>net_vhost</code> wraps librte_vhost as an ethdev. Vector paths need <code>vectorized=1</code>; on a split ring they also need <code>in_order=0</code> (the default <code>in_order=1</code> silently disables vector Rx), while the packed ring's AVX-512 paths need IN_ORDER and are the only vector Tx. The data-path choice is deterministic; the Mpps measured here on a shared VM is not, so read the burst-mode string, not the speed.</li>
         <li>A librte_vhost back-end registers a socket with flags, gets <code>new_device</code>/<code>destroy_device</code> on a control thread, dequeues (allocates + copies) and enqueues (copies, caller frees). Synchronize <code>destroy_device</code> with the data path.</li>
         <li>On the virtual pair, <code>rx_queue_count</code> is meaningful on net_vhost, descriptor status is not implemented, and queue full shows up as back-pressure on the peer.</li>
         <li>memif is a simpler shared-memory link: the client creates regions and rings, the server maps them; the socket (abstract or filesystem) is the security boundary, a secret prevents mix-ups, and the zero-copy client needs single-file hugepage segments.</li>

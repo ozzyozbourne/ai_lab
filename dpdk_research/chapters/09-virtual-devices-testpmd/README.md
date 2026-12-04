@@ -15,7 +15,7 @@ Open `index.html` in a browser (works from `file://`, no network needed).
   with many filters; `-- --crash` reproduces a 26.11 iterator crash.
 - `code/testpmd_recipes.sh` + `code/recipes/*.txt`: nine testpmd recipes and the
   "testpmd as a debugger" runs (vhost-user + virtio_user, net_null + hotplug).
-- `code/ladder.sh`: software-PMD throughput ladder (median of 5), writes `ladder.csv`.
+- `code/ladder.sh`: software-PMD throughput ladder (median of 5); replaces the committed `ladder.csv` only with `UPDATE_CSV=1`.
 - `code/lib.sh`: shared helpers and the cleanup trap; `mkpcap.py`, `read_pcap.py`,
   `count_flows.py`, `sendraw.py`: Python packet helpers (run with `python3 -I`).
 - `code/solutions/`: exercise 1 (flowgen flow count) and 2 (csum flags).

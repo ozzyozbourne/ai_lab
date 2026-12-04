@@ -1,6 +1,7 @@
 /* Chapter 16 widgets: multi-process memory, IPC sequences, pdump pipeline,
  * capture cost explorer. Vanilla JS on top of ../../assets/course.js.
- * Numbers shown in the widgets come from code/expected_output.txt. */
+ * Numbers shown in the widgets come from code/expected_output.txt
+ * (W1: section 1; W4: section 10, embedded as window.CH16_COST in index.html). */
 (function () {
   'use strict';
 
@@ -24,12 +25,12 @@
       S.text(svg, 380, 24, '/run/dpdk/ch16-ipc/', 'svg-label center bold mono');
       g.fConfig = S.text(svg, 264, 46, 'config', 'svg-label mono small');
       g.lock = S.group(svg);
-      S.rect(g.lock, 416, 35, 84, 17, 'svg-box c4', { rx: 3 });
-      S.text(g.lock, 458, 44, 'F_WRLCK pid A', 'svg-label small center');
+      S.rect(g.lock, 404, 35, 100, 17, 'svg-box c4', { rx: 3 });
+      S.text(g.lock, 454, 44, 'F_WRLCK pid A', 'svg-label small center');
       g.fMemseg = S.text(svg, 264, 66, 'fbarray_memseg-2048k-0-0', 'svg-label mono small');
       g.fMemzone = S.text(svg, 264, 84, 'fbarray_memzone  hugepage_info', 'svg-label mono small');
       g.fSock = S.text(svg, 264, 102, 'mp_socket', 'svg-label mono small');
-      g.fSock2 = S.text(svg, 264, 120, 'mp_socket_2830_20d9d4745d0', 'svg-label mono small');
+      g.fSock2 = S.text(svg, 264, 120, 'mp_socket_4059_279a4895970', 'svg-label mono small');
       g.fSock2.style.fill = 'var(--c5)';
 
       function proc(x, who, pid) {
@@ -56,12 +57,12 @@
         p.heapTxt = S.text(p.heap, x + 100, 380, '', 'svg-label mono small center', { style: 'font-size:10.5px' });
         return p;
       }
-      g.P = proc(20, 'PRIMARY', 2818);
-      g.S = proc(540, 'SECONDARY', 2830);
-      setText(g.P.codeTxt, '&on_ping 0x55fbf883be20');
-      setText(g.P.heapTxt, 'heap_buf 0x55fc058a81f0');
-      setText(g.S.codeTxt, '&on_ping 0x560aff2a4e20');
-      setText(g.S.heapTxt, '(0x55fc058a81f0 = nothing)');
+      g.P = proc(20, 'PRIMARY', 4038);
+      g.S = proc(540, 'SECONDARY', 4059);
+      setText(g.P.codeTxt, '&on_ping 0x555b3b8f5e20');
+      setText(g.P.heapTxt, 'heap_buf 0x555b545d01f0');
+      setText(g.S.codeTxt, '&on_ping 0x55e4f33d8e20');
+      setText(g.S.heapTxt, '(0x555b545d01f0 = nothing)');
 
       /* physical hugepages */
       g.phys = S.group(svg, 'svg-fade');
@@ -91,7 +92,7 @@
           [g.fConfig, g.lock, g.fMemseg, g.fMemzone, g.fSock, g.fSock2, g.P, g.S, g.phys,
             g.linkP, g.linkS, g.P.mz, g.S.mz, g.S.huge, g.S.cfg, g.cross, g.cross2, g.P.huge, g.P.cfg]
             .forEach(function (e) { show(e, false); });
-          g.S.title.textContent = 'pid 2830  (starting)';
+          g.S.title.textContent = 'pid 4059  (starting)';
           note('', '', '');
         },
         steps: [
@@ -107,7 +108,7 @@
             predict: { question: 'The config file exists and the primary holds its write lock. What does <code>--proc-type=auto</code> decide?',
               options: ['SECONDARY: the lock attempt fails, so a primary exists', 'PRIMARY: it could open the file', 'It refuses to start'],
               answer: 0, explain: 'eal_proc_type_detect() opens the file and tries F_SETLK. The lock fails, so the process becomes a secondary ("Auto-detected process type: SECONDARY").' },
-            run: function () { show(g.S, true); g.S.title.textContent = 'SECONDARY  pid 2830'; note('F_SETLK failed -> "Auto-detected process type: SECONDARY"'); } },
+            run: function () { show(g.S, true); g.S.title.textContent = 'SECONDARY  pid 4059'; note('F_SETLK failed -> "Auto-detected process type: SECONDARY"'); } },
           { caption: 'The secondary maps <code>config</code> at the primary\'s address, then maps every hugepage file listed in the memseg array at <em>exactly the same virtual address</em>. If that range is already taken in this process, start-up fails (the fix is <code>--base-virtaddr</code>).',
             run: function () { show(g.S.cfg, true); show(g.S.huge, true); show(g.linkS, true); show(g.fSock2, true);
               note('same physical pages, same virtual addresses', 'it also creates its own socket mp_socket_<pid>_<tsc>'); } },
@@ -118,7 +119,7 @@
             run: function () { show(g.S.mz, true); note('lookup -> 0x1041fdf00 (SAME address)', 'dpdk_buf -> "rte_malloc buffer of the primary"'); } },
           { caption: 'Everything outside DPDK memory is private: program text is loaded at a random address (PIE + ASLR), so <code>&amp;on_ping</code> differs, and the primary\'s heap pointer is meaningless here. Never share function pointers or <code>malloc</code> pointers.',
             run: function () { show(g.cross, true); show(g.cross2, true);
-              note('function pointers and malloc() pointers do NOT cross', 'measured: 0x55fbf883be20 (primary) vs 0x560aff2a4e20 (secondary)', 'this is why rte_hash needs the *_with_hash() calls across processes'); } }
+              note('function pointers and malloc() pointers do NOT cross', 'measured: 0x555b3b8f5e20 (primary) vs 0x55e4f33d8e20 (secondary)', 'this is why rte_hash needs the *_with_hash() calls across processes'); } }
         ]
       });
     })();
@@ -170,7 +171,7 @@
               predict: { question: 'Which thread runs <code>on_ping()</code> in the primary?', options: ['The IPC control thread (dpdk-mp-msg), not an lcore', 'The main lcore', 'A new thread per request'], answer: 0,
                 explain: 'IPC callbacks run in the dedicated IPC thread. That is why they must be short, must not allocate DPDK memory and must not send another request.' },
               draw: function (svg) { note(svg, X.p, 150, 'on_ping() in dpdk-mp-msg', 'c3'); } },
-            { caption: 'The callback builds a reply and calls <code>rte_mp_reply(&amp;reply, peer)</code>. <code>peer</code> is the requester\'s socket path <code>mp_socket_2830_...</code>. Returning without replying would leave the caller waiting.',
+            { caption: 'The callback builds a reply and calls <code>rte_mp_reply(&amp;reply, peer)</code>. <code>peer</code> is the requester\'s socket path <code>mp_socket_4059_...</code>. Returning without replying would leave the caller waiting.',
               draw: function (svg) { msg(svg, X.p, X.s1, 190, 'MP_REP "pong #1 ..."', 'c2'); } },
             { caption: 'The caller wakes: <code>nb_sent=1 nb_received=1</code>, <code>reply.msgs[0]</code> holds the answer. The caller must <code>free(reply.msgs)</code>.',
               draw: function (svg) { note(svg, X.s1, 235, 'nb_sent=1 nb_received=1', 'c2'); note(svg, X.s1, 265, 'free(reply.msgs)', 'c7'); } }
@@ -267,7 +268,7 @@
         filt: document.getElementById('pd-filt'), full: document.getElementById('pd-full'),
         epb: document.getElementById('pd-epb')
       };
-      var RING = 8, PATH_Y = 112, CB_X = 250;
+      var RING = 8, PATH_Y = 112, CB_X = 230, CB2_X = 345;
 
       /* static drawing */
       S.rect(svg, 8, 30, 470, 270, 'svg-box c7');
@@ -277,9 +278,23 @@
       S.box(svg, 20, 92, 70, 40, 'RX', 'c4');
       S.box(svg, 400, 92, 66, 40, 'TX', 'c4');
       S.arrow(svg, 90, PATH_Y, 398, PATH_Y, 'c3');
+      /* dumpcap always asks for RTE_PDUMP_FLAG_RXTX: one callback on the RX
+       * queue and one on the TX queue, so a forwarded packet is checked twice */
       var cb = S.group(svg, 'svg-fade');
-      var cbRect = S.rect(cb, CB_X - 70, 64, 140, 30, 'svg-box c5 dashed', { rx: 4 });
-      var cbTxt = S.text(cb, CB_X, 79, 'no RX callback', 'svg-label small center');
+      var cbRect = S.rect(cb, CB_X - 54, 56, 108, 40, 'svg-box c5 dashed', { rx: 4 });
+      var cbTxt = S.text(cb, CB_X, 70, 'no RX callback', 'svg-label small center');
+      var cbTxtB = S.text(cb, CB_X, 87, '', 'svg-label small center');
+      var cb2Rect = S.rect(cb, CB2_X - 54, 56, 108, 40, 'svg-box c5 dashed', { rx: 4 });
+      var cb2Txt = S.text(cb, CB2_X, 70, 'no TX callback', 'svg-label small center');
+      var cb2TxtB = S.text(cb, CB2_X, 87, '', 'svg-label small center');
+      function setCb(on) {
+        cbRect.setAttribute('class', 'svg-box c5' + (on ? '' : ' dashed'));
+        cb2Rect.setAttribute('class', 'svg-box c5' + (on ? '' : ' dashed'));
+        cbTxt.textContent = on ? 'pdump_rx()' : 'no RX callback';
+        cb2Txt.textContent = on ? 'pdump_tx()' : 'no TX callback';
+        cbTxtB.textContent = on ? 'BPF, copy dir=in' : '';
+        cb2TxtB.textContent = on ? 'BPF, copy dir=out' : '';
+      }
       var cbSub = S.text(svg, 20, 172, '', 'svg-label small');
       /* ring in shared memory */
       S.text(svg, 330, 196, 'ring "dumpcap-<pid>" (shared hugepage memory)', 'svg-label small center');
@@ -305,9 +320,8 @@
         state = { attached: false, phase: 'off', ipcT: 0, spawnT: 0, seq: 0, pkts: [], copies: [], ring: 0,
           drainT: 0, blocks: [], c: { rx: 0, acc: 0, filt: 0, full: 0, epb: 0 } };
         show(ipc, false);
-        cbRect.setAttribute('class', 'svg-box c5 dashed');
-        cbTxt.textContent = 'no RX callback';
-        cbSub.textContent = 'rx_burst() returns straight to the app';
+        setCb(false);
+        cbSub.textContent = 'rx_burst() / tx_burst() run no extra code';
         bAttach.textContent = 'Attach dpdk-dumpcap';
         drawRing(); counters();
       }
@@ -365,15 +379,13 @@
               show(ipc, false); ipcDot.setAttribute('cx', 488);
               if (state.phase === 'enabling') {
                 state.phase = 'on';
-                cbRect.setAttribute('class', 'svg-box c5');
-                cbTxt.textContent = 'pdump_rx(): BPF + copy';
-                cbSub.textContent = 'callback added by the alarm thread';
+                setCb(true);
+                cbSub.textContent = 'RX + TX callbacks added (dumpcap always uses RXTX)';
                 if (!state.blocks.length) { addBlock('SHB'); addBlock('IDB'); }
               } else {
                 state.phase = 'off';
-                cbRect.setAttribute('class', 'svg-box c5 dashed');
-                cbTxt.textContent = 'no RX callback';
-                cbSub.textContent = 'callback removed; ISB written, file closed';
+                setCb(false);
+                cbSub.textContent = 'callbacks removed; ISB written, file closed';
                 addBlock('ISB');
                 bAttach.textContent = 'Attach dpdk-dumpcap';
               }
@@ -384,26 +396,28 @@
           if (state.spawnT > 0.45) {
             state.spawnT = 0;
             var p = S.packet(pktLayer, 104, PATH_Y, 22, 14, null, String(1000 + state.seq % 8).slice(-1));
-            p.seq = state.seq++; p.checked = false;
+            p.seq = state.seq++; p.checkedRx = false; p.checkedTx = false;
             state.pkts.push(p);
           }
           /* move packets */
           state.pkts = state.pkts.filter(function (p) {
             var x = p._x + 120 * dt;
-            if (!p.checked && x >= CB_X) {
-              p.checked = true;
-              state.c.rx++;
-              if (state.phase === 'on' || state.phase === 'disabling') {
-                if (matches(p.seq)) {
-                  var c = S.packet(pktLayer, CB_X, PATH_Y + 18, 18, 12, 'c5', 'c');
-                  c.tx = 200 + 34 * Math.min(state.ring, RING - 1) + 15;
-                  state.copies.push(c);
-                } else {
-                  state.c.filt++;
-                  p.body.setAttribute('class', 'svg-packet c1');
-                }
+            /* the same work runs twice: in the RX callback (dir=in) and,
+             * when the packet is sent, in the TX callback (dir=out) */
+            [[CB_X, 'checkedRx', 'i'], [CB2_X, 'checkedTx', 'o']].forEach(function (k) {
+              if (p[k[1]] || x < k[0]) return;
+              p[k[1]] = true;
+              if (k[1] === 'checkedRx') state.c.rx++;
+              if (state.phase !== 'on' && state.phase !== 'disabling') return;
+              if (matches(p.seq)) {
+                var c = S.packet(pktLayer, k[0], PATH_Y + 18, 18, 12, 'c5', k[2]);
+                c.tx = 200 + 34 * Math.min(state.ring, RING - 1) + 15;
+                state.copies.push(c);
+              } else {
+                state.c.filt++;
+                p.body.setAttribute('class', 'svg-packet c1');
               }
-            }
+            });
             if (x > 430) { p.remove(); return false; }
             S.moveTo(p, x, PATH_Y);
             return true;
@@ -508,8 +522,10 @@
           txt += ', i.e. <strong>+' + (ns - nsBase).toFixed(1) + ' ns</strong> over the baseline (' + nsBase.toFixed(1) + ' ns).';
           if (r.recv !== '-' && r.recv) {
             var dr = parseInt(r.drop, 10), rc = parseInt(r.recv, 10);
-            txt += ' dumpcap saw ' + CourseJS.fmt(rc) + ' packets; ' + (dr === 0 ? 'pdump dropped none.' :
-              'pdump dropped ' + CourseJS.fmt(dr) + ' copies (' + (100 * dr / (rc + dr)).toFixed(2) + ' %) because the capture ring was full.');
+            txt += ' The pdump callbacks examined ' + CourseJS.fmt(rc) + ' packets (accepted + filtered, RX and TX together: every' +
+              ' forwarded packet is examined twice; dumpcap prints this number as "received", but it is not what dumpcap received). ' +
+              (dr === 0 ? 'pdump dropped no copies.' :
+              'pdump dropped ' + CourseJS.fmt(dr) + ' copies (' + (100 * dr / rc).toFixed(2) + ' % of the packets examined): the capture ring was full or the pool empty.');
           }
           if (revealed[k] && guessed[k] != null) {
             var err = Math.abs(guessed[k] - r.med) / r.med * 100;

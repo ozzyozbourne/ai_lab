@@ -418,7 +418,12 @@
     var SIZES = [4, 8, 16, 32];
     var DRAINS = [25, 50, 100, 200, 0];
     var SCALE = 100;             // simulated microseconds per real second
-    var st, layer, slotsG, timerBar, timerTxt, bufTxt;
+    var st, layer, slotsG, timerBar, timerTxt, bufTxt, skipTxt;
+    // At high rates many frames are "in flight" between RX and the buffer at
+    // once; drawing them all piles squares into a solid bar over the boxes.
+    // Draw at most MAX_FLY travelling frames; the rest appear directly in
+    // their buffer slot and are counted in the "+N" label.
+    var MAX_FLY = 4;
     function rate() { return RATES[+rateIn.value]; }
     function size() { return SIZES[+sizeIn.value]; }
     function drain() { return DRAINS[+drainIn.value]; }
@@ -440,6 +445,7 @@
       var n = size(), w = SW / n;
       for (var i = 0; i < n; i++) S.rect(slotsG, SX + i * w + 1, SY - 18, w - 2, 36, 'svg-slot');
       bufTxt = S.text(svg, SX + SW / 2, SY + 44, '', 'svg-label center small');
+      skipTxt = S.text(svg, 205, 152, '', 'svg-label center small muted');
       box(646, 62, 68, 56, 'port 1 TX', 'tx_burst()', 'c4');
       S.arrow(svg, 100, LANE, 138, LANE, 'c7');
       S.arrow(svg, 270, LANE, SX - 8, LANE, 'c7');
@@ -468,7 +474,7 @@
     var anim = new CourseJS.Animator({
       root: root, autoplay: 'visible', speed: 1,
       onReset: function () {
-        st = { t: 0, next: 0, tick: 0, buf: [], pk: [], rx: 0, tx: 0, full: 0, timer: 0, waitSum: 0, waitN: 0, maxWait: 0, last: '' };
+        st = { t: 0, next: 0, tick: 0, skipped: 0, buf: [], pk: [], rx: 0, tx: 0, full: 0, timer: 0, waitSum: 0, waitN: 0, maxWait: 0, last: '' };
         build();
       },
       onFrame: function (dt) {
@@ -477,9 +483,21 @@
         // arrivals: Poisson-ish -> deterministic spacing with jitter
         var gap = 1e6 / rate();
         if (st.next === 0) st.next = gap * Math.random();
+        // every drawn frame still left of the buffer counts, including ones
+        // already flushed logically (a full buffer can be sent before the
+        // last frame's square has arrived)
+        var flying = st.pk.filter(function (q) { return q._x < SX - 10; }).length;
         while (st.t >= st.next) {
-          var p = S.packet(layer, 55, LANE, 14, 12, 'c2');
-          p.born = st.next; p.tx = 205; p.ty = LANE; p.phase = 0;
+          var p;
+          if (flying < MAX_FLY) {
+            p = S.packet(layer, 55, LANE, 14, 12, 'c2');
+            p.tx = 205; p.phase = 0; flying++;
+          } else {
+            // too many on the wire to draw legibly: place it in its slot
+            p = S.packet(layer, slotX(st.buf.length), LANE, 14, 12, 'c1');
+            p.tx = p._x; p.phase = 1; st.skipped++;
+          }
+          p.born = st.next; p.ty = LANE;
           st.pk.push(p); st.rx++;
           p.slot = st.buf.length; st.buf.push(p);
           if (st.buf.length >= n) flush('full');
@@ -509,6 +527,7 @@
           return true;
         });
         // the moving packet object from S.packet is a group: remove it via parent
+        skipTxt.textContent = st.skipped ? '+' + CourseJS.fmt(st.skipped) + ' not drawn in flight' : '';
         bufTxt.textContent = 'buffered ' + st.buf.length + ' / ' + n + (st.last ? '  — last: ' + st.last : '');
         stat('l2-rx', CourseJS.fmt(st.rx)); stat('l2-tx', CourseJS.fmt(st.tx));
         stat('l2-full', CourseJS.fmt(st.full)); stat('l2-timer', CourseJS.fmt(st.timer));

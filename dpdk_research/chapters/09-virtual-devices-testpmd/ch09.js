@@ -83,7 +83,7 @@
       S.clear(svg);
       var be = B[cur];
       S.box(svg, 200, 10, 240, 44, 'your forwarding loop', 'c1');
-      S.text(svg, 320, 70, 'rte_eth_rx_burst() / rte_eth_tx_burst()  (ethdev API, unchanged)', 'svg-label center small mono');
+      S.text(svg, 320, 70, 'rx_burst() / tx_burst(): ethdev API, unchanged', 'svg-label center small mono');
       S.line(svg, 60, 80, 580, 80, 'svg-line');
       S.box(svg, 140, 92, 360, 34, be.layers[0], 'c5');
       S.box(svg, 140, 132, 360, 34, be.layers[1], 'c5');
@@ -100,7 +100,15 @@
       pathY = be.kernel ? [30, 110, 150, 215] : [30, 110, 150];
       g = S.group(svg);
       pkts = [];
-      for (var i = 0; i < 5; i++) pkts.push({ el: S.packet(g, 240, 30, 18, 11, null), t: i / 5 });
+      /* packets travel in two lanes just outside the layer boxes (x 140..500)
+       * so they never cover the box labels: RX lane on the left, TX on the right */
+      S.text(svg, 124, 12, 'rx', 'svg-label center small muted');
+      S.text(svg, 516, 12, 'tx', 'svg-label center small muted');
+      for (var i = 0; i < 5; i++) {
+        var pe = S.packet(g, 124, 30, 16, 10, null);
+        pe.style.transition = 'none';   /* jump between lanes instead of sliding across the labels */
+        pkts.push({ el: pe, t: i / 5 });
+      }
       CJ.$$('button', ctrl).forEach(function (b) { b.classList.toggle('primary', b.getAttribute('data-k') === cur); });
       var L = ladderOf(be.ladder);
       info.innerHTML = '<strong>' + be.title + '</strong>: ' + be.text +
@@ -124,8 +132,8 @@
           p.t = (p.t + dt * v) % 1;
           /* down through the layers on the left (rx), back up on the right (tx) */
           var u = p.t * 2, x, y, seg;
-          if (u < 1) { seg = Math.min(n - 1, Math.floor(u * n)); var f = u * n - seg; x = 250 + i * 6; y = CJ.lerp(pathY[n - seg], pathY[n - seg - 1], f); }
-          else { u -= 1; seg = Math.min(n - 1, Math.floor(u * n)); f = u * n - seg; x = 390 + i * 6; y = CJ.lerp(pathY[seg], pathY[seg + 1], f); }
+          if (u < 1) { seg = Math.min(n - 1, Math.floor(u * n)); var f = u * n - seg; x = 124; y = CJ.lerp(pathY[n - seg], pathY[n - seg - 1], f); }
+          else { u -= 1; seg = Math.min(n - 1, Math.floor(u * n)); f = u * n - seg; x = 516; y = CJ.lerp(pathY[seg], pathY[seg + 1], f); }
           S.moveTo(p.el, x, y);
         });
       }
@@ -214,7 +222,8 @@
       if (str === '') return { err: 'no bus and no class layer: rte_dev_iterator_init() fails (EINVAL), the loop visits nothing' };
       var L = layers(str);
       if (L.bus && L.bus !== 'vdev' && L.bus !== 'pci') return { err: 'Could not find bus "' + L.bus + '" (-EFAULT)' };
-      if (L.cls && L.cls !== 'eth') return { err: 'Could not find class "' + L.cls + '": only the eth class is registered as an rte_class in 26.11' };
+      if (L.cls === 'vdpa') return { hit: [], state: 'class "vdpa" exists (lib/vhost/vdpa.c registers it); there are no vDPA devices here', err: '' };
+      if (L.cls && L.cls !== 'eth') return { err: 'Could not find class "' + L.cls + '": in 26.11 only eth and vdpa register an rte_class' };
       if (!L.bus && !L.cls) return { err: 'Either bus or class must be specified (EINVAL)' };
       var hit = devs.filter(function (d) {
         if (L.bus && d.bus !== L.bus) return false;
@@ -238,8 +247,11 @@
       if (/^(bus|class)=/.test(str)) {
         var L = layers(str);
         if (!L.drv_str) return { crash: true, err: 'SIGSEGV: rte_devargs_parse() leaves devargs.args NULL for a filter without a driver layer, and rte_eth_iterator_init() calls strlen() on it (DPDK 26.11). Use "class=eth,..." or the simplified "name" form.' };
-        if (L.cls && L.cls !== 'eth') return { err: 'Could not find class "' + L.cls + '"' };
-        return { hit: [], state: 'bus_str="name=" (empty device name) cls_str="+' + L.drv_str + '"', err: 'parses, but the bus part becomes "name=" with an empty name, so no port matches' };
+        if (L.cls && L.cls !== 'eth' && L.cls !== 'vdpa') return { err: 'Could not find class "' + L.cls + '"' };
+        var bname = (L.busKv && L.busKv.name != null) ? L.busKv.name : '';
+        if (!bname) return { hit: [], state: 'bus_str="name=" (empty device name) cls_str="+' + L.drv_str + '"', err: 'parses, but the bus layer has no name=, so the bus part becomes "name=" with an empty name and no port matches. Add name=<device> to the bus layer.' };
+        var bd = eth.filter(function (x) { return x.name === bname && (!L.bus || x.bus === L.bus); });
+        return { hit: bd, state: 'bus_str="name=' + bname + '" cls_str="+' + L.drv_str + '"' };
       }
       var P = legacy(str);
       var d = devs.filter(function (x) { return x.name === P.name; })[0];
@@ -259,8 +271,9 @@
       S.box(svg, 10, 214, 110, 40, 'bus: pci', 'c7');
       S.text(svg, 65, 270, '--no-pci: not scanned', 'svg-label center small muted');
       S.box(svg, 520, 40, 110, 40, 'class: eth', 'c4');
-      var cb = S.box(svg, 520, 150, 115, 40, 'no rte_class', 'c7'); cb.label.setAttribute('class', 'svg-label center small');
+      var cb = S.box(svg, 520, 150, 115, 40, 'no rte_class *', 'c7'); cb.label.setAttribute('class', 'svg-label center small');
       S.text(svg, 577, 204, 'crypto devices', 'svg-label center small muted');
+      S.text(svg, 577, 218, '* classes: eth, vdpa only', 'svg-label center small muted');
       devs.forEach(function (d, i) {
         var y = 12 + i * 21, x = 170;
         var hit = hitNames.indexOf(d.name) >= 0;

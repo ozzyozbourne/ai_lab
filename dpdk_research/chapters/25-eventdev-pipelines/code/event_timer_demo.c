@@ -4,6 +4,9 @@
  * dispatcher library.
  *
  *   lcore 0 (main)    : arms / cancels timers, injects two CPU events
+ *                       through its OWN event port 1 (producer only, no
+ *                       links): ports are not thread safe, so the main
+ *                       lcore must not touch the dispatcher's port 0
  *   lcore 1 (worker)  : runs the DISPATCHER service, which dequeues from
  *                       event port 0 and calls the handler whose match
  *                       callback accepts the event (timer vs CPU)
@@ -35,6 +38,8 @@
 #define TICK_NS   UINT64_C(10000000)          /* 10 ms */
 #define DISP_LCORE 1
 #define SVC_LCORE  2
+#define DISP_PORT  0                          /* dequeued by lcore 1 */
+#define INJ_PORT   1                          /* main lcore's producer port */
 
 static const uint8_t dev = 0;
 static uint64_t t0, hz;
@@ -171,7 +176,7 @@ int main(int argc, char **argv)
 
 	rte_event_dev_info_get(dev, &info);
 	struct rte_event_dev_config cfg = {
-		.nb_event_queues = 1, .nb_event_ports = 1,
+		.nb_event_queues = 1, .nb_event_ports = 2,   /* dispatcher + injector */
 		.nb_events_limit = 1024, .nb_event_queue_flows = 1024,
 		.nb_event_port_dequeue_depth = 16, .nb_event_port_enqueue_depth = 16,
 		.dequeue_timeout_ns = info.min_dequeue_timeout_ns,
@@ -184,10 +189,13 @@ int main(int argc, char **argv)
 	qc.nb_atomic_order_sequences = 1024;
 	if (rte_event_queue_setup(dev, 0, &qc))
 		rte_exit(1, "queue setup\n");
-	rte_event_port_default_conf_get(dev, 0, &pc);
-	if (rte_event_port_setup(dev, 0, &pc))
+	rte_event_port_default_conf_get(dev, DISP_PORT, &pc);
+	if (rte_event_port_setup(dev, DISP_PORT, &pc) ||
+	    rte_event_port_setup(dev, INJ_PORT, &pc))
 		rte_exit(1, "port setup\n");
-	rte_event_port_link(dev, 0, &q, NULL, 1);
+	/* Only the dispatcher's port is linked; INJ_PORT just enqueues NEW. */
+	if (rte_event_port_link(dev, DISP_PORT, &q, NULL, 1) != 1)
+		rte_exit(1, "port link\n");
 
 	rte_event_timer_adapter_caps_get(dev, &caps);
 	printf("timer adapter caps=0x%x: %s%s\n", caps,
@@ -200,7 +208,7 @@ int main(int argc, char **argv)
 		make_adapter(1, RTE_EVENT_TIMER_ADAPTER_F_PERIODIC);
 	uint32_t nports;
 	rte_event_dev_attr_get(dev, RTE_EVENT_DEV_ATTR_PORT_COUNT, &nports);
-	printf("event ports after creating 2 adapters: %u (we configured 1)\n", nports);
+	printf("event ports after creating 2 adapters: %u (we configured 2)\n", nports);
 
 	if (rte_event_dev_service_id_get(dev, &sid) == 0)
 		map_service(sid, "scheduler");
@@ -209,7 +217,7 @@ int main(int argc, char **argv)
 	struct rte_dispatcher *disp = rte_dispatcher_create(dev);
 	if (disp == NULL)
 		rte_exit(1, "dispatcher create\n");
-	rte_dispatcher_bind_port_to_lcore(disp, 0, 16, 0, DISP_LCORE);
+	rte_dispatcher_bind_port_to_lcore(disp, DISP_PORT, 16, 0, DISP_LCORE);
 	int h1 = rte_dispatcher_register(disp, match_timer, NULL, process_timer, NULL);
 	int h2 = rte_dispatcher_register(disp, match_cpu, NULL, process_cpu, "cpu  ");
 	printf("dispatcher handlers: timer=%d cpu=%d\n", h1, h2);
@@ -251,12 +259,13 @@ int main(int argc, char **argv)
 	enum rte_event_timer_state st = tim[1].state;
 	printf("cancelled %u timer (100 ms), state now=%d (2=CANCELED)\n", nc, st);
 
-	/* two plain CPU events through the same port/queue, same dispatcher */
+	/* two plain CPU events into the same queue, same dispatcher, but
+	 * through the main lcore's own port: lcore 1 owns port 0. */
 	for (uint64_t k = 1; k <= 2; k++) {
 		struct rte_event ev = { .op = RTE_EVENT_OP_NEW, .queue_id = 0,
 			.sched_type = RTE_SCHED_TYPE_ATOMIC,
 			.event_type = RTE_EVENT_TYPE_CPU, .flow_id = 1, .u64 = k };
-		while (rte_event_enqueue_burst(dev, 0, &ev, 1) != 1)
+		while (rte_event_enqueue_burst(dev, INJ_PORT, &ev, 1) != 1)
 			;
 		rte_delay_ms(20);
 	}

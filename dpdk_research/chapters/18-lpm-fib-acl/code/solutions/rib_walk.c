@@ -9,6 +9,7 @@
  */
 #include <stdio.h>
 #include <inttypes.h>
+#include <rte_errno.h>
 #include <rte_eal.h>
 #include <rte_ip.h>
 #include <rte_rib.h>
@@ -31,6 +32,8 @@ int main(int argc, char **argv)
 		return 1;
 	struct rte_rib_conf c = { .ext_sz = sizeof(struct ext), .max_nodes = 64 };
 	struct rte_rib *rib = rte_rib_create("walk", SOCKET_ID_ANY, &c);
+	if (rib == NULL)
+		rte_exit(EXIT_FAILURE, "rte_rib_create(walk): %s\n", rte_strerror(rte_errno));
 	static const struct { uint32_t ip; uint8_t d; } r[] = {
 		{ RTE_IPV4(10, 0, 0, 0), 8 },   { RTE_IPV4(10, 1, 0, 0), 16 },
 		{ RTE_IPV4(10, 1, 1, 0), 24 },  { RTE_IPV4(10, 1, 1, 128), 25 },
@@ -39,6 +42,8 @@ int main(int argc, char **argv)
 	};
 	for (unsigned i = 0; i < RTE_DIM(r); i++) {
 		struct rte_rib_node *n = rte_rib_insert(rib, r[i].ip, r[i].d);
+		if (n == NULL)
+			rte_exit(EXIT_FAILURE, "rte_rib_insert: %s\n", rte_strerror(rte_errno));
 		rte_rib_set_nh(n, i + 1);
 		((struct ext *)rte_rib_get_ext(n))->metric = 10 * (i + 1);
 	}

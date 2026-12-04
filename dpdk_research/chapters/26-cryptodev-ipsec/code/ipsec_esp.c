@@ -90,6 +90,8 @@ make_sa(struct rte_ipsec_session *ss, int inbound)
 	if (sz < 0)
 		return sz;
 	ss->sa = rte_zmalloc("ch26_sa", sz, RTE_CACHE_LINE_SIZE);
+	if (ss->sa == NULL)
+		return -ENOMEM;
 	rc = rte_ipsec_sa_init(ss->sa, &prm, sz);
 	if (rc < 0)
 		return rc;
@@ -105,7 +107,9 @@ make_sa(struct rte_ipsec_session *ss, int inbound)
 	return rte_ipsec_session_prepare(ss);
 }
 
-/* One full lookaside round trip for a burst. Returns packets that survived. */
+/* One full lookaside round trip for a burst. Returns packets that survived;
+ * they are at the front of mb[] (this demo uses one SA per burst, so there
+ * is one group). Packets that were rejected are freed here. */
 static uint16_t
 ipsec_burst(struct rte_ipsec_session *ss, struct rte_mbuf *mb[], uint16_t n)
 {
@@ -137,7 +141,12 @@ ipsec_burst(struct rte_ipsec_session *ss, struct rte_mbuf *mb[], uint16_t n)
 						 mb, grp, d);
 	for (uint16_t g = 0; g < ng; g++) {
 		struct rte_ipsec_session *gs = grp[g].id.ptr;
-		ok += rte_ipsec_pkt_process(gs, grp[g].m, grp[g].cnt);
+		uint16_t good = rte_ipsec_pkt_process(gs, grp[g].m, grp[g].cnt);
+		/* rejected packets (bad ICV, replay, ...) were moved behind the
+		 * good ones: they are ours to free */
+		for (uint16_t i = good; i < grp[g].cnt; i++)
+			rte_pktmbuf_free(grp[g].m[i]);
+		ok += good;
 	}
 	for (uint16_t i = 0; i < d; i++)
 		rte_crypto_op_free(done[i]);
@@ -186,17 +195,24 @@ main(int argc, char **argv)
 
 	struct rte_cryptodev_config conf = { .socket_id = rte_socket_id(), .nb_queue_pairs = 1 };
 	struct rte_cryptodev_qp_conf qc = { .nb_descriptors = 128 };
-	rte_cryptodev_configure(cdev, &conf);
+	if (rte_cryptodev_configure(cdev, &conf) < 0)
+		rte_exit(EXIT_FAILURE, "cryptodev configure\n");
 	sess_mp = rte_cryptodev_sym_session_pool_create("ch26_esess", 8,
 			rte_cryptodev_sym_get_private_session_size(cdev), 0, 0, rte_socket_id());
+	if (sess_mp == NULL)
+		rte_exit(EXIT_FAILURE, "session pool: %s\n", rte_strerror(rte_errno));
 	qc.mp_session = sess_mp;
-	rte_cryptodev_queue_pair_setup(cdev, 0, &qc, rte_socket_id());
-	rte_cryptodev_start(cdev);
+	if (rte_cryptodev_queue_pair_setup(cdev, 0, &qc, rte_socket_id()) < 0)
+		rte_exit(EXIT_FAILURE, "qp setup\n");
+	if (rte_cryptodev_start(cdev) < 0)
+		rte_exit(EXIT_FAILURE, "cryptodev start\n");
 	mbuf_mp = rte_pktmbuf_pool_create("ch26_embuf", 64, 0, 0,
 			RTE_MBUF_DEFAULT_BUF_SIZE, rte_socket_id());
 	/* 32 bytes of private room: lib/ipsec stores the GCM nonce there */
 	op_mp = rte_crypto_op_pool_create("ch26_eop", RTE_CRYPTO_OP_TYPE_SYMMETRIC,
 			64, 0, 32, rte_socket_id());
+	if (mbuf_mp == NULL || op_mp == NULL)
+		rte_exit(EXIT_FAILURE, "pool create: %s\n", rte_strerror(rte_errno));
 
 	outer.src_addr = rte_cpu_to_be_32(RTE_IPV4(10, 26, 9, 1));	/* gateway A */
 	outer.dst_addr = rte_cpu_to_be_32(RTE_IPV4(10, 26, 9, 2));	/* gateway B */
@@ -249,6 +265,8 @@ main(int argc, char **argv)
 
 	/* keep a copy of ESP packet 0 for the replay test */
 	struct rte_mbuf *replay = rte_pktmbuf_copy(mb[0], mbuf_mp, 0, UINT32_MAX);
+	if (replay == NULL)
+		rte_exit(EXIT_FAILURE, "mbuf copy\n");
 	replay->l2_len = 0;
 	replay->l3_len = 20;
 
@@ -266,7 +284,7 @@ main(int argc, char **argv)
 			memcmp(rte_pktmbuf_mtod(mb[0], void *), inner_copy, 60) == 0) ? "yes" : "NO");
 		printf("  payload: \"%s\"\n", rte_pktmbuf_mtod_offset(mb[0], char *, 28));
 	}
-	for (int i = 0; i < back; i++)
+	for (int i = 0; i < back; i++)	/* the rejected ones were freed in ipsec_burst */
 		rte_pktmbuf_free(mb[i]);
 
 	/* ---------------- replay ---------------- */
@@ -274,7 +292,7 @@ main(int argc, char **argv)
 	struct rte_mbuf *r[1] = { replay };
 	back = ipsec_burst(&in_ss, r, 1);
 	printf("  -> %u packet(s) accepted\n", back);
-	if (back)
+	if (back)		/* if rejected, ipsec_burst already freed it */
 		rte_pktmbuf_free(r[0]);
 
 	rte_cryptodev_sym_session_free(cdev, out_ss.crypto.ses);

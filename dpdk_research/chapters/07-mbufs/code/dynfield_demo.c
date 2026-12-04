@@ -111,6 +111,8 @@ int main(int argc, char **argv)
 	if (mp == NULL)
 		rte_exit(EXIT_FAILURE, "pool: %s\n", rte_strerror(rte_errno));
 	struct rte_mbuf *m = rte_pktmbuf_alloc(mp);
+	if (m == NULL)
+		rte_exit(EXIT_FAILURE, "alloc failed\n");
 
 	uint64_t t0 = rte_rdtsc();
 	*lat_field(m) = t0;                       /* "stamped at RX" */
@@ -120,12 +122,13 @@ int main(int argc, char **argv)
 
 	rte_delay_us_block(50);                    /* "processing" */
 
-	if (m->ol_flags & sampled_flag)
+	if (m->ol_flags & sampled_flag) {
+		/* read the clock ONCE so both numbers describe the same moment */
+		uint64_t dt = rte_rdtsc() - *lat_field(m);
 		printf("sampled packet: %" PRIu64 " TSC cycles since stamp "
 		       "(~%.0f us at %" PRIu64 " Hz)\n",
-		       rte_rdtsc() - *lat_field(m),
-		       (double)(rte_rdtsc() - *lat_field(m)) * 1e6 / rte_get_tsc_hz(),
-		       rte_get_tsc_hz());
+		       dt, (double)dt * 1e6 / rte_get_tsc_hz(), rte_get_tsc_hz());
+	}
 	if (m->ol_flags & ts_rx_flag)
 		printf("rx timestamp field = %" PRIu64 "\n",
 		       *RTE_MBUF_DYNFIELD(m, ts_off, rte_mbuf_timestamp_t *));

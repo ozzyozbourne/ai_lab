@@ -98,6 +98,7 @@
     <p>The price is realism. A software PMD has its own costs (system calls, copies, a kernel in the path) and its own limits (no hardware offloads, no real RSS, no descriptor rings). Knowing those costs is what separates a useful test from a misleading benchmark, so this chapter measures them.</p>
 
     <figure class="diagram">
+      <div class="wide-svg">
       <svg viewBox="0 0 720 270" role="img" aria-labelledby="f1t">
         <title id="f1t">One application, the ethdev API, then many PMDs, each with a different backend</title>
         <rect class="svg-box c1" x="230" y="10" width="260" height="40"/>
@@ -128,6 +129,7 @@
         <text class="svg-label center small" x="632" y="216">NIC hardware</text>
         <text class="svg-label small muted" x="20" y="258">Everything left of the dashed box runs on this VM; the code above the API is identical in every case.</text>
       </svg>
+      </div>
       <figcaption><span class="fig-num"></span>The ethdev abstraction. Replace the PMD and the application does not change; only the cost per packet and the available features change.</figcaption>
     </figure>
 
@@ -149,7 +151,7 @@
       <li>A <span class="key-term">bus</span> (<code>struct rte_bus</code>) knows how to <em>scan</em> for devices and <em>probe</em> them. The PCI bus reads <code>/sys/bus/pci/devices</code>; the <span class="key-term">vdev bus</span> has nothing to scan and creates a device only for each <code>--vdev</code> you give it.</li>
       <li>A <span class="key-term">device</span> (<code>struct rte_device</code>) is one thing found on a bus: a PCI function <code>0000:02:00.0</code> or a virtual device <code>net_null0</code>. It has a name, a NUMA node, and the devargs it was created with.</li>
       <li>A <span class="key-term">driver</span> (<code>struct rte_driver</code>) registers itself on one bus at program start (a constructor, see <code>RTE_PMD_REGISTER_VDEV</code> below). When the bus finds a device the driver accepts, it calls the driver's <code>probe()</code>.</li>
-      <li>A <span class="key-term">class</span> (<code>struct rte_class</code>) is the kind of object a driver creates: <code>eth</code> for ethdev ports. Probe creates the class object (a port id, a cryptodev id) that your application uses. In 26.11 only the <code>eth</code> class registers an <code>rte_class</code>; the class layer is what lets you filter ports by MAC address.</li>
+      <li>A <span class="key-term">class</span> (<code>struct rte_class</code>) is the kind of object a driver creates: <code>eth</code> for ethdev ports. Probe creates the class object (a port id, a cryptodev id) that your application uses. In 26.11 only two classes register an <code>rte_class</code>: <code>eth</code> (<code>lib/ethdev/rte_class_eth.c</code>) and <code>vdpa</code> (<code>lib/vhost/vdpa.c</code>, linked in through librte_vhost). cryptodev, eventdev and the other device libraries have none, so <code>class=crypto</code> is not a valid filter. The eth class layer is what lets you filter ports by MAC address.</li>
     </ul>
 
     <figure class="diagram">
@@ -386,7 +388,7 @@ RTE_DEV_FOREACH(dev, &quot;bus=vdev/class=eth&quot;)
    -&gt; 3 devices
 RTE_ETH_FOREACH_MATCHING_DEV(port, filter)
    class=eth,                                     -&gt; 0(net_null0) 1(net_null1) 2(net_ring0)
-<span class="hl">   class=eth,mac=12:F4:6A:0F:86:5A                -&gt; 1(net_null1)</span>
+<span class="hl">   class=eth,mac=DE:A6:5A:B9:8C:87                -&gt; 1(net_null1)</span>
    class=eth,mac=00:00:00:00:00:00                -&gt; 2(net_ring0)
    net_ring0                                      -&gt; 2(net_ring0)
 <span class="hl">   vdev:net_null1                                 -&gt; 1(net_null1)</span>
@@ -397,6 +399,7 @@ RTE_ETH_FOREACH_MATCHING_DEV(port, filter)
 <span class="err">EAL: failed to parse device &quot;class=crypto&quot;</span>
 <span class="err">   class=crypto                                   -&gt; error -14 (Bad address)</span>
    bus=vdev/class=eth/driver=net_null             -&gt; (no port)
+<span class="hl">   bus=vdev,name=net_null1/class=eth/driver=net_null -&gt; 1(net_null1)</span>
 rte_devargs_parse() on -a / --vdev style strings
    0000:02:00.0                         -&gt; bus=pci  name=0000:02:00.0   args=&quot;&quot;
    02:00.0,txq_inline=128               -&gt; bus=pci  name=02:00.0        args=&quot;txq_inline=128&quot;
@@ -404,14 +407,15 @@ rte_devargs_parse() on -a / --vdev style strings
    net_null0,size=128                   -&gt; bus=vdev name=net_null0      args=&quot;size=128&quot;
    vdev:net_tap0,iface=ch09tap0         -&gt; bus=vdev name=net_tap0       args=&quot;iface=ch09tap0&quot;</pre>
 </div>
-    <p class="output-caption">Read the filters top to bottom. An empty string visits nothing. <code>class=eth,</code> (with the comma) visits every port; <code>class=eth,mac=...</code> picks one port by MAC (net_ring always reports 00:00:00:00:00:00). Simplified names work, and old-syntax arguments such as <code>size=64</code> are <em>ignored</em> when matching. <code>class=crypto</code> fails because only the eth class is registered.</p>
+    <p class="output-caption">Read the filters top to bottom. An empty string visits nothing. <code>class=eth,</code> (with the comma) visits every port; <code>class=eth,mac=...</code> picks one port by MAC (net_ring always reports 00:00:00:00:00:00). Simplified names work, and old-syntax arguments such as <code>size=64</code> are <em>ignored</em> when matching. <code>class=crypto</code> fails because cryptodev registers no <code>rte_class</code> (only eth and vdpa do). The last two lines are the generic three-layer syntax: without <code>name=</code> in the bus layer it matches nothing, with <code>name=net_null1</code> it matches that port.</p>
 
-    <div class="callout pitfall"><div class="callout-title">Pitfall: three ways these iterators crash in 26.11</div>
+    <div class="callout pitfall"><div class="callout-title">Pitfall: how these iterators crash or match nothing in 26.11</div>
       <p>We found these while writing the chapter; each is reproducible with the code here.</p>
       <ol>
         <li><strong>The generic iterator writes into your string.</strong> For a filter with a <code>/</code> (<code>"bus=vdev/class=eth"</code>), <code>rte_dev_iterator_init()</code> sets <code>devargs.data</code> to your pointer and <code>rte_devargs_layers_parse()</code> overwrites each <code>/</code> with <code>'\0'</code>. A string literal lives in read-only memory: SIGSEGV. <code>list_devices()</code> copies the filter into a stack buffer first (line 44).</li>
         <li><strong>The ethdev iterator needs a driver part.</strong> Any filter that starts with <code>bus=</code> or <code>class=</code> but is not <code>class=eth,...</code> and has no <code>driver=</code> layer (<code>"bus=vdev"</code>, <code>"bus=pci"</code>, <code>"bus=vdev/class=eth"</code>, and plain <code>"class=eth"</code> without the comma) leaves <code>devargs.args</code> NULL, and <code>rte_eth_iterator_init()</code> calls <code>strlen()</code> on it (<code>lib/ethdev/rte_ethdev.c</code>). The <code>--crash</code> run below dies with exit status 139.</li>
-        <li><strong>Generic filters with a driver layer match nothing</strong> for vdevs: the bus part is rebuilt as <code>name=</code> with an empty name. Use <code>class=eth,mac=...</code> or the device name instead.</li>
+        <li><strong>A generic filter needs <code>name=</code> in its bus layer.</strong> For the vdev bus, <code>rte_eth_iterator_init()</code> rebuilds the bus part as <code>name=&lt;devargs.name&gt;</code>. <code>"bus=vdev/class=eth/driver=net_null"</code> has no name, so it becomes <code>name=</code> with an empty name and matches nothing; <code>"bus=vdev,name=net_null1/class=eth/driver=net_null"</code> matches port 1. To select by MAC, use <code>class=eth,mac=...</code>.</li>
+        <li><strong>A class that does exist is not safer.</strong> <code>class=crypto</code> fails cleanly with -14 because no such class is registered, but <code>class=vdpa</code> <em>is</em> registered (<code>lib/vhost/vdpa.c</code>). Given to the ethdev iterator it gets past the class lookup and hits the same <code>strlen(NULL)</code> as item 2: exit status 139.</li>
       </ol>
     </div>
     <div class="terminal" data-copy>
@@ -419,6 +423,11 @@ rte_devargs_parse() on -a / --vdev style strings
 <pre><span class="prompt">$ </span><span class="cmd">./devargs_iter -l 0 --no-pci --no-huge -m 128 --file-prefix=ch09-iter --vdev=net_null0 --vdev=net_null1 --vdev=net_ring0 -- --crash</span>
    vdev:net_tap0,iface=ch09tap0         -&gt; bus=vdev name=net_tap0       args=&quot;iface=ch09tap0&quot;
    now trying &quot;bus=vdev&quot; with the ethdev iterator...
+<span class="err">[exit status 139]</span>
+
+<span class="prompt">$ </span><span class="cmd">./devargs_iter -l 0 --no-pci --no-huge -m 128 --file-prefix=ch09-iter --vdev=net_null0 --vdev=net_null1 --vdev=net_ring0 -- class=vdpa</span>
+   net_null0,size=128                   -&gt; bus=vdev name=net_null0      args=&quot;size=128&quot;
+   vdev:net_tap0,iface=ch09tap0         -&gt; bus=vdev name=net_tap0       args=&quot;iface=ch09tap0&quot;
 <span class="err">[exit status 139]</span></pre>
 </div>
 
@@ -447,6 +456,8 @@ rte_devargs_parse() on -a / --vdev style strings
         <button class="btn small" type="button" data-preset="bus=vdev" data-mode="dev">bus=vdev (dev)</button>
         <button class="btn small" type="button" data-preset="bus=vdev/class=eth" data-mode="dev">bus=vdev/class=eth</button>
         <button class="btn small" type="button" data-preset="class=crypto" data-mode="dev">class=crypto</button>
+        <button class="btn small" type="button" data-preset="bus=vdev/class=eth/driver=net_null" data-mode="eth">bus=vdev/.../driver=net_null</button>
+        <button class="btn small" type="button" data-preset="bus=vdev,name=net_null1/class=eth/driver=net_null" data-mode="eth">bus=vdev,name=net_null1/.../driver=</button>
       </div>
       <div class="widget-body">
         <div class="wide-svg"><svg viewBox="0 0 640 280" role="img" aria-label="Buses, devices and classes; devices visited by the filter are outlined"></svg></div>
@@ -937,13 +948,13 @@ Port 0: 7A:A2:A9:1F:AF:45
         <circle class="svg-fill-c4" cx="580" cy="46" r="11"/><text class="svg-label center small" x="580" y="50" style="fill:#fff">1</text>
         <circle class="svg-fill-c4" cx="630" cy="46" r="11"/><text class="svg-label center small" x="630" y="50" style="fill:#fff">2</text>
         <circle class="svg-fill-c4" cx="680" cy="46" r="11"/><text class="svg-label center small" x="680" y="50" style="fill:#fff">3</text>
-        <path class="svg-arrow both" d="M542,46 L567,46"/><path class="svg-arrow both" d="M642,46 L667,46"/>
+        <path class="svg-arrow" d="M545,42 L566,42"/><path class="svg-arrow" d="M565,50 L544,50"/><path class="svg-arrow" d="M645,42 L666,42"/><path class="svg-arrow" d="M665,50 L644,50"/>
         <text class="svg-label small" x="400" y="110">chained</text>
         <circle class="svg-fill-c4" cx="530" cy="106" r="11"/><text class="svg-label center small" x="530" y="110" style="fill:#fff">0</text>
         <circle class="svg-fill-c4" cx="580" cy="106" r="11"/><text class="svg-label center small" x="580" y="110" style="fill:#fff">1</text>
         <circle class="svg-fill-c4" cx="630" cy="106" r="11"/><text class="svg-label center small" x="630" y="110" style="fill:#fff">2</text>
-        <path class="svg-arrow" d="M542,106 L567,106"/><path class="svg-arrow" d="M592,106 L617,106"/>
-        <path class="svg-arrow" d="M630,118 C630,140 530,140 530,120"/>
+        <path class="svg-arrow" d="M544,106 L566,106"/><path class="svg-arrow" d="M594,106 L616,106"/>
+        <path class="svg-arrow" d="M630,118 C630,142 530,142 530,121"/>
         <text class="svg-label small" x="400" y="180">loop</text>
         <circle class="svg-fill-c4" cx="530" cy="176" r="11"/><text class="svg-label center small" x="530" y="180" style="fill:#fff">0</text>
         <path class="svg-arrow" d="M541,170 C570,150 570,202 541,182"/>
@@ -997,6 +1008,20 @@ Port 0: 7A:A2:A9:1F:AF:45
 
     <h3 id="bg-rule">Rule 2: a background testpmd needs --stats-period or a fed -i</h3>
     <p>Without <code>-i</code> and without <code>--stats-period</code>, testpmd starts forwarding and then waits for you to press Enter. Run it in the background or from a script and its stdin is at end-of-file at once, so it stops immediately. Use <code>--stats-period N</code> and stop it with SIGINT (<code>timeout -s INT -k 5 8 dpdk-testpmd ...</code>), or run <code>-i</code> with commands piped in: <code>testpmd_recipes.sh</code> has a <code>feed()</code> function that sends one command every 0.3 s and understands <code>sleep N</code> lines. Always redirect output to a file and wrap the run in <code>timeout</code>; <code>stdbuf -oL</code> keeps the last lines when the process is killed.</p>
+    <p>Here is the failure, with stdin redirected from <code>/dev/null</code> the way a background job or a CI step would see it. testpmd is allowed 10 seconds but is gone after about one: it prints <code>Press enter to exit</code>, its <code>read()</code> returns EOF at once, and it stops forwarding having moved only a few hundred packets.</p>
+    <div class="terminal" data-copy>
+  <div class="term-bar"><span class="title">code/expected_output.txt</span></div>
+<pre><span class="prompt">$ </span><span class="cmd">dpdk-testpmd -l 0-1 --no-pci --no-huge -m 256 --file-prefix=ch09-bg --vdev=net_null0 --vdev=net_null1 -- --total-num-mbufs=8192 &lt; /dev/null</span>
+<span class="dim">[exit status 0, ran about 1s of the 10s allowed]</span>
+<span class="hl">Press enter to exit</span>
+Telling cores to stop...
+  RX-packets: 512            RX-dropped: 0             RX-total: 512
+  RX-packets: 512            RX-dropped: 0             RX-total: 512
+  +++++++++++++++ Accumulated forward statistics for all ports+++++++++++++++
+<span class="hl">  RX-packets: 1024           RX-dropped: 0             RX-total: 1024</span>
+Bye...</pre>
+</div>
+    <p class="output-caption">Compare with the first run below: the same two net_null ports with <code>--stats-period 2</code> and a SIGINT after 8 seconds forward about 900 million packets.</p>
 
     <h3 id="first-run">The first run: io forwarding on two null ports</h3>
     <div class="terminal" data-copy>
@@ -1460,7 +1485,7 @@ af_xdp       io, veth pair, tx_first        2.00     1.87     2.09</pre>
     <p class="output-caption">From <code>code/ladder.sh</code> (also <code>code/ladder.csv</code>). Orange bars stay in the process; teal bars involve the kernel or a second process.</p>
     <p>What the ladder teaches:</p>
     <ul>
-      <li><strong>ring &gt; null rxonly &gt; null io &gt; null copy=1</strong>: moving a pointer is cheaper than allocating an mbuf, allocating is cheaper than allocating and freeing, and a 64-byte memcpy each way costs about 30% here.</li>
+      <li><strong>ring &gt; null rxonly &gt; null copy=1 (rxonly)</strong>: moving a pointer is cheaper than allocating an mbuf, and one 64-byte memcpy on RX costs about 30% (rxonly vs rxonly; only <code>eth_null_copy_rx()</code>'s copy runs, since nothing is transmitted). <strong>null io</strong> sits below null rxonly because TX also has to free every mbuf. An io run with <code>copy=1</code> cannot be measured here: the copy-mode TX function never frees its mbufs and the pool drains (recipe 9).</li>
       <li><strong>pcap infinite_rx</strong> is a fast source because the file is pre-loaded; reading a real file would be much slower.</li>
       <li><strong>memif and vhost-user</strong> drop by an order of magnitude: one copy per direction, a second process on other vCPUs, and only 32 packets in flight. Their wide whiskers come from the other jobs on this VM.</li>
       <li><strong>tap, af_xdp, af_packet</strong> sit at 2-3 Mpps: every packet crosses the kernel. On a veth, af_xdp runs in copy mode and gains little over af_packet; with a zero-copy NIC driver the gap is large.</li>

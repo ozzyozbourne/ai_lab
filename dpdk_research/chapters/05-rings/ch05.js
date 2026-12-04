@@ -8,6 +8,24 @@ var NS = 'http://www.w3.org/2000/svg';
 function el(tag, attrs, parent) { return S.el(tag, attrs || {}, parent); }
 function txt(parent, x, y, s, cls, attrs) { return S.text(parent, x, y, s, cls || 'svg-label', attrs); }
 
+/* Wide diagrams keep a minimum width and scroll sideways on phones; show a
+ * visible hint whenever one actually overflows. */
+function scrollHints() {
+  var list = [];
+  Array.prototype.forEach.call(document.querySelectorAll('.wide-svg'), function (w) {
+    var h = document.createElement('div');
+    h.className = 'scroll-hint';
+    h.setAttribute('aria-hidden', 'true');
+    h.textContent = 'scroll sideways \u2192 to see the whole diagram';
+    w.parentNode.insertBefore(h, w);
+    list.push([w, h]);
+    w.addEventListener('scroll', function () { if (w.scrollLeft > 8) h.classList.remove('show'); }, { passive: true });
+  });
+  function upd() { list.forEach(function (p) { p[1].classList.toggle('show', p[0].scrollWidth > p[0].clientWidth + 2 && p[0].scrollLeft < 8); }); }
+  upd();
+  window.addEventListener('resize', upd);
+}
+
 /* =====================================================================
  * Widget 1: ring clock face. 16 slots, four indexes, locals of 2 cores.
  * ===================================================================== */
@@ -16,7 +34,7 @@ function ringClock() {
   if (!root) return;
   var svg = root.querySelector('svg');
   var N = 16, CX = 175, CY = 196, R = 108;
-  var slotG = [], slotLbl = [], marks = {};
+  var slotG = [], slotLbl = [], marks = {}, numPos = [];
   function ang(i) { return (-90 + i * 360 / N) * Math.PI / 180; }
   function pos(i, r) { return [CX + r * Math.cos(ang(i)), CY + r * Math.sin(ang(i))]; }
   // marker angle sits on the boundary *before* slot i (index i = next slot)
@@ -32,6 +50,7 @@ function ringClock() {
     var q = pos(i, R);
     slotLbl.push(txt(svg, q[0], q[1], '', 'svg-label small center bold'));
     var qq = pos(i, R - 27);
+    numPos.push(qq);
     txt(svg, qq[0], qq[1], String(i), 'svg-label small center muted');
   }
   var defs = [
@@ -45,22 +64,42 @@ function ringClock() {
     var t = txt(g, 0, 0, d[1], 'svg-label small center bold');
     marks[d[0]] = { g: g, t: t, r: d[3], dot: c, dir: d[5] };
   });
-  // right panel
+  // right panel (its own group: on narrow screens it is moved below the circle)
   var X = 404;
-  txt(svg, X, 34, 'shared: struct rte_ring', 'svg-title');
-  var sharedT = txt(svg, X, 56, '', 'svg-label mono');
-  var sharedT2 = txt(svg, X, 74, '', 'svg-label mono');
+  var panel = el('g', {}, svg);
+  var psvg = panel;
+  txt(psvg, X, 34, 'shared: struct rte_ring', 'svg-title');
+  var sharedT = txt(psvg, X, 56, '', 'svg-label mono');
+  var sharedT2 = txt(psvg, X, 74, '', 'svg-label mono');
   var boxes = [];
   ['core 1 (local variables)', 'core 2 (local variables)'].forEach(function (name, k) {
     var y = 96 + k * 92;
-    var b = el('rect', { x: X - 6, y: y, width: 276, height: 80, rx: 6, 'class': 'svg-box c1 svg-fade' }, svg);
-    txt(svg, X + 4, y + 18, name, 'svg-label small bold');
-    var l1 = txt(svg, X + 4, y + 40, '', 'svg-label mono');
-    var l2 = txt(svg, X + 4, y + 60, '', 'svg-label mono');
+    var b = el('rect', { x: X - 6, y: y, width: 276, height: 80, rx: 6, 'class': 'svg-box c1 svg-fade' }, psvg);
+    txt(psvg, X + 4, y + 18, name, 'svg-label small bold');
+    var l1 = txt(psvg, X + 4, y + 40, '', 'svg-label mono');
+    var l2 = txt(psvg, X + 4, y + 60, '', 'svg-label mono');
     boxes.push({ rect: b, l1: l1, l2: l2 });
   });
-  var status = txt(svg, X, 300, '', 'svg-label bold');
-  var status2 = txt(svg, X, 320, '', 'svg-label small muted');
+  var status = txt(psvg, X, 300, '', 'svg-label bold');
+  var status2 = txt(psvg, X, 320, '', 'svg-label small muted');
+  // Layout: side by side when wide; circle above panel when narrow (phones),
+  // so the CAS race panel is never cut off.
+  var wrap = svg.parentNode;
+  var mq = window.matchMedia ? window.matchMedia('(max-width: 620px)') : null;
+  function layout() {
+    var narrow = mq && mq.matches;
+    if (narrow) {
+      svg.setAttribute('viewBox', '-34 0 420 715');
+      panel.setAttribute('transform', 'translate(-404,372)');
+      wrap.classList.add('fit');
+    } else {
+      svg.setAttribute('viewBox', '0 0 680 385');
+      panel.removeAttribute('transform');
+      wrap.classList.remove('fit');
+    }
+  }
+  layout();
+  if (mq) { if (mq.addEventListener) mq.addEventListener('change', layout); else if (mq.addListener) mq.addListener(layout); }
 
   function draw(st) {
     for (var i = 0; i < N; i++) {
@@ -71,8 +110,10 @@ function ringClock() {
       slotG[i].style.opacity = st.reading[i] ? '0.5' : '';
       slotLbl[i].textContent = v ? v.replace('obj', 'o') : '';
     }
-    // stack markers at the same index so labels do not collide
-    var seen = {};
+    // Place each label next to its dot, then push labels apart where they
+    // overlap each other or a slot number (head and tail are often equal or
+    // on neighbouring slots).
+    var boxesL = [], dots = [];
     defs.forEach(function (d) {
       var m = marks[d[0]], idx = st[d[0]] & 15;
       var p = bpos(idx, m.r);
@@ -81,9 +122,46 @@ function ringClock() {
       var q = bpos(idx, m.r + m.dir * (d[4] ? 14 : 12));
       var ox = q[0] - p[0], oy = q[1] - p[1];
       var a = Math.atan2(oy, ox), w = 30;
-      m.t.setAttribute('x', (ox + Math.cos(a) * w * Math.abs(Math.cos(a))).toFixed(1));
-      m.t.setAttribute('y', (oy + Math.sin(a) * 4).toFixed(1));
-      seen[idx] = 1;
+      var lx = ox + Math.cos(a) * w * Math.abs(Math.cos(a)), ly = oy + Math.sin(a) * 4;
+      // head == tail: one combined label on the head marker, none on the tail
+      var label = d[1], hidden = false, side = d[0].charAt(0);
+      if ((st[side + 'h'] & 15) === (st[side + 't'] & 15)) {
+        if (d[4]) label = d[1] + '=tail'; else hidden = true;
+      }
+      m.t.textContent = label;
+      m.t.style.display = hidden ? 'none' : '';
+      var hw = Math.max(26, label.length * 3.3);
+      // keep the label inside the circle's area (the variable panel starts at x=398)
+      var cx = p[0] + lx;
+      if (cx + hw > 392) lx -= cx + hw - 392;
+      if (cx - hw < -30) lx += -30 - (cx - hw);
+      if (!hidden) boxesL.push({ m: m, px: p[0], py: p[1], lx: lx, ly: ly, hw: hw, hh: 8 });
+      dots.push({ px: p[0], py: p[1], lx: 0, ly: 0, hw: 6, hh: 6 });
+    });
+    function ov(a, b) {
+      var ax = a.px + a.lx, ay = a.py + a.ly, bx = b.px + b.lx, by = b.py + b.ly;
+      var dx = (a.hw + b.hw) - Math.abs(ax - bx), dy = (a.hh + b.hh) - Math.abs(ay - by);
+      return (dx > 0 && dy > 0) ? { dy: dy, sign: (ay < by || (ay === by && a !== b)) ? -1 : 1 } : null;
+    }
+    var nums = numPos.map(function (q) { return { px: q[0], py: q[1], lx: 0, ly: 0, hw: 7, hh: 7, fixed: true }; }).concat(dots);
+    for (var it = 0; it < 8; it++) {
+      var moved = false;
+      for (var x1 = 0; x1 < boxesL.length; x1++) {
+        var A = boxesL[x1];
+        for (var x2 = x1 + 1; x2 < boxesL.length; x2++) {
+          var B = boxesL[x2], o = ov(A, B);
+          if (o) { A.ly += o.sign * (o.dy / 2 + 1); B.ly -= o.sign * (o.dy / 2 + 1); moved = true; }
+        }
+        for (var x3 = 0; x3 < nums.length; x3++) {
+          var o2 = ov(A, nums[x3]);
+          if (o2) { A.ly += o2.sign * (o2.dy + 1); moved = true; }
+        }
+      }
+      if (!moved) break;
+    }
+    boxesL.forEach(function (b) {
+      b.m.t.setAttribute('x', b.lx.toFixed(1));
+      b.m.t.setAttribute('y', b.ly.toFixed(1));
     });
     sharedT.textContent = 'prod.head=' + st.ph + '  prod.tail=' + st.pt;
     sharedT2.textContent = 'cons.head=' + st.ch + '  cons.tail=' + st.ct;
@@ -218,6 +296,10 @@ function gantt() {
   var stats = root.querySelector('.g-stats');
   var KIND = { R: 'c1', C: 'c3', P: 'c2', S: 'c4', W: 'c6', X: 'c7', F: 'c6' };
   // simulate: returns cells[th][t] and visible[t]
+  // preempt: 'none'; 'op' = T2 is descheduled in the middle of its copy
+  // (inside an operation, holding a reservation); 'wait' = T2 is descheduled
+  // the first time it has to wait (a spinning waiter burns its timeslice and
+  // is the thread the scheduler most likely takes away).
   function simulate(mode, preempt) {
     var nth = 3, HTD = 4, cells = [[], [], []], visible = [];
     var th = [], res = [], tailpos = 0, inflight = 0, preDone = false;
@@ -227,18 +309,22 @@ function gantt() {
       for (k = 0; k < nth; k++) {
         var s = th[k];
         if (s.pre > 0) { s.pre--; cells[k][t] = 'X'; continue; }
+        var canPreWait = preempt === 'wait' && !preDone && k === 1 && s.ops >= 1 && t >= 6;
         if (s.ph === 'R') {
           var ok = true, why = 'F';
           if (mode === 'hts' && inflight > 0) { ok = false; why = 'W'; }
           if (mode === 'rts' && res.length - tailpos >= HTD) { ok = false; why = 'W'; }
           if (ok && reservedThisTick) { ok = false; why = 'F'; }
-          if (!ok) { cells[k][t] = why; continue; }
+          if (!ok) {
+            if (canPreWait) { preDone = true; s.pre = 15; cells[k][t] = 'X'; continue; }
+            cells[k][t] = why; continue;
+          }
           reservedThisTick = true; s.seq = res.length; res.push(false); inflight++;
           cells[k][t] = 'R'; s.ph = 'C'; s.left = 2; continue;
         }
         if (s.ph === 'C') {
           cells[k][t] = 'C'; s.left--;
-          if (preempt && !preDone && k === 1 && s.ops >= 1 && t >= 6) { preDone = true; s.pre = 16; }
+          if (preempt === 'op' && !preDone && k === 1 && s.ops >= 1 && t >= 6) { preDone = true; s.pre = 16; }
           if (s.left === 0) s.ph = 'P';
           continue;
         }
@@ -246,7 +332,10 @@ function gantt() {
           if (mode === 'mp') {
             var allPrev = true;
             for (var j = 0; j < s.seq; j++) if (!res[j]) { allPrev = false; break; }
-            if (!allPrev) { cells[k][t] = 'S'; continue; }
+            if (!allPrev) {
+              if (canPreWait) { preDone = true; s.pre = 15; cells[k][t] = 'X'; continue; }
+              cells[k][t] = 'S'; continue;
+            }
           }
           cells[k][t] = 'P'; res[s.seq] = true; inflight--; s.ops++; s.ph = 'R';
         }
@@ -271,7 +360,7 @@ function gantt() {
   var sim, rects = [], visPath;
   function build() {
     S.clear(cellG); S.clear(visG); rects = [];
-    sim = simulate(modeSel.value, pre.checked);
+    sim = simulate(modeSel.value, pre.value);
     for (var k = 0; k < 3; k++) for (var t = 0; t < T; t++) {
       var c = sim.cells[k][t]; if (!c) continue;
       var r = el('rect', { x: X0 + t * DX + 0.5, y: LANE[k], width: DX - 1, height: H, rx: 2, style: 'fill:var(--' + KIND[c] + ');opacity:0' }, cellG);
@@ -384,5 +473,5 @@ function bulkBurst() {
   draw();
 }
 
-CourseJS.ready(function () { ringClock(); odometer(); gantt(); bulkBurst(); });
+CourseJS.ready(function () { ringClock(); odometer(); gantt(); bulkBurst(); scrollHints(); });
 })();

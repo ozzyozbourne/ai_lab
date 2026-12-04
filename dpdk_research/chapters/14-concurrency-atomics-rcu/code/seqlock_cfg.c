@@ -65,8 +65,9 @@ struct __rte_cache_aligned rstats {
 };
 static struct rstats stats[RTE_MAX_LCORE];
 
-/* Slow the writer down between fields, so that a write takes about a
- * microsecond: that is what makes overlaps (and torn copies) likely. */
+/* Slow the writer down between fields, so that a write takes a few hundred
+ * nanoseconds (several hundred TSC cycles): that is what makes overlaps (and
+ * torn copies) likely. */
 static inline void
 slow(void)
 {
@@ -195,6 +196,8 @@ main(int argc, char **argv)
 		       phase_name[phase], writes, sum.reads, sum.retries, sum.torn,
 		       (double)wcyc / writes);
 	}
+	/* lock.sl.count.sn is an internal field of rte_seqlock_t, read here only
+	 * for illustration; it is not public API, do not do this in real code. */
 	printf("\nfinal version %" PRIu64 ", seqlock sn=%u (even = no writer inside)\n",
 	       v, rte_atomic_load_explicit(&lock.sl.count.sn, rte_memory_order_relaxed));
 	rte_eal_cleanup();

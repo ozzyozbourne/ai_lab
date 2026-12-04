@@ -8,8 +8,8 @@
  *   2. allocates one mbuf, writes a recognisable payload, then CORRUPTS the
  *      header: data_len becomes larger than the buffer (a typical bug when
  *      someone adds a header without checking headroom/tailroom)
- *   3. asks rte_mbuf_check() what is wrong (it gives a reason string; the
- *      sibling rte_mbuf_sanity_check() would rte_panic itself)
+ *   3. asks rte_mbuf_check() what is wrong (it gives a reason string; with
+ *      --sanity, rte_mbuf_sanity_check() is called instead and panics itself)
  *   4. rte_panic(): prints the message and a backtrace (rte_dump_stack),
  *      then abort() -> SIGABRT -> a core file if ulimit -c allows it
  *
@@ -18,7 +18,7 @@
  * x/16xb rte_pktmbuf_mtod(...)  ->  see crash_postmortem.sh.
  *
  *   ./panic_demo -l 0-1 --no-pci --no-huge -m 64 --file-prefix=ch13-gdb \
- *       --vdev=net_null0 [-- [--bursts N] [--no-panic] [--wait SECONDS]]
+ *       --vdev=net_null0 [-- [--bursts N] [--no-panic|--sanity] [--wait S]]
  */
 #include <getopt.h>
 #include <rte_debug.h>
@@ -70,9 +70,11 @@ main(int argc, char **argv)
 		{"bursts", required_argument, NULL, 'b'},
 		{"no-panic", no_argument, NULL, 'n'},
 		{"wait", required_argument, NULL, 'w'},
+		{"sanity", no_argument, NULL, 's'},
+		{"dump", no_argument, NULL, 'd'},
 		{NULL, 0, NULL, 0}
 	};
-	bool do_panic = true;
+	bool do_panic = true, sanity = false, dump = false;
 	unsigned int wait_s = 0;
 	unsigned int lc;
 	char *p;
@@ -90,6 +92,10 @@ main(int argc, char **argv)
 			do_panic = false;
 		else if (c == 'w')
 			wait_s = atoi(optarg);
+		else if (c == 's')
+			sanity = true;
+		else if (c == 'd')
+			dump = true;
 	}
 	ch13_signals();
 
@@ -115,6 +121,8 @@ main(int argc, char **argv)
 	printf("mbuf %p: pool=%s refcnt=%u data_len=%u, payload \"%s\"\n",
 	       (void *)bad_mbuf, bad_mbuf->pool->name,
 	       rte_mbuf_refcnt_read(bad_mbuf), bad_mbuf->data_len, p);
+	if (dump)            /* header fields + the first 32 data bytes */
+		rte_pktmbuf_dump(stdout, bad_mbuf, 32);
 	check_and_maybe_panic(bad_mbuf, false);
 	if (wait_s) {        /* time for a script to read /proc/<pid>/smaps */
 		printf("pid %d waiting %u s\n", getpid(), wait_s);
@@ -125,6 +133,14 @@ main(int argc, char **argv)
 	/* THE BUG: claim 4000 bytes in a 2176-byte buffer */
 	bad_mbuf->data_len = 4000;
 	bad_mbuf->pkt_len = 4000;
+	if (sanity) {
+		/* the panicking variant: no reason string comes back, the
+		 * reason is in the panic message. This is what the mbuf
+		 * library's own checks call under RTE_LIBRTE_MBUF_DEBUG. */
+		printf("rte_mbuf_sanity_check(m, 1) on the corrupted mbuf:\n");
+		fflush(stdout);
+		rte_mbuf_sanity_check(bad_mbuf, 1);
+	}
 	check_and_maybe_panic(bad_mbuf, do_panic);
 
 	/* only reached with --no-panic */

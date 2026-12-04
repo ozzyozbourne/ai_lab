@@ -11,8 +11,14 @@
  *   - the INTENDED send time (the generator's schedule) in a dynamic mbuf
  *     field registered with rte_mbuf_dyn_tx_timestamp_register();
  *   - the ACTUAL send time in the packet data.
- * If the generator falls behind, "actual" hides the delay (coordinated
- * omission); "intended" counts it. Both histograms are printed.
+ * If the generator falls behind its own schedule, "actual" hides that delay;
+ * "intended" counts it. Both histograms are printed. This generator never
+ * waits for the receiver (tx into net_ring does not block), so the gap
+ * between the two shows the GENERATOR's own scheduling jitter on this
+ * shared VM, not true coordinated omission. Coordinated omission is a
+ * generator that waits for the system under test (a closed-loop client
+ * that stops sending while the server stalls) and so never takes the
+ * samples that the stall would have produced.
  *
  * run.sh runs it twice: on a quiet system, then with a busy loop pinned to
  * the receiver's CPU (a noisy neighbour). Averages barely move; the tail
@@ -250,8 +256,9 @@ main(int argc, char **argv)
 			/* The GENERATOR was stalled (descheduled) for more than
 			 * 64 packet times. A hardware tester never stalls; if we
 			 * sent the backlog now, the burst would overflow the ring
-			 * and we would blame the receiver. Skip those slots and
-			 * report them separately. */
+			 * and we would blame the receiver. Trade-off: skipping
+			 * these slots is itself an omission (those samples are
+			 * never taken), so the count MUST be reported. */
 			uint64_t miss = (now - next) / period;
 
 			gen_skipped += miss;

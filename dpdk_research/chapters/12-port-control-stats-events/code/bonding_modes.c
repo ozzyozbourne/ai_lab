@@ -11,8 +11,13 @@
  * Active-backup then tries failover twice:
  *  - member link down: the bond does NOT notice. The bond polls a member's
  *    link only if the member lacks RTE_ETH_DEV_INTR_LSC; net_tap sets that
- *    flag but never raises the event, so the bond waits forever and keeps
- *    sending into a dead link (see drivers/net/bonding/rte_eth_bond_pmd.c);
+ *    flag but never raises the event, so the bond keeps the dead member as
+ *    primary (see drivers/net/bonding/rte_eth_bond_pmd.c). Its tx_burst
+ *    goes straight to that member, whose write() fails: tx_burst returns 0,
+ *    every packet comes back to the app (which must drop or buffer it) and
+ *    only the member's oerrors move. Nothing is sent and nothing fails over;
+ *  - app-driven failover: the app, which polls the member link itself,
+ *    calls rte_eth_bond_primary_set() to move TX to the backup;
  *  - member removal: immediate failover to the backup.
  * Last row: rte_eth_dev_count_aggr_ports(), the API for NICs that
  * aggregate ports in HARDWARE (0 on every software port here).
@@ -92,8 +97,12 @@ count(const char *label, int sent)
 			memset(&s[i], 0, sizeof(s[i]));
 		rte_eth_stats_reset(mem[i]);
 	}
-	printf("  %-34s sent %4d  member0 %4" PRIu64 "  member1 %4" PRIu64 "\n",
+	printf("  %-34s sent %4d  member0 %4" PRIu64 "  member1 %4" PRIu64,
 	       label, sent, s[0].opackets, s[1].opackets);
+	if (s[0].oerrors || s[1].oerrors)
+		printf("  (oerrors: member0 %" PRIu64 ", member1 %" PRIu64 ")",
+		       s[0].oerrors, s[1].oerrors);
+	printf("\n");
 }
 
 static void
@@ -211,8 +220,15 @@ main(int argc, char **argv)
 	}
 	show_active(bond);
 	count("primary link down (not noticed)", send_flows(bond));
+	printf("    app polls the member link, sees it down: "
+	       "rte_eth_bond_primary_set(bond, member %u) -> %s\n", mem[1],
+	       rcname(rte_eth_bond_primary_set(bond, mem[1])));
+	show_active(bond);
+	count("after primary_set(member1)", send_flows(bond));
 	rte_eth_dev_set_link_up(mem[0]);
 	rte_delay_ms(200);
+	printf("    link back up, rte_eth_bond_primary_set(bond, member %u) -> %s\n",
+	       mem[0], rcname(rte_eth_bond_primary_set(bond, mem[0])));
 	show_active(bond);
 	printf("    rte_eth_bond_member_remove(member %u)\n", rte_eth_bond_primary_get(bond));
 	rte_eth_bond_member_remove(bond, rte_eth_bond_primary_get(bond));

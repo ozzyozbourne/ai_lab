@@ -13,6 +13,7 @@
 #include <rte_eal.h>
 #include <rte_ethdev.h>
 #include <rte_mbuf.h>
+#include <rte_errno.h>
 
 #define NQ 4
 
@@ -25,6 +26,7 @@ main(int argc, char **argv)
 	struct rte_mempool *mp;
 	struct rte_eth_stats st;
 	unsigned int i, cnt[NQ] = {0}, q;
+	int r;
 
 	if (rte_eal_init(argc, argv) < 0)
 		return 1;
@@ -38,10 +40,15 @@ main(int argc, char **argv)
 	if (rte_eth_dev_configure(0, NQ, NQ, &conf) != 0)
 		return 1;
 	for (q = 0; q < NQ; q++) {
-		rte_eth_rx_queue_setup(0, q, 256, 0, NULL, mp);
-		rte_eth_tx_queue_setup(0, q, 256, 0, NULL);
+		r = rte_eth_rx_queue_setup(0, q, 256, 0, NULL, mp);
+		if (r == 0)
+			r = rte_eth_tx_queue_setup(0, q, 256, 0, NULL);
+		if (r != 0)
+			rte_exit(EXIT_FAILURE, "queue %u setup: %s\n", q, rte_strerror(-r));
 	}
-	rte_eth_dev_start(0);
+	r = rte_eth_dev_start(0);
+	if (r != 0)
+		rte_exit(EXIT_FAILURE, "dev_start: %s\n", rte_strerror(-r));
 
 	/* entries 0,1,2 of every 4 -> queue 1; entry 3 -> queue (i/4) % 4,
 	 * skipping 1: 3/4 of the table points at queue 1 */

@@ -71,7 +71,7 @@ for _ in $(seq 1 50); do [ -S "$SOCK" ] && break; sleep 0.1; done
 echo "\$ ./port_explorer -l 0 --no-pci --no-huge -m 128 --file-prefix=ch08-ie-desc --vdev=virtio_user0,path=\$WORK/ch08vh.sock,queues=1 -- --nb-desc 1 --no-adjust"
 $T ./port_explorer -l 0 --no-pci --no-huge -m 128 --file-prefix=ch08-ie-desc \
 	--vdev=virtio_user0,path="$SOCK",queues=1 -- --nb-desc 1 --no-adjust 2>&1 \
-	| show "driver|rx_desc_lim|Invalid value|queue_setup"
+	| show "driver|queues|rx_desc_lim|preferred|offload_capa|rss  |Invalid value|queue_setup"
 echo "# the same with rte_eth_dev_adjust_nb_rx_tx_desc(): 1 is clamped to nb_min"
 echo "\$ ./port_explorer ... --file-prefix=ch08-ie-desc2 ... -- --nb-desc 1"
 $T ./port_explorer -l 0 --no-pci --no-huge -m 128 --file-prefix=ch08-ie-desc2 \

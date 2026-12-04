@@ -22,6 +22,7 @@
  * median (min..max) of:
  *   - collisions : times two workers were inside the SAME flow at once
  *   - migrations : times a flow's next event went to a different worker
+ *                  (the first placement of each flow is not counted)
  *   - reordered  : events that reached the sink out of per-flow order
  *   - time       : wall time for the run, in ms
  *
@@ -84,8 +85,11 @@ static int worker(void *arg)
 					rte_memory_order_acquire))
 				rte_atomic_fetch_add_explicit(&collisions, 1,
 					rte_memory_order_relaxed);
-			if (rte_atomic_exchange_explicit(&last_worker[f], w,
-					rte_memory_order_relaxed) != w)
+			/* -1 = first event of this flow in this run: that is
+			 * the initial placement, not a migration. */
+			int prev = rte_atomic_exchange_explicit(&last_worker[f], w,
+					rte_memory_order_relaxed);
+			if (prev != -1 && prev != w)
 				rte_atomic_fetch_add_explicit(&migrations, 1,
 					rte_memory_order_relaxed);
 			matrix[f][w]++;
@@ -123,8 +127,11 @@ static void drain(uint8_t sink)
 		sink_count++;
 		ev[i].op = RTE_EVENT_OP_RELEASE;
 	}
-	if (n)
-		rte_event_enqueue_burst(dev, sink, ev, n);
+	/* RELEASE must not be lost: a lost RELEASE leaks a credit (and the
+	 * ATOMIC flow lock). event_sw accepts it unless the port ring is full,
+	 * so retry the remainder. */
+	for (uint16_t s = 0; s < n; )
+		s += rte_event_enqueue_burst(dev, sink, ev + s, n - s);
 }
 
 static void setup(void)

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: BSD-3-Clause
 # Chapter 22: build and run every example. To refresh the captured output:
-#     ./run.sh 2>&1 | tee expected_output.txt        (about 8 minutes)
+#     ./run.sh 2>&1 | tee expected_output.txt        (about 9 minutes)
 #
 # All DPDK runs use --no-pci, a unique --file-prefix=ch22-*, timeout -s INT
 # and --no-huge, except the one prefetch run that shows hugepages (-m 128).
@@ -13,9 +13,24 @@
 set -u
 cd "$(dirname "$0")"
 
-ENV_SH=${ENV_SH:-/tmp/claude-0/-home-user-ai-lab/fae9d2b5-bcbe-5be9-a4f0-08ae6c821ee6/scratchpad/dpdk-env.sh}
-# shellcheck disable=SC1090
-[ -f "$ENV_SH" ] && source "$ENV_SH"
+# Requirements (see README.md): pkg-config must find libdpdk
+# (PKG_CONFIG_PATH), dpdk-testpmd must be on PATH, and DPDK_SRC must point
+# at a DPDK 26.11 tree whose build/examples holds dpdk-l3fwd and
+# dpdk-l3fwd-power (power_and_noise.sh). If you keep those settings in a
+# script, pass it as ENV_SH=/path/to/env.sh ./run.sh and it is sourced here.
+if [ -n "${ENV_SH:-}" ]; then
+	# shellcheck disable=SC1090
+	source "$ENV_SH" || { echo "cannot source ENV_SH=$ENV_SH"; exit 1; }
+fi
+missing=""
+pkg-config --exists libdpdk 2>/dev/null || missing="$missing pkg-config:libdpdk(PKG_CONFIG_PATH)"
+command -v dpdk-testpmd > /dev/null || missing="$missing dpdk-testpmd(PATH)"
+[ -x "${DPDK_SRC:-/nonexistent}/build/examples/dpdk-l3fwd-power" ] || missing="$missing DPDK_SRC(build/examples/dpdk-l3fwd-power)"
+if [ -n "$missing" ]; then
+	echo "run.sh: missing:$missing"
+	echo "  set PKG_CONFIG_PATH, PATH and DPDK_SRC (or ENV_SH=<script that sets them>)"
+	exit 1
+fi
 
 HOG=""
 cleanup() {

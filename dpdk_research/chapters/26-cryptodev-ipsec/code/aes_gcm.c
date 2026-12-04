@@ -9,7 +9,9 @@
  *   3. flip one ciphertext bit and decrypt again (status AUTH_FAILED);
  *   4. back-pressure: enqueue 48 ops on a queue pair with 32 descriptors and
  *      never dequeue: enqueue_burst() accepts fewer than asked;
- *   5. ask for synchronous CPU crypto on this device and print the answer.
+ *   5. ask for synchronous CPU crypto on this device and print the answer;
+ *   6. ask for the raw data path (rte_cryptodev_get_raw_dp_ctx_size() and
+ *      rte_cryptodev_configure_raw_dp_ctx()) and print the answer.
  *
  * Where things live (the part people get wrong):
  *   IV      -> op private area, at xform.aead.iv.offset (copied per op)
@@ -72,6 +74,18 @@ status_str(uint8_t s)
 }
 
 static struct rte_mempool *mbuf_mp, *op_mp, *sess_mp;
+
+/* Allocate an mbuf and append len bytes; exit on failure. */
+static uint8_t *
+new_pkt(struct rte_mbuf **mp, uint16_t len)
+{
+	struct rte_mbuf *m = rte_pktmbuf_alloc(mbuf_mp);
+	uint8_t *d = m ? (uint8_t *)rte_pktmbuf_append(m, len) : NULL;
+	if (d == NULL)
+		rte_exit(EXIT_FAILURE, "mbuf alloc/append failed\n");
+	*mp = m;
+	return d;
+}
 static uint8_t aad_buf[32];	/* AAD lives in app memory, padded to 16 B */
 
 /* Build one AEAD op over a packet that holds [data | 16 B tag]. */
@@ -80,7 +94,7 @@ make_op(void *sess, struct rte_mbuf *m, uint32_t len)
 {
 	struct rte_crypto_op *op = rte_crypto_op_alloc(op_mp, RTE_CRYPTO_OP_TYPE_SYMMETRIC);
 	if (op == NULL)
-		return NULL;
+		rte_exit(EXIT_FAILURE, "op pool empty\n");
 	memcpy(rte_crypto_op_ctod_offset(op, uint8_t *, IV_OFFSET), IV, sizeof(IV));
 	rte_crypto_op_attach_sym_session(op, sess);
 	op->sym->m_src = m;
@@ -130,10 +144,14 @@ main(int argc, char **argv)
 		rte_exit(EXIT_FAILURE, "configure\n");
 	sess_mp = rte_cryptodev_sym_session_pool_create("ch26_gsess", 8,
 		rte_cryptodev_sym_get_private_session_size(dev), 0, 0, rte_socket_id());
+	if (sess_mp == NULL)
+		rte_exit(EXIT_FAILURE, "session pool: %s\n", rte_strerror(rte_errno));
 	struct rte_cryptodev_qp_conf qc = { .nb_descriptors = 128, .mp_session = sess_mp };
-	rte_cryptodev_queue_pair_setup(dev, 0, &qc, rte_socket_id());
+	if (rte_cryptodev_queue_pair_setup(dev, 0, &qc, rte_socket_id()) < 0)
+		rte_exit(EXIT_FAILURE, "qp 0 setup\n");
 	qc.nb_descriptors = 32;
-	rte_cryptodev_queue_pair_setup(dev, 1, &qc, rte_socket_id());
+	if (rte_cryptodev_queue_pair_setup(dev, 1, &qc, rte_socket_id()) < 0)
+		rte_exit(EXIT_FAILURE, "qp 1 setup\n");
 	if (rte_cryptodev_start(dev) < 0)
 		rte_exit(EXIT_FAILURE, "start\n");
 
@@ -141,6 +159,8 @@ main(int argc, char **argv)
 			RTE_MBUF_DEFAULT_BUF_SIZE, rte_socket_id());
 	op_mp = rte_crypto_op_pool_create("ch26_gops", RTE_CRYPTO_OP_TYPE_SYMMETRIC,
 			128, 0, 16, rte_socket_id());
+	if (mbuf_mp == NULL || op_mp == NULL)
+		rte_exit(EXIT_FAILURE, "pool create: %s\n", rte_strerror(rte_errno));
 	memcpy(aad_buf, AAD, sizeof(AAD));
 
 	/* One AEAD xform replaces the cipher+auth chain. */
@@ -162,8 +182,8 @@ main(int argc, char **argv)
 		rte_exit(EXIT_FAILURE, "session: %s\n", rte_strerror(rte_errno));
 
 	/* --- 1. encrypt --- */
-	struct rte_mbuf *m = rte_pktmbuf_alloc(mbuf_mp);
-	uint8_t *d = (uint8_t *)rte_pktmbuf_append(m, sizeof(P) + TAG_LEN);
+	struct rte_mbuf *m;
+	uint8_t *d = new_pkt(&m, sizeof(P) + TAG_LEN);
 	memcpy(d, P, sizeof(P));
 	struct rte_crypto_op *op = run_one(dev, 0, make_op(enc, m, sizeof(P)));
 	printf("[1] encrypt          status=%s\n", status_str(op->status));
@@ -202,8 +222,7 @@ main(int argc, char **argv)
 	uint8_t ref[48][32];	/* 16 B of ciphertext + the tag, computed one by one */
 	unsigned n = 0;
 	for (; n < 48; n++) {
-		m = rte_pktmbuf_alloc(mbuf_mp);
-		d = (uint8_t *)rte_pktmbuf_append(m, 64 + TAG_LEN);
+		d = new_pkt(&m, 64 + TAG_LEN);
 		memset(d, n, 64);
 		rte_crypto_op_free(run_one(dev, 0, make_op(enc, m, 64)));
 		memcpy(ref[n], d, 16);
@@ -211,8 +230,7 @@ main(int argc, char **argv)
 		rte_pktmbuf_free(m);
 	}
 	for (n = 0; n < 48; n++) {
-		pk[n] = rte_pktmbuf_alloc(mbuf_mp);
-		uint8_t *p = (uint8_t *)rte_pktmbuf_append(pk[n], 64 + TAG_LEN);
+		uint8_t *p = new_pkt(&pk[n], 64 + TAG_LEN);
 		memset(p, n, 64);
 		burst[n] = make_op(enc, pk[n], 64);
 	}
@@ -259,6 +277,28 @@ main(int argc, char **argv)
 		uint32_t ok = rte_cryptodev_sym_cpu_crypto_process(dev, enc, ofs, &vec);
 		printf("[5] rte_cryptodev_sym_cpu_crypto_process -> %u done, status[0]=%d (%s)\n",
 		       ok, st, rte_strerror(st));
+	}
+
+	/* --- 6. raw data path: buffers as vectors, no mbufs and no ops ---
+	 * Both setup calls check RTE_CRYPTODEV_FF_SYM_RAW_DP and return
+	 * -ENOTSUP when the PMD lacks it. rte_cryptodev_raw_enqueue_burst()
+	 * itself never returns -ENOTSUP: it just calls ctx->enqueue_burst, so
+	 * it may only be used with a ctx that configure_raw_dp_ctx() filled. */
+	{
+		struct rte_cryptodev_info info;
+		rte_cryptodev_info_get(dev, &info);
+		printf("[6] FF_SYM_RAW_DP advertised: %s\n",
+		       (info.feature_flags & RTE_CRYPTODEV_FF_SYM_RAW_DP) ? "yes" : "no");
+		int sz = rte_cryptodev_get_raw_dp_ctx_size(dev);
+		printf("    rte_cryptodev_get_raw_dp_ctx_size -> %d (%s)\n",
+		       sz, sz < 0 ? rte_strerror(-sz) : "bytes");
+		struct rte_crypto_raw_dp_ctx ctx;	/* would need sz bytes */
+		union rte_cryptodev_session_ctx sctx = { .crypto_sess = enc };
+		memset(&ctx, 0, sizeof(ctx));
+		int r = rte_cryptodev_configure_raw_dp_ctx(dev, 0, &ctx,
+				RTE_CRYPTO_OP_WITH_SESSION, sctx, 0);
+		printf("    rte_cryptodev_configure_raw_dp_ctx -> %d (%s)\n",
+		       r, r < 0 ? rte_strerror(-r) : "ok");
 	}
 
 	struct rte_cryptodev_stats s;

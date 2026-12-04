@@ -19,6 +19,9 @@
   .bars-title { font-size: .85rem; font-weight: 600; color: var(--heading); padding: .8rem 1rem 0; }
   .wide-svg { overflow-x: auto; -webkit-overflow-scrolling: touch; }
   .wide-svg > svg { min-width: 560px; display: block; }
+  .wide-svg.fit > svg { min-width: 0; }
+  .scroll-hint { display: none; font-size: .78rem; color: var(--text-muted); text-align: right; padding: .15rem .6rem 0; }
+  .scroll-hint.show { display: block; }
 </style>
 </head>
 <body>
@@ -62,7 +65,7 @@
         <li>Create, look up, inspect and free a ring, and explain why a ring of <code>count</code> slots holds <code>count - 1</code> objects unless you pass <code>RING_F_EXACT_SZ</code>.</li>
         <li>Choose between the single-object, <em>bulk</em> (all or nothing) and <em>burst</em> (as many as possible) calls, and read their return values correctly.</li>
         <li>Walk through the head/tail algorithm for one and for two producers, including the compare-and-swap race, and explain why the indexes are 32-bit numbers that are never reset.</li>
-        <li>Pick a sync mode (SP/SC, MP/MC, RTS, HTS) from how your threads are scheduled, and measure the difference on this machine, including the collapse of MP/MC when threads are preempted.</li>
+        <li>Pick a sync mode (SP/SC, MP/MC, RTS, HTS) from how your threads are scheduled, and measure the difference on this machine, including how far MP/MC falls short of what one CPU can do when its threads are preempted.</li>
         <li>Use element rings, the peek API and the zero-copy API, and know when the staged-ordered ring (SORING) is the better tool.</li>
       </ul>
     </section>
@@ -119,7 +122,7 @@ void             rte_ring_free(struct rte_ring *r);
 struct rte_ring *rte_ring_lookup(const char *name);</code></pre>
     <ul>
       <li><code>name</code> must be unique. A second <code>rte_ring_create()</code> with the same name returns NULL with <code>rte_errno = EEXIST</code>.</li>
-      <li><code>count</code> must be a power of two (up to 2<sup>31</sup>), otherwise NULL and <code>EINVAL</code>. The usable <span class="key-term">capacity</span> is <code>count - 1</code>: one slot always stays empty (section 5 explains why, and how <code>RING_F_EXACT_SZ</code> changes it).</li>
+      <li><code>count</code> must be a power of two, at most 2<sup>30</sup> (count must not exceed <code>RTE_RING_SZ_MASK</code> = <code>0x7fffffff</code>, so 2<sup>31</sup> itself is rejected), otherwise NULL and <code>EINVAL</code>. The usable <span class="key-term">capacity</span> is <code>count - 1</code>: one slot always stays empty (section 5 explains why, and how <code>RING_F_EXACT_SZ</code> changes it).</li>
       <li><code>socket_id</code> is the NUMA node for the memory (<code>SOCKET_ID_ANY</code> or <code>rte_socket_id()</code>).</li>
       <li><code>flags</code> choose the default <em>sync mode</em> for each side (section 6). 0 means multi-producer, multi-consumer.</li>
     </ul>
@@ -511,7 +514,7 @@ ring &lt;wrap8&gt;@0x1040f3cc0
       <li><strong>RTS</strong>: nobody waits for a particular earlier thread, so producers that are not preempted keep completing operations (until head is <code>htd_max</code> ahead of tail). Their objects become visible to consumers once the preempted thread finishes.</li>
       <li><strong>HTS</strong>: a waiting thread has not reserved anything, so preempting a <em>waiter</em> blocks nobody. Only one operation is in flight at a time. If the thread inside the operation is preempted, the others still wait, exactly like a lock holder being preempted.</li>
     </ul>
-    <p>The animation runs a toy model of three producers. Each enqueue is reserve (1 tick), copy (2 ticks), publish (1 tick). T2 is preempted for 16 ticks in the middle of a copy. Switch the mode and watch the red and amber ticks:</p>
+    <p>The animation runs a toy model of three producers. Each enqueue is reserve (1 tick), copy (2 ticks), publish (1 tick). T2 is preempted for 16 ticks, and you choose when. <em>While inside an op</em> preempts it in the middle of a copy, holding a reservation: the worst case for MP/MC and HTS, since both make others wait for that one thread (HTS even wastes the most ticks here). <em>While waiting</em> preempts it the first time it has to wait. That is the more common case in practice: a thread that spins is the one that uses up its timeslice, so it is the one the scheduler most likely takes away. Under HTS and RTS a waiter holds nothing, so T1 and T3 complete as many enqueues as with no preemption at all (HTS: 6 each, versus 4 each when T2 is preempted inside an op). In this toy MP/MC model the three threads settle into a staggered rhythm and T2 never has to wait, so that option changes nothing there; in a real MP/MC ring the waiter spins on an earlier tail <em>after</em> it has reserved its slots, so preempting it blocks everyone behind it, just like the "inside an op" case. Switch the mode and the preemption point and watch the red and amber ticks:</p>
 
     <div class="widget" id="w-gantt">
       <div class="widget-head"><span class="widget-title">Sync-mode Gantt: a producer is preempted</span><span class="badge">animation</span></div>
@@ -533,10 +536,10 @@ ring &lt;wrap8&gt;@0x1040f3cc0
       </div>
       <div class="controls">
         <label>mode <select id="g-mode" class="ch5-select"><option value="mp">MP/MC</option><option value="rts">RTS</option><option value="hts">HTS</option></select></label>
-        <label><input type="checkbox" id="g-pre" checked> preempt T2</label>
+        <label>preempt T2 <select id="g-pre" class="ch5-select"><option value="op" selected>while inside an op (copying)</option><option value="wait">while waiting</option><option value="none">never</option></select></label>
       </div>
     </div>
-    <p class="output-caption">The Gantt is a model (one tick is an arbitrary unit), but the bars are real: with four lcores on one CPU, MP/MC drops to 40.6 Mobj/s while RTS and HTS keep 287 and 315. On three real CPUs the picture is different again, which is why you measure.</p>
+    <p class="output-caption">The Gantt is a model (one tick is an arbitrary unit), but the bars are real. Careful when comparing the two colours: the 1-CPU runs have no cross-core cache traffic, so every mode would be faster there if nobody were preempted (one thread alone does 1157 Mobj/s, the SP/SC row of 3d). Measured against that single-CPU ceiling, MP/MC with preempted threads reaches only a few percent (40.6 Mobj/s, about 3.5%), while RTS and HTS keep about 25% (287 and 315). Reruns vary (MP/MC 40-80, RTS 285-295, HTS 315-365), but the gap holds. On three real CPUs the picture is different again, which is why you measure.</p>
 
     <!-- ===================================================== 7 -->
     <h2 id="bench"><span class="sec-num">7</span>Measuring the modes on this machine</h2>
@@ -720,8 +723,9 @@ HTS       32     3         0.07         0.07         0.07    38926.9
       <li><strong>Bursts dominate everything.</strong> In 3a, SP/SC goes from 304 cycles per object with burst 1 to 15 with burst 32: the fixed cost of a call (index loads, the cross-core cache-line transfer of the tail) is paid once per burst.</li>
       <li><strong>SP/SC is the cheapest</strong> when you can guarantee one thread per side: 185 vs 116 Mobj/s for MP/MC at burst 32 in 3a, with the same single producer. The CAS is not free even when nobody competes.</li>
       <li><strong>RTS and HTS cost a little more</strong> when every thread has its own CPU (3a, 3b): two 64-bit CAS instead of one 32-bit CAS. HTS's strong 3c result (120 vs 55 Mobj/s) comes from serialisation: with only one thread inside at a time there are fewer failed CAS and fewer cache-line ping-pongs. Do not generalise from one workload.</li>
-      <li><strong>Overcommitted, MP/MC collapses</strong> (3d): 40.6 Mobj/s with a min of 36 and a max of 120, the noisy signature of threads spinning away timeslices. RTS (287) and HTS (315) stay seven times faster.</li>
-      <li><strong>No sync mode fixes polling on a shared CPU</strong> (3e): with producers and consumer on one CPU the producer fills the ring in microseconds, then spins until the scheduler runs the consumer. About 1023 objects move per round of timeslices, whatever the mode, which is the 0.07-0.13 Mobj/s you see. A busy-polling DPDK thread must have a CPU to itself.</li>
+      <li><strong>Overcommitted, compare against one CPU, not against 3c</strong> (3d). Do not read 3c &rarr; 3d as "RTS and HTS got faster when overcommitted" or "MP/MC dropped sharply": MP/MC only went from 55 to 41 Mobj/s (about 25% lower), while RTS rose from 51 to 287 and HTS from 120 to 315. The rise has a different cause: in 3d all four threads share one CPU's cache, so no cache line ever moves between cores, and an uninterrupted thread runs at single-core speed. The fair baseline is therefore what one CPU can do alone, the SP/SC row with 1 thread: 1157 Mobj/s at burst 32. Against that, MP/MC with preempted threads reaches only a few percent (3.5% here, 40.6 Mobj/s; a rerun while fixing this page gave 78, about 7%; min 36 and a max of 120, the noisy signature of threads spinning away timeslices waiting for a descheduled tail owner), while RTS keeps about 25% (287) and HTS about 27% (315). That gap, not the 3c&rarr;3d change, is the cost of lock-waiter preemption.</li>
+      <li><strong>The SP/SC rows of 3c and 3d are a single-thread upper bound</strong>: an ST ring must not be shared, so the symmetric workload runs it on one thread only (<code>thr</code> = 1). With no other core touching the ring there is no cross-core cache traffic at all, which is why it shows 1157-1163 Mobj/s. Do not compare it directly with the 3- and 4-thread rows; use it as "what one CPU can do".</li>
+      <li><strong>No sync mode fixes polling on a shared CPU</strong> (3e): with producers and consumer on one CPU the producer fills the ring in microseconds, then spins until the scheduler runs the consumer. About 1023 objects move per round of timeslices, whatever the mode, which is the 0.07-0.13 Mobj/s you see. The factor of two between SP/SC (0.13) and the MT modes (0.07) is the number of runnable threads: SP/SC runs 1 producer + 1 consumer, the MT modes 3 producers + 1 consumer, so a scheduling round is about twice as long, and since each round moves at most one ringful, throughput scales with 1/(number of runnable threads). A busy-polling DPDK thread must have a CPU to itself.</li>
     </ol>
 
     <div class="callout warning"><div class="callout-title">Warning: SP/SC is a promise</div>
@@ -861,7 +865,7 @@ peek_consumer(void *arg)
       </svg></div>
       <figcaption><span class="fig-num"></span>A two-stage SORING, after the figure in <code>doc/guides/prog_guide/ring_lib.rst</code>: obj6 and obj5 are held by stage 0, obj4..obj2 by stage 1, obj1 has passed both stages and can be dequeued.</figcaption>
     </figure>
-    <p>There is no <code>rte_soring_create()</code>: you fill a <code>struct rte_soring_param</code> (name, <code>elems</code>, <code>elem_size</code>, optional <code>meta_size</code>, <code>stages</code>, producer and consumer sync types), ask <code>rte_soring_get_memsize()</code>, allocate, and call <code>rte_soring_init()</code>. The data path is <code>rte_soring_enqueue_bulk/burst()</code>, <code>rte_soring_acquire_bulk/burst(r, objs, stage, n, &amp;ftoken, &amp;avail)</code>, <code>rte_soring_release(r, objs_or_NULL, stage, n, ftoken)</code> and <code>rte_soring_dequeue_bulk/burst()</code>; the <code>enqueux/acquirx/releasx/dequeux</code> variants also carry per-object metadata. DPDK 26.07 added a peek-style <code>rte_soring_dequeue_bulk_start()</code>/<code>_finish()</code> for ST and HTS sides. <code>soring_demo.c</code> releases two batches of stage 0 in the wrong order on purpose:</p>
+    <p>There is no <code>rte_soring_create()</code>: you fill a <code>struct rte_soring_param</code> (name, <code>elems</code>, <code>elem_size</code>, optional <code>meta_size</code>, <code>stages</code>, producer and consumer sync types), ask <code>rte_soring_get_memsize()</code>, allocate, and call <code>rte_soring_init()</code>. The data path is <code>rte_soring_enqueue_bulk/burst()</code>, <code>rte_soring_acquire_bulk/burst(r, objs, stage, n, &amp;ftoken, &amp;avail)</code>, <code>rte_soring_release(r, objs_or_NULL, stage, n, ftoken)</code> and <code>rte_soring_dequeue_bulk/burst()</code>; the <code>enqueux/acquirx/releasx/dequeux</code> variants also carry per-object metadata. DPDK 26.07 added peek-style two-phase calls in both directions for ST and HTS sides: <code>rte_soring_enqueue_bulk/burst_start()</code> + <code>rte_soring_enqueue_finish()</code> (and <code>rte_soring_enqueux_finish()</code>) on the producer side, <code>rte_soring_dequeue_bulk/burst_start()</code> + <code>rte_soring_dequeue_finish()</code> (and the <code>rte_soring_dequeux_*_start()</code> variants) on the consumer side. <code>soring_demo.c</code> releases two batches of stage 0 in the wrong order on purpose:</p>
     <div class="code-block">
       <div class="code-head"><span class="file">code/soring_demo.c</span><span class="lang">C</span></div>
 <pre data-lines data-start="51" data-hl="60,62,72,74,78,80,86,88"><code class="language-c">    struct rte_soring_param prm = {
@@ -940,7 +944,8 @@ soring: 16 elems x 4 bytes, 2 stages, memsize=1088 bytes
       <li><strong><code>rte_ring_create()</code> returns NULL</strong>: <code>EINVAL</code> (count not a power of two without <code>RING_F_EXACT_SZ</code>, or <code>esize</code> not a multiple of 4), <code>EEXIST</code> (name already used, including by a previous run's secondary process, ch16), <code>ENOSPC</code> (no free memzone slot), <code>ENOMEM</code>. Print <code>rte_strerror(rte_errno)</code>.</li>
       <li><strong>Creating rings from several threads at once</strong>: creation takes the EAL's tailq write lock and reserves a memzone; it is thread-safe but slow and not meant for the data path. Create all rings during initialisation, on the main lcore.</li>
       <li><strong>Peek on an MP/MC ring</strong>: the <code>*_start()</code> calls return 0 (assert in debug builds). Create the side as HTS or ST.</li>
-      <li><strong>Collapse on a busy or virtual machine</strong>: more DPDK threads than CPUs, or an lcore list overlapping another busy process. Measure with the overcommit runs; use RTS/HTS where overcommit is unavoidable, and give polling threads their own CPUs.</li>
+      <li><strong>MP/MC threads preempted on a busy or virtual machine</strong>: more DPDK threads than CPUs, or an lcore list overlapping another busy process. Measure with the overcommit runs; use RTS/HTS where overcommit is unavoidable, and give polling threads their own CPUs.</li>
+      <li><strong>Real-time threads on an MP/MC ring can deadlock, not just slow down</strong>: <span class="src-path">doc/guides/prog_guide/env_abstraction_layer.rst</span> (Known Issues, rte_ring), referenced by the note "the ring implementation is not preemptible" in <span class="src-path">lib/ring/rte_ring.h</span>, says the default MP/MC ring MUST NOT be used by multi-producer/consumer threads with <code>SCHED_FIFO</code> or <code>SCHED_RR</code> policy. If a low-priority thread is preempted between moving the head and storing the tail, and a higher-priority thread on the same CPU then spins waiting for that tail, the scheduler never runs the low-priority thread again: the spinner waits forever. With <code>SCHED_OTHER</code> it is "only" slow. For real-time threads use an RTS or HTS ring, or an ST side owned by a single thread.</li>
       <li><strong>Deciding from <code>rte_ring_count()</code></strong>: the value is already stale when another core is active. Let the enqueue/dequeue call tell you what happened.</li>
     </ul>
 
@@ -977,7 +982,7 @@ soring: 16 elems x 4 bytes, 2 stages, memsize=1088 bytes
       <div class="box-title">Exercise 1 <span class="tag easy">easy</span> SP/SC speedup</div>
       <p>Rebuild <code>ring_basics</code> with its pipe ring created <code>RING_F_SP_ENQ | RING_F_SC_DEQ</code> and compare cycles per object with the default build. Run each version at least 5 times and report median, min and max. Is it safe? Why?</p>
       <details><summary>Hint</summary><p>The program has a <code>PIPE_FLAGS</code> macro; the Makefile target <code>ring_basics_spsc</code> sets it. It is safe because exactly one lcore enqueues and exactly one dequeues.</p></details>
-      <details><summary>Solution</summary><p><code>make ring_basics_spsc</code>; <code>run.sh</code> section 1b shows one run (17.3 vs 28.8 cycles/object here). Loop it 5 times with <code>grep cycles</code> for the statistics.</p></details>
+      <details><summary>Solution</summary><p><code>make ring_basics_spsc</code>; <code>run.sh</code> section 1b shows one run (17.3 vs 28.4 cycles/object here). Loop it 5 times with <code>grep cycles</code> for the statistics.</p></details>
     </div>
     <div class="exercise">
       <div class="box-title">Exercise 2 <span class="tag medium">medium</span> Three-stage ring pipeline</div>
@@ -986,8 +991,8 @@ soring: 16 elems x 4 bytes, 2 stages, memsize=1088 bytes
       <details><summary>Solution</summary><p><code>code/solutions/pipeline3.c</code>; output in <code>run.sh</code> section 6 (PASS, 49.6 cycles per object end to end).</p></details>
     </div>
     <div class="exercise">
-      <div class="box-title">Exercise 3 <span class="tag medium">medium</span> Reproduce the overcommit collapse</div>
-      <p>Run <code>ring_modes_bench --lcores='(0-3)@1' ... -- -s</code> and <code>-l 0-2 ... -- -s</code>. Then change <code>RING_SIZE</code>, the burst sizes, or the number of lcores on the shared CPU (<code>(0-5)@1</code>). Explain, using the head/tail algorithm, why RTS keeps working when MP/MC does not, and why HTS does too even though it serialises everything.</p>
+      <div class="box-title">Exercise 3 <span class="tag medium">medium</span> Reproduce the overcommit gap</div>
+      <p>Run <code>ring_modes_bench --lcores='(0-3)@1' ... -- -s</code> and <code>-l 0-2 ... -- -s</code>. Then change <code>RING_SIZE</code>, the burst sizes, or the number of lcores on the shared CPU (<code>(0-5)@1</code>). Compare each mode with the single-CPU ceiling (the 1-thread SP/SC row), not with the 3-CPU run. Add a fairer middle point, <code>--lcores='(0-3)@(1,2)'</code> (4 lcores on 2 CPUs). Explain, using the head/tail algorithm, why RTS keeps working when MP/MC does not, and why HTS does too even though it serialises everything.</p>
       <details><summary>Hint</summary><p>For MP/MC, count how many threads can be "between head and tail" at once, and who each one waits for. For RTS, look at <code>__rte_ring_rts_update_tail()</code> in <code>lib/ring/rte_ring_rts_elem_pvt.h</code>: who moves the tail? For HTS, what does a waiting thread hold?</p></details>
     </div>
     <div class="exercise">
@@ -1003,7 +1008,7 @@ soring: 16 elems x 4 bytes, 2 stages, memsize=1088 bytes
         <li>Bulk moves all <code>n</code> or nothing; burst moves as many as possible; single-object calls return 0/-errno. Burst sizes of 8 to 32 cut the per-object cost by 10x or more.</li>
         <li>Each side has a head (reserved) and a tail (finished). Enqueue = move head, copy, move tail with release; the other side reads the tail with acquire. MP heads move by CAS, and MP tails are published in reservation order.</li>
         <li>Indexes are free-running <code>uint32_t</code>; slot = <code>idx &amp; mask</code>; counts are unsigned differences that survive the 2<sup>32</sup> wrap.</li>
-        <li>SP/SC is fastest but only for one thread per side. MP/MC is right when each thread owns a CPU and collapses when threads are preempted; RTS and HTS are built for overcommitted systems. Polling threads still need their own CPUs.</li>
+        <li>SP/SC is fastest but only for one thread per side. MP/MC is right when each thread owns a CPU and degrades badly when threads are preempted (and must not be used by SCHED_FIFO/RR threads at all); RTS and HTS are built for overcommitted systems. Polling threads still need their own CPUs.</li>
         <li>Element rings carry small structs by value; peek (ST/HTS) lets you inspect before removing; zero-copy hands you pointers into the slots, possibly in two parts; SORING keeps order across multi-stage, multi-thread processing in a single ring.</li>
       </ul>
     </section>

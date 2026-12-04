@@ -61,7 +61,10 @@ int main(int argc, char **argv)
 		'p', 'a', 'y', 'l', 'o', 'a', 'd', '!'
 	};
 	struct rte_mbuf *m = rte_pktmbuf_alloc(mp);
-	memcpy(rte_pktmbuf_append(m, sizeof(frame)), frame, sizeof(frame));
+	char *p = m ? rte_pktmbuf_append(m, sizeof(frame)) : NULL;
+	if (p == NULL)
+		rte_exit(EXIT_FAILURE, "alloc/append failed\n");
+	memcpy(p, frame, sizeof(frame));
 	printf("before: data_off=%u len=%u\n", m->data_off, m->data_len);
 	rte_hexdump(stdout, "untagged", rte_pktmbuf_mtod(m, void *), m->data_len);
 

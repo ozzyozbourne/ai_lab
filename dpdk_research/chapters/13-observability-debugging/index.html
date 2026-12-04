@@ -7,6 +7,9 @@
 <meta name="description" content="See inside a running DPDK application and fix it: telemetry with custom endpoints, the lcore usage callback and the Prometheus exporter; metrics, latency and bitrate stats; rte_trace and CTF; fast-path logging; dpdk-ethtool; gdb, ASan and mbuf checks; core-dump post-mortem with hugepage memory; five debug labs; the startup-error table; the band 2 review and project.">
 <link rel="stylesheet" href="../../assets/course.css">
 <style>
+  /* keep C operators such as |= and -> literal in monospace text */
+  code, pre, kbd, .mono, .mono-out, svg .mono, svg text { font-variant-ligatures: none; font-feature-settings: "liga" 0, "calt" 0; }
+  @media (max-width: 520px) { #core-table .c-n, #core-table .c-need { display: none; } }
   .btn-row { display: flex; flex-wrap: wrap; gap: .35rem; margin: .35rem 0; }
   .btn.sel { background: var(--accent-soft); border-color: var(--accent); font-weight: 600; }
   .mono-out { font-family: var(--font-mono); font-size: .78rem; white-space: pre-wrap; word-break: break-word;
@@ -198,11 +201,11 @@
     <div class="widget" id="w-tel">
       <div class="widget-head"><span class="widget-title">Telemetry request and response, step by step</span><span class="badge">interactive</span></div>
       <div class="widget-body">
-        <div class="scroll-x"><svg style="min-width:560px" viewBox="0 0 720 300" role="img" aria-label="Animated telemetry exchange between a client and the threads of a DPDK process"></svg></div>
+        <div class="scroll-x"><svg style="width:100%;height:auto;min-width:0" viewBox="0 0 720 300" role="img" aria-label="Animated telemetry exchange between a client and the threads of a DPDK process"></svg></div>
         <div class="stat-row" style="margin-top:.4rem">
           <div class="stat"><div class="stat-label">client state</div><div class="stat-value" id="tel-st-client" style="font-size:1rem">idle</div></div>
           <div class="stat"><div class="stat-label">open connections</div><div class="stat-value" id="tel-st-conn">0</div><div class="stat-unit">/ 10</div></div>
-          <div class="stat"><div class="stat-label">reply bytes</div><div class="stat-value" id="tel-st-bytes">-</div></div>
+          <div class="stat"><div class="stat-label">bytes on the wire</div><div class="stat-value" id="tel-st-bytes">-</div></div>
         </div>
         <div class="mono-out" id="tel-wire" aria-live="polite">(nothing on the wire yet)</div>
       </div>
@@ -215,16 +218,16 @@
       <div class="term-bar"><span class="title">code/expected_output.txt (section 1a)</span></div>
 <pre><span class="hl">--- 1a. dpdk-telemetry.py (the shipped client, commands on stdin)</span>
 <span class="prompt">$ </span><span class="cmd">printf '/ch13/stats\n/ch13/echo,hello world\n/eal/lcore/usage\n/help,/ch13/stats\n/ch13/nothing\n' | dpdk-telemetry.py -f ch13-tel</span>
-{"/ch13/stats": {"worker_lcore": 1, "uptime_ms": 1116, "busy_polls": 22338, "idle_polls": 43898074, "port0": {"rx": 714848, "tx": 714848, "drop": 0}, "port1": {"rx": 714848, "tx": 714848, "drop": 0}}}
+{"/ch13/stats": {"worker_lcore": 1, "uptime_ms": 1115, "busy_polls": 22312, "idle_polls": 41427281, "port0": {"rx": 713984, "tx": 713984, "drop": 0}, "port1": {"rx": 713984, "tx": 713984, "drop": 0}}}
 {"/ch13/echo": {"cmd": "/ch13/echo", "params": "hello world"}}
-{"/eal/lcore/usage": {"lcore_ids": [1], "total_cycles": [3016390046], "busy_cycles": [37447478], "usage_ratio": ["1.24%"]}}
+{"/eal/lcore/usage": {"lcore_ids": [1], "total_cycles": [3012991066], "busy_cycles": [40017086], "usage_ratio": ["1.33%"]}}
 {"/help": {"/ch13/stats": "Forwarder counters of telemetry_app. No parameters"}}
 {"/ch13/nothing": null}
 <span class="prompt">$ </span><span class="cmd">printf 'FOREACH /ethdev/list /ethdev/stats .opackets\nFOREACH i /ethdev/list /ethdev/info,$i .name\n' | dpdk-telemetry.py -f ch13-tel</span>
-[743616, 743648]
+[735872, 735872]
 [{"i": 0, "name": "net_null0"}, {"i": 1, "name": "net_null1"}]</pre>
     </div>
-    <p class="output-caption">Notice: <code>/ch13/stats</code> and <code>/ch13/echo</code> are not built in, they are this chapter's program. <code>/eal/lcore/usage</code> reports lcore 1 at 1.16% busy; it would be <em>empty</em> without the callback of section 2.3. <code>/ch13/nothing</code> does not exist, and the answer is <code>null</code>, not an error message.</p>
+    <p class="output-caption">Notice: <code>/ch13/stats</code> and <code>/ch13/echo</code> are not built in, they are this chapter's program. <code>/eal/lcore/usage</code> reports lcore 1 at about 1.2% busy; it would be <em>empty</em> without the callback of section 2.3. <code>/ch13/nothing</code> does not exist, and the answer is <code>null</code>, not an error message.</p>
 
     <p>The protocol is simple enough that a client fits in 25 lines. <code>telclient.py</code> connects, prints the hello message, and times each request:</p>
     <div class="code-block">
@@ -265,16 +268,16 @@ s.close()</code></pre>
 <pre><span class="hl">--- 1b. telclient.py (25 lines of Python, raw SEQPACKET)</span>
 <span class="prompt">$ </span><span class="cmd">python3 -I telclient.py ch13-tel /ch13/stats /eal/lcore/usage /ethdev/xstats,0 /mempool/info,ch13_tel_pool /eal/heap_info,0</span>
 connected to /var/run/dpdk/ch13-tel/dpdk_telemetry.v2
-hello: {'version': 'DPDK 26.11.0', 'pid': 11091, 'max_output_len': 16384}
-/ch13/stats -&gt; 178 bytes in 203 us
-    {"/ch13/stats": {"worker_lcore": 1, "uptime_ms": 1215, "busy_polls": 24301, "idle_polls": 47774351, "port0": {"rx": 777632, "tx": 777632, "drop": 0}, "port1": {"rx": 777632, "tx": 777632, "drop": 0}}}
-/eal/lcore/usage -&gt; 115 bytes in 169 us
-    {"/eal/lcore/usage": {"lcore_ids": [1], "total_cycles": [3281244710], "busy_cycles": [40680014], "usage_ratio": ["1.24%"]}}
-/ethdev/xstats,0 -&gt; 291 bytes in 72 us
-    {"/ethdev/xstats": {"rx_good_packets": 777888, "tx_good_packets": 777888, "rx_good_bytes": 49784832, "tx_good_bytes": 49784832, "rx_missed_errors": 0, "rx_errors": 0, "tx_errors": 0, "rx_mbuf_allocation_errors": 0, "rx_q0_packets": 777888, "rx_q0_bytes": 49784832, "tx_q0_packets": 777888, "tx_q0_byt
-/mempool/info,ch13_tel_pool -&gt; 370 bytes in 62 us
+hello: {'version': 'DPDK 26.11.0', 'pid': 19520, 'max_output_len': 16384}
+/ch13/stats -&gt; 178 bytes in 134 us
+    {"/ch13/stats": {"worker_lcore": 1, "uptime_ms": 1178, "busy_polls": 23570, "idle_polls": 43908161, "port0": {"rx": 754240, "tx": 754240, "drop": 0}, "port1": {"rx": 754240, "tx": 754240, "drop": 0}}}
+/eal/lcore/usage -&gt; 115 bytes in 83 us
+    {"/eal/lcore/usage": {"lcore_ids": [1], "total_cycles": [3182620140], "busy_cycles": [42082300], "usage_ratio": ["1.32%"]}}
+/ethdev/xstats,0 -&gt; 291 bytes in 41 us
+    {"/ethdev/xstats": {"rx_good_packets": 754400, "tx_good_packets": 754400, "rx_good_bytes": 48281600, "tx_good_bytes": 48281600, "rx_missed_errors": 0, "rx_errors": 0, "tx_errors": 0, "rx_mbuf_allocation_errors": 0, "rx_q0_packets": 754400, "rx_q0_bytes": 48281600, "tx_q0_packets": 754400, "tx_q0_byt
+/mempool/info,ch13_tel_pool -&gt; 370 bytes in 41 us
     {"/mempool/info": {"name": "ch13_tel_pool", "pool_id": 4430431680, "flags": 16, "socket_id": 0, "size": 4095, "cache_size": 64, "elt_size": 2304, "header_size": 64, "trailer_size": 0, "private_data_size": 128, "ops_index": 1, "populated_size": 4095, "total_cache_count": 32, "common_pool_count": 4063
-/eal/heap_info,0 -&gt; 179 bytes in 50 us
+/eal/heap_info,0 -&gt; 179 bytes in 35 us
     {"/eal/heap_info": {"Heap_id": 0, "Name": "socket_0", "Heap_size": 134217728, "Free_size": 116857984, "Alloc_size": 17359744, "Greatest_free_size": 116857984, "Alloc_count": 18, "Free_count": 1}}</pre>
     </div>
     <p class="output-caption">A request takes tens of microseconds. <code>/mempool/info</code> shows <code>common_pool_count</code> (objects in the pool's ring) and <code>total_cache_count</code> (objects in per-lcore caches): you will use those two in the leak and double-free labs.</p>
@@ -299,7 +302,7 @@ tel_stats(const char *cmd __rte_unused, const char *params __rte_unused,
 
 	rte_tel_data_start_dict(d);
 	rte_tel_data_add_dict_uint(d, "worker_lcore", wctr.lcore);
-	rte_tel_data_add_dict_uint(d, "uptime_ms",
+	rte_tel_data_add_dict_uint(d, "uptime_ms", wctr.start_tsc == 0 ? 0 :
 		(rte_rdtsc() - wctr.start_tsc) * 1000 / hz);
 	rte_tel_data_add_dict_uint(d, "busy_polls", get(&amp;wctr.busy_polls));
 	rte_tel_data_add_dict_uint(d, "idle_polls", get(&amp;wctr.idle_polls));
@@ -358,7 +361,10 @@ usage_cb(unsigned int lcore_id, struct rte_lcore_usage *u)
     </ul>
     <div class="code-block">
       <div class="code-head"><span class="file">code/telemetry_app.c (registration)</span><span class="lang">C</span></div>
-<pre data-lines data-start="213"><code class="language-c">	/* 1 + 2: register the endpoints. Names: '/' first, only [A-Za-z0-9_/],
+<pre data-lines data-start="213"><code class="language-c">	/* set what the callbacks read BEFORE they can be called */
+	wctr.lcore = rte_get_next_lcore(-1, 1, 0);
+	wctr.start_tsc = rte_rdtsc();
+	/* 1 + 2: register the endpoints. Names: '/' first, only [A-Za-z0-9_/],
 	 * shorter than 56 bytes; help text shorter than 128 bytes. */
 	printf("register /ch13/stats      -&gt; %d\n",
 	       rte_telemetry_register_cmd("/ch13/stats", tel_stats,
@@ -385,8 +391,8 @@ register ch13/no_slash    -&gt; -22 (must start with '/')
 worker on lcore 1, 20000 busy polls/s; telemetry socket: /var/run/dpdk/ch13-tel/dpdk_telemetry.v2
 READY
 
-final: port0 rx=3441888 port1 tx=3441888 drops=0
-rte_lcore_dump() uses the same usage callback:
+final: port0 rx=3409088 port1 tx=3409088 drops=0
+rte_lcore_dump() calls the usage callback but, in 26.11, does not print the result:
 lcore 0, socket 0, role RTE, cpuset 0
 lcore 1, socket 0, role RTE, cpuset 1</pre>
     </div>
@@ -405,9 +411,9 @@ lcore 1, socket 0, role RTE, cpuset 1</pre>
 Waiting for connection to DPDK application...
 Connected to application: "telemetry_app"
 Time         /ch13/stats.busy_polls /ethdev/stats,0.ipackets
-11:48:52                      20018                   640640
-11:48:53                      20019                   640480
-11:48:54                      20013                   640448</pre>
+01:19:20                      20012                   640480
+01:19:21                      20015                   640512
+01:19:22                      20015                   640448</pre>
     </div>
     <p class="output-caption">The paced worker does exactly ~20,000 busy polls per second (the <code>--rate</code> default), each moving one 32-packet burst per port: 640,000 packets per second on port 0.</p>
     <p>For dashboards and alerts you want the numbers in a time-series database. <code>dpdk-telemetry-exporter.py</code> is an HTTP server that answers Prometheus/OpenMetrics scrapes. On each <code>GET /metrics</code> it opens the telemetry socket, runs every loaded <em>endpoint module</em>, and prints the result in the text format. An endpoint module is a Python file with two functions: <code>info()</code> (metric name &rarr; help, type) and <code>metrics(sock)</code> (query telemetry, return <code>(name, value, labels)</code> tuples). DPDK ships three (<code>counters</code>, <code>cpu</code>, <code>memory</code> in <span class="src-path">usertools/telemetry-endpoints/</span>); here is one for our endpoint:</p>
@@ -452,14 +458,14 @@ def metrics(sock):
 <span class="prompt">$ </span><span class="cmd">python3 -c 'urllib.request.urlopen("http://127.0.0.1:9913/metrics")' | grep -v '^# HELP'</span>
 # TYPE dpdk_ch13_port_packets counter
 # TYPE dpdk_ch13_worker_polls counter
-dpdk_ch13_port_packets{port="port0", dir="rx"} 3423680
-dpdk_ch13_port_packets{port="port0", dir="tx"} 3423680
+dpdk_ch13_port_packets{port="port0", dir="rx"} 3390560
+dpdk_ch13_port_packets{port="port0", dir="tx"} 3390560
 dpdk_ch13_port_packets{port="port0", dir="drop"} 0
-dpdk_ch13_port_packets{port="port1", dir="rx"} 3423680
-dpdk_ch13_port_packets{port="port1", dir="tx"} 3423680
+dpdk_ch13_port_packets{port="port1", dir="rx"} 3390560
+dpdk_ch13_port_packets{port="port1", dir="tx"} 3390560
 dpdk_ch13_port_packets{port="port1", dir="drop"} 0
-dpdk_ch13_worker_polls{kind="busy"} 106990
-dpdk_ch13_worker_polls{kind="idle"} 209812686
+dpdk_ch13_worker_polls{kind="busy"} 105955
+dpdk_ch13_worker_polls{kind="idle"} 207199588
 # TYPE dpdk_counters_rx_packets counter
 # TYPE dpdk_counters_rx_bytes counter
 # TYPE dpdk_counters_rx_missed counter
@@ -468,12 +474,12 @@ dpdk_ch13_worker_polls{kind="idle"} 209812686
 # TYPE dpdk_counters_tx_packets counter
 # TYPE dpdk_counters_tx_bytes counter
 # TYPE dpdk_counters_tx_errors counter
-dpdk_counters_rx_packets{port="net_null0"} 3423872
-dpdk_counters_rx_packets{port="net_null0"} 3423872
-dpdk_counters_tx_packets{port="net_null0"} 3423872
-dpdk_counters_rx_packets{port="net_null1"} 3423968
-dpdk_counters_rx_packets{port="net_null1"} 3423968
-dpdk_counters_tx_packets{port="net_null1"} 3423968
+dpdk_counters_rx_packets{port="net_null0"} 3390784
+dpdk_counters_rx_packets{port="net_null0"} 3390784
+dpdk_counters_tx_packets{port="net_null0"} 3390784
+dpdk_counters_rx_packets{port="net_null1"} 3390848
+dpdk_counters_rx_packets{port="net_null1"} 3390848
+dpdk_counters_tx_packets{port="net_null1"} 3390848
 INFO using endpoint: ch13 (from ./exporter/ch13.py)
 INFO using endpoint: counters (from $DPDK_PREFIX/share/dpdk/telemetry-endpoints/counters.py)
 INFO listening on ('127.0.0.1', 9913)
@@ -488,7 +494,7 @@ INFO shutting down</pre>
     <h2 id="metrics"><span class="sec-num">3</span>Metrics, latency and bitrate</h2>
     <p>Three small libraries cooperate to answer "how long does a packet stay in my application?" and "how many bits per second?":</p>
     <ul>
-      <li><span class="key-term">lib/metrics</span> is a name &rarr; value table in a memzone (so secondary processes can read it). It has one row per port and one <em>global</em> row (<code>RTE_METRICS_GLOBAL</code> = -1). <code>rte_metrics_init(socket)</code> creates it; <code>rte_metrics_reg_name(s)</code> returns the key of a new name; <code>rte_metrics_update_value(s)(port, key, ...)</code> writes; <code>rte_metrics_get_names()</code> and <code>rte_metrics_get_values(port, ...)</code> read. Values are <code>uint64_t</code>.</li>
+      <li><span class="key-term">lib/metrics</span> is a name &rarr; value table in a memzone (so secondary processes can read it). It has one row per port and one <em>global</em> row (<code>RTE_METRICS_GLOBAL</code> = -1). <code>rte_metrics_init(socket)</code> creates it; <code>rte_metrics_reg_name()</code> returns the key of a new name, and <code>rte_metrics_reg_names(names, n)</code> registers a <em>set</em> of names with consecutive keys and returns the first; <code>rte_metrics_update_value(port, key, v)</code> writes one value and <code>rte_metrics_update_values(port, key, vals, n)</code> writes a whole set at once (it refuses with <code>-ERANGE</code> to cross the border of the set that <code>key</code> belongs to); <code>rte_metrics_get_names()</code> and <code>rte_metrics_get_values(port, ...)</code> read. Values are <code>uint64_t</code>.</li>
       <li><span class="key-term">lib/latencystats</span>: <code>rte_latencystats_init(samp_intvl_ns, NULL)</code> adds an RX callback and a TX callback (ch12's burst callbacks) to every queue that exists at that moment. Every <code>samp_intvl</code> ns the RX callback marks one packet: it stores the TSC in the mbuf's dynamic timestamp field and sets the timestamp flag. When a marked packet goes through <code>rte_eth_tx_burst()</code>, the TX callback computes <code>now - stamp</code> and updates min, max, an average (EWMA with weight 1/4) and a jitter estimate (RFC 3550 style, weight 1/16). <code>rte_latencystats_update()</code> copies them, converted to ns, into the global metrics row.</li>
       <li><span class="key-term">lib/bitratestats</span>: <code>rte_stats_bitrate_calc(bd, port)</code> reads <code>rte_eth_stats_get()</code>, computes the bits since the previous call, and writes <code>mean_bits_in/out</code> (last interval), <code>peak_bits_in/out</code> and <code>ewma_bits_in/out</code> (weight 20%) into the port's row. You call it on a fixed period, usually 1 s; the "per second" is your calling period.</li>
     </ul>
@@ -542,9 +548,13 @@ INFO shutting down</pre>
     <p>In 26.11 the old glue that exported the metrics table over telemetry (<code>rte_metrics_telemetry.h</code>, <code>rte_metrics_tel_reg_all_ethdev()</code> and friends) has been removed (<span class="src-path">doc/guides/rel_notes/release_26_11.rst</span>). So <code>latency_metrics.c</code> registers its own endpoint that walks the table:</p>
     <div class="code-block">
       <div class="code-head"><span class="file">code/latency_metrics.c (setup)</span><span class="lang">C</span></div>
-<pre data-lines data-start="166"><code class="language-c">	/* 1. the metrics table must exist before anybody registers names */
+<pre data-lines data-start="184"><code class="language-c">	/* 1. the metrics table must exist before anybody registers names */
 	rte_metrics_init(rte_socket_id());
-	app_key = rte_metrics_reg_name("ch13_work_ns");
+	app_key = rte_metrics_reg_names(app_names, N_APP);
+	printf("rte_metrics_reg_names(%u names) -&gt; first key %d\n",
+	       (unsigned int)N_APP, app_key);
+	if (app_key &lt; 0)
+		rte_exit(EXIT_FAILURE, "metrics registration failed\n");
 
 	/* 2. latency stats: sample one packet every 10 us. Call it AFTER the
 	 * queues are set up: it adds callbacks to the queues that exist now. */
@@ -557,15 +567,31 @@ INFO shutting down</pre>
 		rte_exit(EXIT_FAILURE, "bitrate init failed\n");
 
 	rte_telemetry_register_cmd("/ch13/latency", tel_latency,
-		"rte_metrics table (latency, bitrate, ch13_work_ns). No parameters");
-	rte_metrics_update_value(RTE_METRICS_GLOBAL, app_key, work_ns);</code></pre>
+		"rte_metrics table (latency, bitrate, ch13_*). No parameters");
+	app_vals[0] = work_ns;
+	rte_metrics_update_values(RTE_METRICS_GLOBAL, app_key, app_vals, N_APP);
+	/* one value too many crosses the set's border: refused */
+	printf("rte_metrics_update_values(count %u) -&gt; %d (-ERANGE = %d)\n",
+	       (unsigned int)N_APP + 1,
+	       rte_metrics_update_values(RTE_METRICS_GLOBAL, app_key,
+					 app_vals, N_APP + 1), -ERANGE);</code></pre>
     </div>
     <div class="code-block">
       <div class="code-head"><span class="file">code/latency_metrics.c (the endpoint)</span><span class="lang">C</span></div>
-<pre data-lines data-start="52"><code class="language-c">/* ---- /ch13/latency: the metrics table as JSON ------------------------ */
+<pre data-lines data-start="50"><code class="language-c">/* our own metrics: registered as ONE set with rte_metrics_reg_names(), so
+ * they get consecutive keys and can be written together with
+ * rte_metrics_update_values() (an update may not cross a set's border) */
+static const char * const app_names[] = {
+	"ch13_work_ns", "ch13_rx_pkts", "ch13_tx_pkts"
+};
+#define N_APP RTE_DIM(app_names)
+static int app_key;            /* key of app_names[0]; the others follow */
+
+/* ---- /ch13/latency: the metrics table as JSON ------------------------ */
 /* One dict per metrics row ("global", "port0", "port1"), skipping zeros
- * so the reply stays short. Runs on the telemetry thread; the metrics
- * library protects its table with a spinlock, so this is safe. */
+ * so the reply stays short. Runs on a telemetry thread (one per client
+ * connection, so two clients can be in here at the same time); the metrics
+ * library protects its table with a spinlock. */
 static void
 add_row(struct rte_tel_data *d, const char *row, int port,
 	const struct rte_metric_name *names, int nnames)
@@ -589,12 +615,20 @@ static int
 tel_latency(const char *cmd __rte_unused, const char *params __rte_unused,
 	    struct rte_tel_data *d)
 {
-	static struct rte_metric_name names[MAX_M];
-	int n = rte_metrics_get_names(names, MAX_M);
+	/* 16 KB of names: too big for comfort on the stack, and NOT a static
+	 * buffer either - two connections would fill it at the same time.
+	 * Each call gets its own copy. */
+	struct rte_metric_name *names = malloc(sizeof(*names) * MAX_M);
+	int n;
 	uint16_t p;
 
-	if (n &lt; 0)
+	if (names == NULL)
+		return -ENOMEM;
+	n = rte_metrics_get_names(names, MAX_M);
+	if (n &lt; 0) {
+		free(names);
 		return n;
+	}
 	rte_tel_data_start_dict(d);
 	add_row(d, "global", RTE_METRICS_GLOBAL, names, n);
 	RTE_ETH_FOREACH_DEV(p) {
@@ -603,6 +637,7 @@ tel_latency(const char *cmd __rte_unused, const char *params __rte_unused,
 		snprintf(row, sizeof(row), "port%u", p);
 		add_row(d, row, p, names, n);
 	}
+	free(names);
 	return 0;
 }</code></pre>
     </div>
@@ -612,42 +647,48 @@ tel_latency(const char *cmd __rte_unused, const char *params __rte_unused,
 <pre><span class="hl">########## 3. latency_metrics: latencystats + bitratestats + rte_metrics -&gt; /ch13/latency</span>
 <span class="prompt">$ </span><span class="cmd">./latency_metrics -l 0 --no-pci --no-huge -m 128 --file-prefix=ch13-lat --vdev=net_null0 --vdev=net_null1 -- --seconds 3 --work-ns 0 &amp;</span>
 <span class="prompt">$ </span><span class="cmd">echo /ch13/latency | dpdk-telemetry.py -f ch13-lat</span>
-{"/ch13/latency": {"global": {"min_latency_ns": 28, "avg_latency_ns": 107, "max_latency_ns": 21489, "jitter_ns": 11, "samples": 223340}, "port0": {"ewma_bits_in": 9018587874, "ewma_bits_out": 9018587874, "mean_bits_in": 24941445120, "mean_bits_out": 24941445120, "peak_bits_in": 25189367808, "peak_bits_out": 25189367808}, "port1": {"ewma_bits_in": 9018587874, "ewma_bits_out": 9018587874, "mean_bits_in": 24941445120, "mean_bits_out": 24941445120, "peak_bits_in": 25189367808, "peak_bits_out": 25189367808}}}
+{"/ch13/latency": {"global": {"ch13_rx_pkts": 220517632, "ch13_tx_pkts": 220517632, "min_latency_ns": 26, "avg_latency_ns": 100, "max_latency_ns": 86317, "jitter_ns": 9, "samples": 220860}, "port0": {"ewma_bits_in": 8824304435, "ewma_bits_out": 8824304435, "mean_bits_in": 24646844416, "mean_bits_out": 24646844416, "peak_bits_in": 24646844416, "peak_bits_out": 24646844416}, "port1": {"ewma_bits_in": 8824304435, "ewma_bits_out": 8824304435, "mean_bits_in": 24646844416, "mean_bits_out": 24646844416, "peak_bits_in": 24646844416, "peak_bits_out": 24646844416}}}
+rte_metrics_reg_names(3 names) -&gt; first key 0
 rte_latencystats_init -&gt; 0
+rte_metrics_update_values(count 4) -&gt; -34 (-ERANGE = -34)
 driver net_null, work per burst 0 ns
 READY
-rte_metrics: 12 names registered
-  global  min_latency_ns=28 avg_latency_ns=107 max_latency_ns=23980 jitter_ns=9 samples=289506
-  port0   ewma_bits_in=9018587874 ewma_bits_out=9018587874 mean_bits_in=24941445120 mean_bits_out=24941445120 peak_bits_in=25189367808 peak_bits_out=25189367808
-  port1   ewma_bits_in=9018587874 ewma_bits_out=9018587874 mean_bits_in=24941445120 mean_bits_out=24941445120 peak_bits_in=25189367808 peak_bits_out=25189367808
-rte_latencystats_get: min_latency_ns=28 avg_latency_ns=107 max_latency_ns=23980 jitter_ns=9 samples=289506
+rte_metrics: 14 names registered
+  global  ch13_rx_pkts=288091904 ch13_tx_pkts=288091904 min_latency_ns=26 avg_latency_ns=106 max_latency_ns=86317 jitter_ns=10 samples=288468
+  port0   ewma_bits_in=8824304435 ewma_bits_out=8824304435 mean_bits_in=24646844416 mean_bits_out=24646844416 peak_bits_in=24646844416 peak_bits_out=24646844416
+  port1   ewma_bits_in=8824304435 ewma_bits_out=8824304435 mean_bits_in=24646844416 mean_bits_out=24646844416 peak_bits_in=24646844416 peak_bits_out=24646844416
+rte_latencystats_get: min_latency_ns=26 avg_latency_ns=106 max_latency_ns=86317 jitter_ns=10 samples=288468
 <span class="prompt">$ </span><span class="cmd">./latency_metrics -l 0 --no-pci --no-huge -m 128 --file-prefix=ch13-lat --vdev=net_null0 --vdev=net_null1 -- --seconds 3 --work-ns 5000 &amp;</span>
 <span class="prompt">$ </span><span class="cmd">echo /ch13/latency | dpdk-telemetry.py -f ch13-lat</span>
-{"/ch13/latency": {"global": {"ch13_work_ns": 5000, "min_latency_ns": 5057, "avg_latency_ns": 5148, "max_latency_ns": 469917, "jitter_ns": 26, "samples": 209878}, "port0": {"ewma_bits_in": 535971758, "ewma_bits_out": 535971758, "mean_bits_in": 1488584704, "mean_bits_out": 1488584704, "peak_bits_in": 1489092608, "peak_bits_out": 1489092608}, "port1": {"ewma_bits_in": 535971758, "ewma_bits_out": 535971758, "mean_bits_in": 1488584704, "mean_bits_out": 1488584704, "peak_bits_in": 1489092608, "peak_bits_out": 1489092608}}}
+{"/ch13/latency": {"global": {"ch13_work_ns": 5000, "ch13_rx_pkts": 13363328, "ch13_tx_pkts": 13363328, "min_latency_ns": 5060, "avg_latency_ns": 5165, "max_latency_ns": 280324, "jitter_ns": 519, "samples": 209848}, "port0": {"ewma_bits_in": 535177462, "ewma_bits_out": 535177462, "mean_bits_in": 1484914688, "mean_bits_out": 1484914688, "peak_bits_in": 1488715776, "peak_bits_out": 1488715776}, "port1": {"ewma_bits_in": 535177462, "ewma_bits_out": 535177462, "mean_bits_in": 1484914688, "mean_bits_out": 1484914688, "peak_bits_in": 1488715776, "peak_bits_out": 1488715776}}}
+rte_metrics_reg_names(3 names) -&gt; first key 0
 rte_latencystats_init -&gt; 0
+rte_metrics_update_values(count 4) -&gt; -34 (-ERANGE = -34)
 driver net_null, work per burst 5000 ns
 READY
-rte_metrics: 12 names registered
-  global  ch13_work_ns=5000 min_latency_ns=5057 avg_latency_ns=5156 max_latency_ns=597105 jitter_ns=134 samples=272946
-  port0   ewma_bits_in=535971758 ewma_bits_out=535971758 mean_bits_in=1488584704 mean_bits_out=1488584704 peak_bits_in=1489092608 peak_bits_out=1489092608
-  port1   ewma_bits_in=535971758 ewma_bits_out=535971758 mean_bits_in=1488584704 mean_bits_out=1488584704 peak_bits_in=1489092608 peak_bits_out=1489092608
-rte_latencystats_get: min_latency_ns=5057 avg_latency_ns=5156 max_latency_ns=597105 jitter_ns=134 samples=272946</pre>
+rte_metrics: 14 names registered
+  global  ch13_work_ns=5000 ch13_rx_pkts=17436864 ch13_tx_pkts=17436864 min_latency_ns=5058 avg_latency_ns=7338 max_latency_ns=280324 jitter_ns=1414 samples=273855
+  port0   ewma_bits_in=535177462 ewma_bits_out=535177462 mean_bits_in=1484914688 mean_bits_out=1484914688 peak_bits_in=1488715776 peak_bits_out=1488715776
+  port1   ewma_bits_in=535177462 ewma_bits_out=535177462 mean_bits_in=1484914688 mean_bits_out=1484914688 peak_bits_in=1488715776 peak_bits_out=1488715776
+rte_latencystats_get: min_latency_ns=5058 avg_latency_ns=7338 max_latency_ns=280324 jitter_ns=1414 samples=273855</pre>
     </div>
-    <p class="output-caption">Read the numbers. With 5000 ns of "work", <code>min_latency_ns</code> is 5060: the work plus about 60 ns of loop overhead. The average moves from ~105 ns to ~5150 ns. <code>max_latency_ns</code> (hundreds of microseconds) is the VM being descheduled once, which is exactly what a max is for. The bitrate rows show <code>ewma</code> at about 36% of <code>mean</code>: after two calls an EWMA with weight 0.2 that started at 0 has reached 0.2 + 0.8&times;0.2 = 0.36 of the steady value. An EWMA needs several periods to settle; read <code>mean</code> for the last second.</p>
+    <p class="output-caption">Read the numbers. The program's own set (<code>ch13_work_ns</code>, <code>ch13_rx_pkts</code>, <code>ch13_tx_pkts</code>) got keys 0..2 from one <code>rte_metrics_reg_names()</code> call and is published with one <code>rte_metrics_update_values()</code> call at 10 Hz; asking for 4 values from that 3-name set returns <code>-ERANGE</code> (-34). <code>ch13_work_ns</code> is missing from the first run only because the endpoint skips zeros. With 5000 ns of "work", <code>min_latency_ns</code> is about 5060: the work plus about 60 ns of loop overhead. In the telemetry replies (taken at 2.2 s) the average moves from ~100 ns to ~5165 ns. In the 5000 ns run, the final average (7338 ns) and jitter are higher than at 2.2 s: a burst of slow samples near the end (the VM being descheduled) pulled the EWMA up, which is why you should read the average next to the max. <code>max_latency_ns</code> (hundreds of microseconds) is such a deschedule, which is exactly what a max is for. The bitrate rows show <code>ewma</code> at about 36% of <code>mean</code>: after two calls an EWMA with weight 0.2 that started at 0 has reached 0.2 + 0.8&times;0.2 = 0.36 of the steady value. An EWMA needs several periods to settle; read <code>mean</code> for the last second.</p>
 
     <div class="callout pitfall"><div class="callout-title">Pitfall: latencystats on a loopback measures age, not latency</div>
       <p>Run the same binary on two <code>net_ring</code> ports, which are loopbacks: 256 injected frames circulate forever, and each mbuf is received again and again <em>without being freed</em>. The RX callback skips packets whose timestamp flag is already set, and the TX callback measures from the first stamp. So "latency" becomes the time since the program started:</p>
 <div class="terminal"><pre><span class="hl">--- pitfall: the same program on a net_ring loopback (mbufs are recycled with their timestamp flag)</span>
 <span class="prompt">$ </span><span class="cmd">./latency_metrics -l 0 --no-pci --no-huge -m 128 --file-prefix=ch13-lat --vdev=net_ring0 --vdev=net_ring1 -- --seconds 2</span>
+rte_metrics_reg_names(3 names) -&gt; first key 0
 rte_latencystats_init -&gt; 0
+rte_metrics_update_values(count 4) -&gt; -34 (-ERANGE = -34)
 net_ring loopback: injected 256 frames on port 0
 driver net_ring, work per burst 0 ns
 READY
-rte_metrics: 12 names registered
-  global  min_latency_ns=71 avg_latency_ns=1997479768 max_latency_ns=1999998669 jitter_ns=83938 samples=268173804
+rte_metrics: 14 names registered
+  global  ch13_rx_pkts=271572928 ch13_tx_pkts=271572928 min_latency_ns=77 avg_latency_ns=1998573631 max_latency_ns=1999996824 jitter_ns=76328 samples=271311249
   port0  
   port1  
-rte_latencystats_get: min_latency_ns=71 avg_latency_ns=1997479768 max_latency_ns=1999998669 jitter_ns=83938 samples=268173804</pre></div>
+rte_latencystats_get: min_latency_ns=77 avg_latency_ns=1998573631 max_latency_ns=1999996824 jitter_ns=76328 samples=271311249</pre></div>
       <p>The same thing happens in a real application that keeps mbufs across bursts (a reassembly table, a software queue) or recycles an mbuf to send a reply. latencystats assumes "fresh mbuf on RX, freed after TX". Also notice that the port rows are empty here: <code>net_ring</code> does not count bytes, so bitratestats has nothing to divide.</p>
     </div>
 
@@ -668,9 +709,9 @@ rte_latencystats_get: min_latency_ns=71 avg_latency_ns=1997479768 max_latency_ns
  * the cost is one load and one branch.
  *
  * RTE_TRACE_POINT_FP() is the fast-path flavour: its body is compiled to
- * nothing unless RTE_ENABLE_TRACE_FP is defined when THIS file is compiled
- * (meson -Denable_trace_fp=true defines it for the DPDK libraries; for your
- * own code a -DRTE_ENABLE_TRACE_FP on the compiler line is enough).
+ * nothing unless RTE_ENABLE_TRACE_FP is defined AFTER rte_config.h (meson
+ * -Denable_trace_fp=true does it for DPDK; a plain -D is undone by the #undef
+ * in rte_build_config.h: build with -include trace_fp_on.h, see that file).
  *
  * Every tracepoint must be registered exactly once, in one .c file:
  * see ch13_trace_reg.c.
@@ -888,7 +929,7 @@ event {
           <button class="btn small primary" type="button" id="tr-save">rte_trace_save()</button>
           <button class="btn small" type="button" id="tr-reset">reset</button>
         </div>
-        <div class="scroll-x"><svg style="min-width:560px" viewBox="0 0 720 216" role="img" aria-label="Two per-thread trace buffers with their events, and the CTF files written on save"></svg></div>
+        <div class="scroll-x"><svg style="min-width:560px" viewBox="0 0 720 236" role="img" aria-label="Two per-thread trace buffers with their events, and the CTF files written on save"></svg></div>
         <div class="mono-out" id="tr-out" aria-live="polite">Click an event button. Each thread writes only into its own buffer: no lock, no shared cache line.</div>
       </div>
     </div>
@@ -1110,56 +1151,79 @@ p (unsigned int) rte_mempool_avail_count(m-&gt;pool)</code></pre>
       <div class="term-bar"><span class="title">code/expected_output.txt (section 7)</span></div>
 <pre><span class="hl">########## 7. gdb on a live DPDK process (panic_demo)</span>
 <span class="prompt">$ </span><span class="cmd">gdb -batch -x gdb_live.gdb --args ./panic_demo -l 0-1 --no-pci --no-huge -m 64 --file-prefix=ch13-gdb --vdev=net_null0</span>
-Breakpoint 1 at 0xedf80 (2 locations)
-[Switching to Thread 0x7ffff2bfc6c0 (LWP 11414)]
+Breakpoint 1 at 0xee020 (2 locations)
+[Switching to Thread 0x7ffff2bfc6c0 (LWP 19908)]
 
-Thread 4 "dpdk-worker1" hit Breakpoint 1.1, 0x0000555555641f80 in eth_null_rx ()
-#0  0x0000555555641f80 in eth_null_rx ()
-#1  0x0000555555606b5d in rte_eth_rx_burst (port_id=0, queue_id=0, rx_pkts=0x7ffff2bfa970, nb_pkts=32) at $DPDK_PREFIX/include/rte_ethdev.h:6214
-#2  0x0000555555606e1e in worker (arg=0x0) at panic_demo.c:39
-#3  0x0000555555883436 in eal_thread_loop ()
+Thread 4 "dpdk-worker1" hit Breakpoint 1.1, 0x0000555555642020 in eth_null_rx ()
+#0  0x0000555555642020 in eth_null_rx ()
+#1  0x0000555555606b7d in rte_eth_rx_burst (port_id=0, queue_id=0, rx_pkts=0x7ffff2bfa970, nb_pkts=32) at $DPDK_PREFIX/include/rte_ethdev.h:6214
+#2  0x0000555555606e3e in worker (arg=0x0) at panic_demo.c:39
+#3  0x00005555558834d6 in eal_thread_loop ()
   Id   Target Id                                           Frame 
-  1    Thread 0x7ffff7419a00 (LWP 11409) "panic_demo"      0x0000555555601552 in rte_pause () at $DPDK_PREFIX/include/rte_pause.h:19
-  2    Thread 0x7ffff4bff6c0 (LWP 11412) "dpdk-intr"       0x00007ffff732a292 in epoll_wait (epfd=6, events=0x7ffff4bfdb00, maxevents=1, timeout=-1) at ../sysdeps/unix/sysv/linux/epoll_wait.c:30
-  3    Thread 0x7ffff43fe6c0 (LWP 11413) "dpdk-mp-msg"     0x00007ffff732c08b in __recvmsg_syscall (flags=0, msg=0x7ffff43fbc80, fd=9) at ../sysdeps/unix/sysv/linux/recvmsg.c:27
-* 4    Thread 0x7ffff2bfc6c0 (LWP 11414) "dpdk-worker1"    0x0000555555641f80 in eth_null_rx ()
-  5    Thread 0x7ffff23fb6c0 (LWP 11415) "dpdk-telemet-v2" 0x00007ffff732ba8d in __libc_accept (fd=16, addr=..., len=0x0) at ../sysdeps/unix/sysv/linux/accept.c:26
-$1 = (eth_rx_burst_t) 0x555555641f80 &lt;eth_null_rx&gt;
+  1    Thread 0x7ffff7419a00 (LWP 19903) "panic_demo"      _mm_pause () at /usr/lib/gcc/x86_64-linux-gnu/13/include/xmmintrin.h:1338
+  2    Thread 0x7ffff4bff6c0 (LWP 19906) "dpdk-intr"       0x00007ffff732a292 in epoll_wait (epfd=6, events=0x7ffff4bfdb00, maxevents=1, timeout=-1) at ../sysdeps/unix/sysv/linux/epoll_wait.c:30
+  3    Thread 0x7ffff43fe6c0 (LWP 19907) "dpdk-mp-msg"     0x00007ffff732c08b in __recvmsg_syscall (flags=0, msg=0x7ffff43fbc80, fd=9) at ../sysdeps/unix/sysv/linux/recvmsg.c:27
+* 4    Thread 0x7ffff2bfc6c0 (LWP 19908) "dpdk-worker1"    0x0000555555642020 in eth_null_rx ()
+  5    Thread 0x7ffff23fb6c0 (LWP 19909) "dpdk-telemet-v2" 0x00007ffff732ba8d in __libc_accept (fd=16, addr=..., len=0x0) at ../sysdeps/unix/sysv/linux/accept.c:26
+$1 = (eth_rx_burst_t) 0x555555642020 &lt;eth_null_rx&gt;
 $2 = 1
 worker on lcore 1 did &gt;= 100 RX bursts
-mbuf 0x10406e040: pool=ch13_panic_pool refcnt=1 data_len=64, payload "CH13-MARKER-PAYLOAD"
-mbuf 0x10406e040 passes rte_mbuf_check()
+mbuf 0x10400e040: pool=ch13_panic_pool refcnt=1 data_len=64, payload "CH13-MARKER-PAYLOAD"
+mbuf 0x10400e040 passes rte_mbuf_check()
 rte_mbuf_check(): data length too big in mbuf segment (data_off=128 data_len=4000 buf_len=2176 pkt_len=4000)
 <span class="dim">EAL: PANIC in check_and_maybe_panic():</span>
-corrupted mbuf 0x10406e040 from pool ch13_panic_pool: data length too big in mbuf segment
-0: panic_demo (rte_dump_stack+0x42) [5555558930a2]
-1: panic_demo (__rte_panic+0xd0) [5555555f0754]
-2: panic_demo (555555554000+0xb2f73) [555555606f73]
-3: panic_demo (main+0x312) [55555560729b]
+corrupted mbuf 0x10400e040 from pool ch13_panic_pool: data length too big in mbuf segment
+0: panic_demo (rte_dump_stack+0x42) [555555893142]
+1: panic_demo (__rte_panic+0xd0) [5555555f0774]
+2: panic_demo (555555554000+0xb2f93) [555555606f93]
+3: panic_demo (main+0x392) [55555560733b]
 4: /lib/x86_64-linux-gnu/libc.so.6 (7ffff7200000+0x2a1ca) [7ffff722a1ca]
 5: /lib/x86_64-linux-gnu/libc.so.6 (__libc_start_main+0x8b) [7ffff722a28b]
-6: panic_demo (_start+0x25) [555555601475]
+6: panic_demo (_start+0x25) [555555601495]
 
 Thread 1 "panic_demo" received signal SIGABRT, Aborted.
-[Switching to Thread 0x7ffff7419a00 (LWP 11409)]
+[Switching to Thread 0x7ffff7419a00 (LWP 19903)]
 __pthread_kill_implementation (no_tid=0, signo=6, threadid=&lt;optimized out&gt;) at ./nptl/pthread_kill.c:44
 #0  __pthread_kill_implementation (no_tid=0, signo=6, threadid=&lt;optimized out&gt;) at ./nptl/pthread_kill.c:44
 #1  __pthread_kill_internal (signo=6, threadid=&lt;optimized out&gt;) at ./nptl/pthread_kill.c:78
 #2  __GI___pthread_kill (threadid=&lt;optimized out&gt;, signo=signo@entry=6) at ./nptl/pthread_kill.c:89
 #3  0x00007ffff724527e in __GI_raise (sig=sig@entry=6) at ../sysdeps/posix/raise.c:26
 #4  0x00007ffff72288ff in __GI_abort () at ./stdlib/abort.c:79
-#5  0x00005555555f0759 in __rte_panic ()
-#6  0x0000555555606f73 in check_and_maybe_panic (m=0x10406e040, do_panic=true) at panic_demo.c:62
-#7  0x000055555560729b in main (argc=1, argv=0x7fffffffbf58) at panic_demo.c:128
-#6  0x0000555555606f73 in check_and_maybe_panic (m=0x10406e040, do_panic=true) at panic_demo.c:62
+#5  0x00005555555f0779 in __rte_panic ()
+#6  0x0000555555606f93 in check_and_maybe_panic (m=0x10400e040, do_panic=true) at panic_demo.c:62
+#7  0x000055555560733b in main (argc=1, argv=0x7fffffffbe98) at panic_demo.c:144
+#6  0x0000555555606f93 in check_and_maybe_panic (m=0x10400e040, do_panic=true) at panic_demo.c:62
 62			rte_panic("corrupted mbuf %p from pool %s: %s\n",
 data_off=128 data_len=4000 pkt_len=4000 buf_len=2176 refcnt=1 nb_segs=1
 $3 = "ch13_panic_pool\000\000\000\000\000\000\000\000\000\000"
 $4 = 33
 $5 = 478
-<span class="prompt">$ </span><span class="cmd">addr2line -f -e panic_demo 0xb2f73   (frame 2 of rte_dump_stack has no symbol: a static function)</span>
+<span class="prompt">$ </span><span class="cmd">addr2line -f -e panic_demo 0xb2f93   (frame 2 of rte_dump_stack has no symbol: a static function)</span>
 check_and_maybe_panic
-panic_demo.c:64</pre>
+panic_demo.c:64
+<span class="hl">--- rte_pktmbuf_dump() of the healthy mbuf, then rte_mbuf_sanity_check() on the corrupted one (no core: ulimit -c 0)</span>
+<span class="prompt">$ </span><span class="cmd">./panic_demo -l 0-1 --no-pci --no-huge -m 64 --file-prefix=ch13-gdb --vdev=net_null0 -- --dump --sanity</span>
+worker on lcore 1 did &gt;= 100 RX bursts
+mbuf 0x103ed0040: pool=ch13_panic_pool refcnt=1 data_len=64, payload "CH13-MARKER-PAYLOAD"
+dump mbuf at 0x103ed0040, iova=0x103ed00c0, buf_len=2176
+  pkt_len=64, ol_flags=0, nb_segs=1, port=65535, ptype=0
+  segment at 0x103ed0040, data=0x103ed0140, len=64, off=128, refcnt=1
+  Dump data at [0x103ed0140], len=32
+00000000: 43 48 31 33 2D 4D 41 52 4B 45 52 2D 50 41 59 4C | CH13-MARKER-PAYL
+00000010: 4F 41 44 00 00 00 00 00 00 00 00 00 00 00 00 00 | OAD.............
+mbuf 0x103ed0040 passes rte_mbuf_check()
+rte_mbuf_sanity_check(m, 1) on the corrupted mbuf:
+EAL: PANIC in rte_mbuf_sanity_check():
+data length too big in mbuf segment
+0: ./panic_demo (rte_dump_stack+0x42) [55e62a37c142]
+1: ./panic_demo (__rte_panic+0xd0) [55e62a0d9774]
+2: ./panic_demo (55e62a03d000+0x9b961) [55e62a0d8961]
+3: ./panic_demo (main+0x37d) [55e62a0f0326]
+4: libc.so.6 (7fe3c5400000+0x2a1ca) [7fe3c542a1ca]
+5: libc.so.6 (__libc_start_main+0x8b) [7fe3c542a28b]
+6: ./panic_demo (_start+0x25) [55e62a0ea495]
+Aborted
+[exit status 134]</pre>
     </div>
     <p class="output-caption">What to notice: the breakpoint hit on thread 4, <code>dpdk-worker1</code>, inside <code>eth_null_rx</code>, called from the inline <code>rte_eth_rx_burst</code> (frame #1 shows the header line). <code>rte_panic()</code> printed the message and a backtrace from <code>rte_dump_stack()</code> before calling <code>abort()</code>. Frame 2 of that backtrace has no name because <code>check_and_maybe_panic</code> is <code>static</code>: <code>addr2line</code> with the offset turns it into a function and a line. gdb, which reads the debug info, names it directly (frame #6).</p>
 
@@ -1222,7 +1286,7 @@ Shadow bytes around the buggy address:</pre>
     <ul>
       <li><code>rte_mbuf_check(m, is_header, &amp;reason)</code> returns 0 or -1 and a reason string: pool NULL, bad IOVA, bad virtual address, refcnt 0 or 0xffff, and for a packet header <code>data_len &gt; pkt_len</code>, a segment that overruns its buffer, a wrong <code>nb_segs</code> or <code>pkt_len</code>. <code>rte_mbuf_sanity_check(m, is_header)</code> does the same and calls <code>rte_panic</code> on failure. Both are normal functions, available in every build.</li>
       <li>Compiling <em>your</em> code with <code>-DRTE_LIBRTE_MBUF_DEBUG</code> turns on the checks hidden inside the inline mbuf functions (<code>__rte_mbuf_sanity_check</code> in <code>rte_pktmbuf_free</code>, <code>rte_mbuf_raw_alloc</code>, ...). The libraries keep whatever they were built with.</li>
-      <li><code>rte_pktmbuf_dump(stdout, m, len)</code> prints the header fields and a hex dump of the data.</li>
+      <li><code>rte_pktmbuf_dump(stdout, m, len)</code> prints the header fields and a hex dump of the first <code>len</code> data bytes. The end of the section 7.1 output shows both tools on <code>panic_demo -- --dump --sanity</code>: the dump of the healthy mbuf (<code>off=128</code> is the headroom, the marker text is in the hex), then <code>rte_mbuf_sanity_check(bad_mbuf, 1)</code> on the corrupted one. It gives no reason string back; it panics itself, so the reason ("data length too big in mbuf segment") and <code>PANIC in rte_mbuf_sanity_check()</code> appear in the panic message, followed by the backtrace and <code>abort()</code> (exit status 134 = 128 + SIGABRT).</li>
       <li>Pool-level checks need a DPDK build option: <code>RTE_LIBRTE_MEMPOOL_DEBUG</code> adds cookies around every object and catches a double free on the second put. 26.11 also has <span class="key-term">mbuf history</span> (<span class="src-path">lib/mbuf/rte_mbuf_history.h</span>): with <code>RTE_MBUF_HISTORY_DEBUG</code> every mbuf records its last 16 operations (alloc, RX, TX, free by PMD/app, ...), dumped with <code>rte_mbuf_history_dump_all()</code> and decoded by <code>usertools/dpdk-mbuf-history-parser.py</code>. Neither option is enabled in this course build (<span class="src-path">config/rte_config.h</span>: "is not set").</li>
       <li><code>rte_mempool_in_use_count()</code> and <code>rte_mempool_avail_count()</code> (or telemetry <code>/mempool/info</code>) are the leak detector you always have: at a quiet moment, in-use must equal what you know you hold.</li>
     </ul>
@@ -1305,41 +1369,41 @@ this shell's coredump_filter: 00000033
    (what panic_demo printed before dying, run A:)
      rte_mbuf_check(): data length too big in mbuf segment (data_off=128 data_len=4000 buf_len=2176 pkt_len=4000)
 <span class="err">     EAL: PANIC in check_and_maybe_panic():</span>
-     corrupted mbuf 0x10208c840 from pool ch13_panic_pool: data length too big in mbuf segment
+     corrupted mbuf 0x1020fb840 from pool ch13_panic_pool: data length too big in mbuf segment
 
 == 3. gdb on each core: can we read the mbuf?
 -- core A
-   [Current thread is 1 (Thread 0x... (LWP 11486))]
-   #6  0x...5f73 in check_and_maybe_panic (m=0x10208c840, do_panic=true) at panic_demo.c:62
+   [Current thread is 1 (Thread 0x... (LWP 20024))]
+   #6  0x...df93 in check_and_maybe_panic (m=0x1020fb840, do_panic=true) at panic_demo.c:62
    62			rte_panic("corrupted mbuf %p from pool %s: %s\n",
-   $1 = (struct rte_mbuf *) 0x10208c840
+   $1 = (struct rte_mbuf *) 0x1020fb840
    $2 = 0
 <span class="err">   Cannot access memory at address 0x0</span>
 <span class="err">   0x0:	&lt;error: Cannot access memory at address 0x0&gt;</span>
 -- core B
-   [Current thread is 1 (Thread 0x... (LWP 11505))]
-   #6  0x...af73 in check_and_maybe_panic (m=0x1020c4040, do_panic=true) at panic_demo.c:62
+   [Current thread is 1 (Thread 0x... (LWP 20043))]
+   #6  0x...8f93 in check_and_maybe_panic (m=0x102120840, do_panic=true) at panic_demo.c:62
    62			rte_panic("corrupted mbuf %p from pool %s: %s\n",
-   $1 = (struct rte_mbuf *) 0x1020c4040
+   $1 = (struct rte_mbuf *) 0x102120840
    $2 = 4000
    $3 = "ch13_panic_pool\000\000\000\000\000\000\000\000\000\000"
-   0x1020c4140:	"CH13-MARKER-PAYLOAD"
+   0x102120940:	"CH13-MARKER-PAYLOAD"
 -- core C
-   [Current thread is 1 (Thread 0x... (LWP 11524))]
-   #6  0x...6f73 in check_and_maybe_panic (m=0x1020b1840, do_panic=true) at panic_demo.c:62
+   [Current thread is 1 (Thread 0x... (LWP 20062))]
+   #6  0x...af93 in check_and_maybe_panic (m=0x102158040, do_panic=true) at panic_demo.c:62
    62			rte_panic("corrupted mbuf %p from pool %s: %s\n",
-   $1 = (struct rte_mbuf *) 0x1020b1840
+   $1 = (struct rte_mbuf *) 0x102158040
    $2 = 4000
    $3 = "ch13_panic_pool\000\000\000\000\000\000\000\000\000\000"
-   0x1020b1940:	"CH13-MARKER-PAYLOAD"
+   0x102158140:	"CH13-MARKER-PAYLOAD"
 -- core D
-   [Current thread is 1 (Thread 0x... (LWP 11543))]
-   #6  0x...7f73 in check_and_maybe_panic (m=0x10408d040, do_panic=true) at panic_demo.c:62
+   [Current thread is 1 (Thread 0x... (LWP 20081))]
+   #6  0x...7f93 in check_and_maybe_panic (m=0x103eee040, do_panic=true) at panic_demo.c:62
    62			rte_panic("corrupted mbuf %p from pool %s: %s\n",
-   $1 = (struct rte_mbuf *) 0x10408d040
+   $1 = (struct rte_mbuf *) 0x103eee040
    $2 = 4000
    $3 = "ch13_panic_pool\000\000\000\000\000\000\000\000\000\000"
-   0x10408d140:	"CH13-MARKER-PAYLOAD"
+   0x103eee140:	"CH13-MARKER-PAYLOAD"
 
 crash_postmortem.sh done (cores deleted by the trap)</pre>
     </div>
@@ -1367,10 +1431,10 @@ crash_postmortem.sh done (cores deleted by the trap)</pre>
     <div class="terminal" data-copy>
       <div class="term-bar"><span class="title">code/expected_output.txt (section 10: solutions/find_pool.gdb on a 0x7f core)</span></div>
 <pre><span class="hl">########## 10. exercise 3 solution: find the pool and refcnt in a 0x7f core</span>
-[Current thread is 1 (Thread 0x7fdf30a62a00 (LWP 11624))]
-#6  0x0000563ef8380f73 in check_and_maybe_panic (m=0x1020d6840, do_panic=true) at panic_demo.c:62
+[Current thread is 1 (Thread 0x7fd870a15a00 (LWP 20166))]
+#6  0x000055c5432ecf93 in check_and_maybe_panic (m=0x1020e9980, do_panic=true) at panic_demo.c:62
 62			rte_panic("corrupted mbuf %p from pool %s: %s\n",
-m = 0x1020d6840
+m = 0x1020e9980
 do_panic = true
 $1 = 1
 $2 = 4000
@@ -1378,12 +1442,12 @@ $3 = 2176
 $4 = "ch13_panic_pool\000\000\000\000\000\000\000\000\000\000"
 $5 = 511
 $6 = 2304
-0x1020d6940:	"CH13-MARKER-PAYLOAD"</pre>
+0x1020e9a80:	"CH13-MARKER-PAYLOAD"</pre>
     </div>
 
     <!-- ============================================================ 9 -->
     <h2 id="labs"><span class="sec-num">9</span>Five debug labs</h2>
-    <p>Each lab in <code>code/debug_labs/</code> is a small program with one realistic bug, built twice: <code>lab</code> (the bug) and <code>lab_fixed</code> (the same source with <code>-DFIXED</code>). <code>debug_labs/run_all.sh</code> starts each buggy program, reads its telemetry from outside like an operator would, and then runs the fixed one. They only use material from ch3 to ch12 plus this chapter's tools. Try them in the widget first: read the symptom, run diagnostic commands (the outputs are the real captured ones), and name the cause before you look.</p>
+    <p>Each lab in <code>code/debug_labs/</code> is a small program with one realistic bug, built twice: <code>lab</code> (the bug) and <code>lab_fixed</code> (the same source with <code>-DFIXED</code>). <code>debug_labs/run_all.sh</code> starts each buggy program, reads its telemetry from outside like an operator would, and then runs the fixed one. They only use material from ch3 to ch12 plus this chapter's tools. Try them in the widget first: read the symptom, run diagnostic commands (the outputs are the real captured ones), and name the cause before you look. Working from the code folder instead? Each lab directory has a <code>README.md</code> with the story, the commands, the captured diagnosis output, the cause and the fix (<code>debug_labs/README.md</code> is the index).</p>
     <div class="widget" id="w-lab">
       <div class="widget-head"><span class="widget-title">Debug lab triage</span><span class="badge">interactive</span></div>
       <div class="widget-body">
@@ -2578,7 +2642,7 @@ READY</pre></div></details>
       <div class="box-title">Exercise 3 <span class="tag medium">medium</span></div>
       <p>Take a core of <code>panic_demo</code> with <code>coredump_filter=0x7f</code> on hugepages and find, in gdb, the corrupted mbuf's pool name, pool size, element size and reference count, without using the <code>bad_mbuf</code> global.</p>
       <details><summary>Hint</summary><p><code>frame function check_and_maybe_panic</code> selects the frame whose argument <code>m</code> is the mbuf; <code>m-&gt;pool</code> is a <code>struct rte_mempool *</code>.</p></details>
-      <details><summary>Solution</summary><p><code>code/solutions/find_pool.gdb</code> and <code>find_pool.sh</code>; output in section 8 above.</p></details>
+      <details><summary>Solution</summary><p><code>code/solutions/find_pool.gdb</code> and <code>find_pool.sh</code>; output: <code>expected_output.txt</code> section 10 (shown in section 8 of this page).</p></details>
     </div>
     <div class="exercise">
       <div class="box-title">Exercise 4 <span class="tag stretch">stretch</span></div>

@@ -162,6 +162,32 @@ def tlb():
 
 
 T4K, T2M, TRATIO = tlb()
+
+
+def iova_pair():
+    """which VA-neighbouring pages of run 3a are IOVA-adjacent, checked against the OK line"""
+    segs = json.loads(segdata())
+    pairs = [i for i in range(len(segs) - 1)
+             if int(segs[i + 1]['iova'], 16) == int(segs[i]['iova'], 16) + (2 << 20)]
+    i = find('$ ./memseg_walk -l 0 --no-pci -m 32')
+    ok = [re.search(r'OK: va=\S+ iova=(0x[0-9a-f]+) len=(\d+)', l) for l in until(i, r'^\[exit code')]
+    ok = [m for m in ok if m]
+    if not ok or not pairs:
+        sys.exit('run 3a: expected an OK IOVA_CONTIG reservation and an adjacent pair; recapture')
+    start, ln = int(ok[0].group(1), 16), int(ok[0].group(2))
+    for p in pairs:
+        base = int(segs[p]['iova'], 16)
+        if base <= start and start + ln <= base + (4 << 20):
+            where = ', the highest such pair, because the heap carves blocks from the top' if p == pairs[-1] else ''
+            return 'pages %d and %d' % (p, p + 1), ok[0].group(1), str(len(pairs)), where
+    sys.exit('run 3a: OK zone is not inside a printed adjacent pair')
+
+
+IPAIR, IOK, INADJ, IWHERE = iova_pair()
+MS_BREAKS = re.search(r'(\d+) of 15 neighbours are NOT adjacent',
+                      '\n'.join(until(find('$ ./memseg_walk -l 0 --no-pci -m 32'), r'^\[exit code'))).group(1)
+src = src.replace('{{MS_BREAKS}}', MS_BREAKS)
+src = src.replace('{{IOVA_WHERE}}', IWHERE).replace('{{IOVA_PAIR}}', IPAIR).replace('{{IOVA_OK}}', IOK).replace('{{IOVA_NADJ}}', INADJ)
 src = src.replace('{{TLB_4K}}', T4K).replace('{{TLB_2M}}', T2M).replace('{{TLB_RATIO}}', TRATIO)
 src = src.replace('{{ERRDATA}}', errdata()).replace('{{SEGDATA}}', segdata())
 left = re.findall(r'\{\{[^}]*\}\}', src)

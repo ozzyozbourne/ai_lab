@@ -64,7 +64,15 @@ else
 	HP="default_hugepagesz=2M hugepagesz=2M hugepages=$NPG"
 fi
 if [ "$VENDOR" = GenuineIntel ]; then IOMMU="intel_iommu=on iommu=pt"; else IOMMU="amd_iommu=on iommu=pt"; fi
-echo "$HP isolcpus=$ISO nohz_full=$ISO rcu_nocbs=$ISO irqaffinity=0 $IOMMU"
+# In a guest with no IOMMU groups, the hypervisor offers no vIOMMU: the
+# IOMMU parameters would do nothing, and vfio-pci needs no-IOMMU mode.
+NOVIOMMU=0
+if grep -qw hypervisor /proc/cpuinfo && [ "$NG" = 0 ]; then NOVIOMMU=1; fi
+if [ "$NOVIOMMU" = 1 ]; then
+	echo "$HP isolcpus=$ISO nohz_full=$ISO rcu_nocbs=$ISO irqaffinity=0"
+else
+	echo "$HP isolcpus=$ISO nohz_full=$ISO rcu_nocbs=$ISO irqaffinity=0 $IOMMU"
+fi
 cat <<TXT
   $HP
       reserve hugepages at boot, before memory fragments (1/4 of ${MEM_GB} GiB RAM)
@@ -74,8 +82,18 @@ cat <<TXT
       no periodic timer tick and no RCU callbacks on those CPUs (less jitter)
   irqaffinity=0
       device interrupts go to CPU 0, the housekeeping CPU (with the main lcore)
+TXT
+if [ "$NOVIOMMU" = 1 ]; then cat <<TXT
+  (no $IOMMU)
+      VM without IOMMU groups: the hypervisor exposes no vIOMMU, so these
+      parameters would do nothing here. Either ask for a vIOMMU (e.g. QEMU
+      -device intel-iommu) and then add them, or use vfio-pci in no-IOMMU mode
+      (enable_unsafe_noiommu_mode=1: no DMA isolation, see vm_probe.sh)
+TXT
+else cat <<TXT
   $IOMMU
       turn the IOMMU on for vfio-pci DMA isolation; pass-through for host devices
 TXT
+fi
 echo "Persist it: add to GRUB_CMDLINE_LINUX in /etc/default/grub, then update-grub (Debian/Ubuntu)"
 echo "or grubby --update-kernel=ALL --args=\"...\" (RHEL/Fedora), and reboot."

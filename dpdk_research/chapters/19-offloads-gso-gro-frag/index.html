@@ -8,6 +8,10 @@
 <link rel="stylesheet" href="../../assets/course.css">
 <style>
   /* ---- chapter 19 specific ---- */
+  svg text.mono, svg .mono { font-variant-ligatures: none; }
+  .w-scroll > svg { min-width: 580px; }
+  #w-who .w-scroll > svg { min-width: 660px; }
+  @media (max-width: 640px) { .w-scroll::after { content: "\2190 scroll \2192"; display: block; text-align: center; font-size: .75rem; color: var(--text-muted, inherit); } }
   .w-msg { font-size: .88rem; padding: .45rem .9rem; border-top: 1px solid var(--border); min-height: 2.4em; }
   .controls input[type="range"] { width: 8.5rem; }
   .controls select { font: inherit; font-size: .85rem; padding: .15rem .3rem; border: 1px solid var(--border-strong); border-radius: 4px; background: var(--surface); color: var(--text); }
@@ -106,7 +110,7 @@
         <li><code>net_af_packet</code> on a veth pair: kernel RX timestamps and VLAN insertion as offloads.</li>
         <li><code>net_null</code>, <code>net_ring</code>: ports with almost no offloads, to see the "not supported" paths.</li>
         <li>Python raw sockets (<code>cap.py</code>, <code>inject.py</code>, <code>ptp_inject.py</code>, run with <code>python3 -I</code>): verify checksums on the kernel side and inject hand-made frames. There is no tcpdump, scapy or ptp4l on this machine.</li>
-        <li><code>$DPDK_SRC/build/examples/dpdk-ptp_tap_relay_sw</code>: the 26.11 PTP software transparent clock sample.</li>
+        <li><code>$DPDK_SRC/build/examples/dpdk-ptp_tap_relay_sw</code>: the PTP software transparent clock sample (added in 26.07, present in 26.11).</li>
         <li><code>code/run.sh</code>: builds and runs everything below in about 25 seconds (needs root for tap and veth).</li>
       </ul>
     </section>
@@ -247,7 +251,7 @@
 		return;</code></pre>
     </div>
     <div class="terminal" data-copy>
-      <div class="term-bar"><span class="title">code/expected_output.txt (section 1, two of four ports)</span></div>
+      <div class="term-bar"><span class="title">code/expected_output.txt (section 1, three of four ports; net_ring omitted)</span></div>
 <pre><span class="prompt">$ </span><span class="cmd">./offload_caps -l 0 --no-pci --no-huge -m 128 --file-prefix=ch19-caps --vdev=net_null0 --vdev=net_ring0 --vdev=net_tap0,iface=ch19tap0 --vdev=net_af_packet0,iface=ch19a</span>
 ports: 4   ('*' = also settable per queue)
 
@@ -302,13 +306,13 @@ ports: 4   ('*' = also settable per queue)
   rx_queue_setup(single pool) -&gt; 0 (ok)
 </pre>
     </div>
-    <p class="output-caption">What to notice: net_null offers almost nothing; net_tap offers checksums and TSO, all per queue; net_af_packet offers VLAN strip/insert and RX timestamps as pure per-port offloads. Asking for an unsupported RX offload makes <code>rte_eth_dev_configure()</code> return <code>-22</code> (<code>-EINVAL</code>) and log which bit was refused. The "optional" APIs return <code>-95</code> (<code>-ENOTSUP</code>) on every virtual PMD: the PMD has no callback for them. A buffer-split queue fails earlier, in the ethdev layer, because <code>rx_seg_capa.max_nseg</code> is 0.</p>
+    <p class="output-caption">What to notice: net_null offers almost nothing; net_tap offers checksums and TSO, all per queue; net_af_packet offers VLAN strip/insert and RX timestamps as pure per-port offloads. Like net_tap's checksums, af_packet's VLAN "offloads" are software behind the offload API: the PMD calls <code>rte_vlan_insert()</code> itself on TX, and the stripped tag on RX comes from the kernel's packet-socket auxdata (<span class="src-path">drivers/net/af_packet/rte_eth_af_packet.c</span>). Asking for an unsupported RX offload makes <code>rte_eth_dev_configure()</code> return <code>-22</code> (<code>-EINVAL</code>) and log which bit was refused. The "optional" APIs return <code>-95</code> (<code>-ENOTSUP</code>) on every virtual PMD: the PMD has no callback for them. A buffer-split queue fails earlier, in the ethdev layer, because <code>rx_seg_capa.max_nseg</code> is 0.</p>
 
     <div class="callout tip"><div class="callout-title">Tip: ask the port, then remember the answer</div><p>Keep the enabled mask (<code>conf.txmode.offloads</code>) in your per-port state. The fast path then branches once per burst: "port has IPV4_CKSUM offload? set the flag; otherwise call <code>rte_ipv4_cksum()</code>". Setting a TX flag on a port that did not enable the offload is undefined behaviour: some PMDs ignore it, some send garbage.</p></div>
 
     <!-- ===================================================== 3 -->
     <h2 id="rx-cksum"><span class="sec-num">3</span>RX checksum flags</h2>
-    <p>With <code>RTE_ETH_RX_OFFLOAD_IPV4_CKSUM</code>, <code>_UDP_CKSUM</code> and <code>_TCP_CKSUM</code> enabled (the shorthand <code>RTE_ETH_RX_OFFLOAD_CHECKSUM</code> is all three), the NIC verifies checksums on arrival and reports the result in <code>m-&gt;ol_flags</code>. Each checksum (IP, L4, outer L4 for tunnels) gets <strong>two bits</strong>, which encode four states:</p>
+    <p>With <code>RTE_ETH_RX_OFFLOAD_IPV4_CKSUM</code>, <code>_UDP_CKSUM</code> and <code>_TCP_CKSUM</code> enabled (the shorthand <code>RTE_ETH_RX_OFFLOAD_CHECKSUM</code> is all three), the NIC verifies checksums on arrival and reports the result in <code>m-&gt;ol_flags</code>. The inner (or only) IP checksum and the inner L4 checksum each get <strong>two bits</strong>, which encode four states:</p>
     <div class="table-wrap">
       <table class="compact">
         <thead><tr><th>State</th><th>IP bits (4, 7)</th><th>L4 bits (3, 8)</th><th>Meaning</th><th>What the app should do</th></tr></thead>
@@ -321,11 +325,12 @@ ports: 4   ('*' = also settable per queue)
       </table>
     </div>
     <p>Always compare against the masks, never test a single bit: <code>(ol &amp; RTE_MBUF_F_RX_IP_CKSUM_MASK) == RTE_MBUF_F_RX_IP_CKSUM_GOOD</code>. Testing <code>ol &amp; RTE_MBUF_F_RX_IP_CKSUM_GOOD</code> alone is also true for NONE. The values are in <span class="src-path">lib/mbuf/rte_mbuf_core.h</span>.</p>
+    <p>Tunnelled packets add <strong>outer</strong> flags, which follow different rules. The outer IP checksum has a single bit, <code>RTE_MBUF_F_RX_OUTER_IP_CKSUM_BAD</code> (bit 5): it can only say "bad"; there is no outer "good". The outer L4 checksum has its own two-bit field, <code>RTE_MBUF_F_RX_OUTER_L4_CKSUM_MASK</code> (bits 21 and 22), whose four states are <code>UNKNOWN</code> (00), <code>BAD</code> (bit 21), <code>GOOD</code> (bit 22) and <code>INVALID</code> (both bits), not NONE. The decoder below shows only the low 12 bits, so it covers bit 5 but not the outer L4 field.</p>
 
     <div class="widget" id="w-rxflags">
       <div class="widget-head"><span class="widget-title">RX checksum flag decoder</span><span class="badge">interactive</span></div>
       <div class="widget-body">
-        <svg viewBox="0 0 640 230" role="img" aria-label="The low 12 bits of ol_flags; click a bit to toggle it and see the decoded IP and L4 checksum state"></svg>
+        <div class="scroll-x w-scroll"><svg viewBox="0 0 640 230" role="img" aria-label="The low 12 bits of ol_flags; click a bit to toggle it and see the decoded IP and L4 checksum state"></svg></div>
       </div>
       <div class="controls">
         <span class="small muted">presets (real values from rx_cksum on):</span>
@@ -404,7 +409,7 @@ RX checksum offload ON (rxmode.offloads=0xe)
     <div class="widget" id="w-who">
       <div class="widget-head"><span class="widget-title">Who does what: one TSO packet from the app to the wire</span><span class="badge">interactive</span></div>
       <div class="widget-body">
-        <svg viewBox="0 0 680 290" role="img" aria-label="Step-through of a 3054-byte TCP packet: mbuf fields, tx_prepare, PMD descriptors, NIC segmentation into three frames"></svg>
+        <div class="scroll-x w-scroll"><svg viewBox="0 0 680 290" role="img" aria-label="Step-through of a 3054-byte TCP packet: mbuf fields, tx_prepare, PMD descriptors, NIC segmentation into three frames"></svg></div>
       </div>
     </div>
 
@@ -578,11 +583,13 @@ captured UDP len=74 ip_id=7 ip_csum=<span class="err">INVALID</span> l4_csum=<sp
         <text class="svg-label small mono" x="342" y="190">.length = 0 (the rest)</text>
         <text class="svg-label small" x="342" y="214">mbuf 2: data_len 1458</text>
         <path class="svg-arrow c7" d="M250,180 L326,180"/><text class="svg-label center small" x="288" y="172">next</text>
-        <rect class="svg-box c1" x="600" y="132" width="110" height="96"/>
-        <text class="svg-label center small" x="655" y="160">rxconf:</text>
-        <text class="svg-label center small mono" x="655" y="180">rx_seg, rx_nseg=2</text>
-        <text class="svg-label center small mono" x="655" y="198">mb_pool = NULL</text>
-        <text class="svg-label center small mono" x="655" y="216">offloads |= SPLIT</text>
+        <rect class="svg-box c1" x="596" y="132" width="118" height="110"/>
+        <text class="svg-label center small" x="655" y="156">rxconf:</text>
+        <text class="svg-label center small mono" x="655" y="178">rx_seg,</text>
+        <text class="svg-label center small mono" x="655" y="192">rx_nseg = 2</text>
+        <text class="svg-label center small mono" x="655" y="206">mb_pool=NULL</text>
+        <text class="svg-label center small mono" x="655" y="220">offloads |=</text>
+        <text class="svg-label center small mono" x="655" y="234">BUFFER_SPLIT</text>
       </svg>
       <figcaption><span class="fig-num"></span>Buffer split at the struct level. <code>union rte_eth_rxseg</code> holds a <code>struct rte_eth_rxseg_split</code> (<code>mp</code>, <code>length</code>, <code>offset</code>, <code>proto_hdr</code>). The queue is set up with <code>mb_pool = NULL</code> and <code>rx_conf-&gt;rx_seg</code>/<code>rx_nseg</code>. Since 26.07 a segment with <code>mp = NULL</code> is discarded ("selective Rx", if <code>rx_seg_capa.selective_rx</code>).</figcaption>
     </figure>
@@ -613,7 +620,7 @@ captured UDP len=74 ip_id=7 ip_csum=<span class="err">INVALID</span> l4_csum=<sp
     <h3 id="multi-mempool">Multi-mempool Rx</h3>
     <p>A different idea with a similar shape: give one RX queue <em>several</em> pools of different buffer sizes (<code>rxconf.rx_mempools</code>, <code>rx_nmempool</code>, up to <code>dev_info.max_rx_mempools</code>), and the NIC picks, per packet, the smallest buffer that fits. 64-byte ACKs no longer pin 2&nbsp;KB buffers. On our PMDs <code>max_rx_mempools</code> is 0 and ethdev refuses with "Too many Rx mempools 2 vs maximum 0".</p>
     <h3 id="hw-reassembly">Hardware vs software IP reassembly</h3>
-    <p>Some NICs (inline IPsec NICs, mostly) can reassemble IP fragments themselves. The API is a sequence: <code>rte_eth_ip_reassembly_capability_get()</code> returns the limits (<code>struct rte_eth_ip_reassembly_params</code>: <code>timeout_ms</code>, <code>max_frags</code>, <code>flags</code> = <code>RTE_ETH_DEV_REASSEMBLY_F_IPV4</code>/<code>_IPV6</code>); <code>rte_eth_ip_reassembly_conf_set()</code> enables it with values at or below those limits, after configure and before start. Because the hardware can give up (timeout, too many fragments), the PMD registers a dynamic flag and field with <code>rte_eth_ip_reassembly_dynfield_register()</code>: an mbuf with the "incomplete" flag carries the fragments it has, and the application finishes the job in software with <code>lib/ip_frag</code> (section&nbsp;10). Every PMD here returns <code>-ENOTSUP</code> for the first call, so software reassembly is the only path.</p>
+    <p>Some NICs (inline IPsec NICs, mostly) can reassemble IP fragments themselves. The API is a sequence: <code>rte_eth_ip_reassembly_capability_get()</code> returns the limits (<code>struct rte_eth_ip_reassembly_params</code>: <code>timeout_ms</code>, <code>max_frags</code>, <code>flags</code> = <code>RTE_ETH_DEV_REASSEMBLY_F_IPV4</code>/<code>_IPV6</code>); <code>rte_eth_ip_reassembly_conf_set()</code> enables it with values at or below those limits, after configure and before start; <code>rte_eth_ip_reassembly_conf_get()</code> reads back the configuration currently in force. In 26.11 the <code>rte_eth_ip_reassembly_*</code> calls (and <code>rte_eth_buffer_split_get_supported_hdr_ptypes()</code>) were promoted from experimental to stable, so no <code>ALLOW_EXPERIMENTAL_API</code> is needed. Because the hardware can give up (timeout, too many fragments), the PMD registers a dynamic flag and field with <code>rte_eth_ip_reassembly_dynfield_register()</code>: an mbuf with the "incomplete" flag carries the fragments it has, and the application finishes the job in software with <code>lib/ip_frag</code> (section&nbsp;10). Every PMD here returns <code>-ENOTSUP</code> for the first call, so software reassembly is the only path.</p>
 
     <!-- ===================================================== 7 -->
     <h2 id="timestamps"><span class="sec-num">7</span>Timestamps and PTP</h2>
@@ -632,7 +639,7 @@ captured UDP len=74 ip_id=7 ip_csum=<span class="err">INVALID</span> l4_csum=<sp
     <div class="widget" id="w-ptp">
       <div class="widget-head"><span class="widget-title">PTP exchange: t1..t4 and path asymmetry</span><span class="badge">interactive</span></div>
       <div class="widget-body">
-        <svg viewBox="0 0 640 300" role="img" aria-label="Master and slave timelines with Sync, Follow_Up, Delay_Req and Delay_Resp messages; sliders change the path delays and the true offset"></svg>
+        <div class="scroll-x w-scroll"><svg viewBox="0 0 640 300" role="img" aria-label="Master and slave timelines with Sync, Follow_Up, Delay_Req and Delay_Resp messages; sliders change the path delays and the true offset"></svg></div>
         <div class="stat-row">
           <div class="stat"><div class="stat-label">true offset</div><div class="stat-value" id="ptp-true">0</div></div>
           <div class="stat"><div class="stat-label">measured offset</div><div class="stat-value" id="ptp-off">0</div></div>
@@ -703,14 +710,14 @@ port 1 net_tap0        RX TIMESTAMP capa=0
 
 rx timestamp dynfield: rc=0 offset=96 flag=0x800000 (lookup by name: offset 96)
 <span class="hl">waiting for frames on port 2 ...</span>
-<span class="hl">  frame 1: len=58 ethertype=0x88f7 stamp=1796324708.273466879 (kernel stamped it 3 us before the app saw it)</span>
-<span class="hl">  frame 2: len=58 ethertype=0x88f7 stamp=1796324708.323683689 (kernel stamped it 1 us before the app saw it)</span>
-<span class="hl">  frame 3: len=58 ethertype=0x88f7 stamp=1796324708.373912856 (kernel stamped it 1 us before the app saw it)</span></pre>
+<span class="hl">  frame 1: len=58 ethertype=0x88f7 stamp=1796348907.237848704 (kernel stamped it 3 us before the app saw it)</span>
+<span class="hl">  frame 2: len=58 ethertype=0x88f7 stamp=1796348907.287997461 (kernel stamped it 1 us before the app saw it)</span>
+<span class="hl">  frame 3: len=58 ethertype=0x88f7 stamp=1796348907.338111198 (kernel stamped it 1 us before the app saw it)</span></pre>
     </div>
     <p class="output-caption">Every timesync call returns <code>-ENOTSUP</code> (Linux has a PTP hardware clock API, but no software PMD here maps to one). net_af_packet does offer RX timestamps: <code>ptp_inject.py</code> sent three PTP Sync frames on the peer veth, and each arrived with a kernel stamp that was a microsecond or so older than the moment the application looked. Those are software stamps on a VM: good to microseconds, not nanoseconds.</p>
 
     <h3 id="ptp-relay">A software transparent clock: dpdk-ptp_tap_relay_sw</h3>
-    <p>New in 26.11, <span class="src-path">examples/ptp_tap_relay_sw/</span> sits between a DPDK port (the "physical" side, where the PTP master is) and a net_tap interface (where <code>ptp4l -S</code> would run as slave). It forwards every frame both ways. For PTP <strong>event</strong> messages (Sync, Delay_Req, Pdelay_*) it takes a <code>CLOCK_MONOTONIC</code> stamp after <code>rx_burst</code> and another just before <code>tx_burst</code>, and adds the difference to <code>correctionField</code> with <code>rte_ptp_add_correction()</code> from the new <span class="src-path">lib/net/rte_ptp.h</span> (the field holds nanoseconds &times; 2<sup>16</sup>). <strong>General</strong> messages (Follow_Up, Delay_Resp) pass untouched.</p>
+    <p>Added in 26.07 (and present in 26.11), <span class="src-path">examples/ptp_tap_relay_sw/</span> sits between a DPDK port (the "physical" side, where the PTP master is) and a net_tap interface (where <code>ptp4l -S</code> would run as slave). It forwards every frame both ways. For PTP <strong>event</strong> messages (Sync, Delay_Req, Pdelay_*) it takes a <code>CLOCK_MONOTONIC</code> stamp after <code>rx_burst</code> and another just before <code>tx_burst</code>, and adds the difference to <code>correctionField</code> with <code>rte_ptp_add_correction()</code> from <span class="src-path">lib/net/rte_ptp.h</span> (also introduced in 26.07) (the field holds nanoseconds &times; 2<sup>16</sup>). <strong>General</strong> messages (Follow_Up, Delay_Resp) pass untouched.</p>
     <p>We have neither a PTP master nor ptp4l, so <code>ptp_inject.py</code> plays both: it builds PTPv2 layer-2 frames (EtherType 0x88F7, destination 01:1B:19:00:00:00) with a 34-byte header, sends Sync + Follow_Up into the veth peer of the relay's af_packet port, sends Delay_Req into the tap, and captures what comes out on the opposite sides.</p>
     <div class="code-block">
       <div class="code-head"><span class="file">code/ptp_inject.py (excerpt)</span><span class="lang">Python</span></div>
@@ -740,15 +747,15 @@ rx timestamp dynfield: rc=0 offset=96 flag=0x800000 (lookup by name: offset 96)
 <span class="prompt">$ </span><span class="cmd">python3 -I ptp_inject.py relay ch19vb ch19tap4</span>
 sent 3 x (Sync + Follow_Up) on ch19vb and 3 x Delay_Req on ch19tap4
 what came out of the relay:
-<span class="hl">  TAP  got Sync      seq=0 correctionField=38731776 (= 0.591 us residence)</span>
+<span class="hl">  TAP  got Sync      seq=0 correctionField=108855296 (= 1.661 us residence)</span>
   TAP  got Follow_Up seq=0 correctionField=0 (= 0.000 us residence)
-<span class="hl">  TAP  got Sync      seq=1 correctionField=14090240 (= 0.215 us residence)</span>
+<span class="hl">  TAP  got Sync      seq=1 correctionField=32374784 (= 0.494 us residence)</span>
   TAP  got Follow_Up seq=1 correctionField=0 (= 0.000 us residence)
-<span class="hl">  TAP  got Sync      seq=2 correctionField=13565952 (= 0.207 us residence)</span>
+<span class="hl">  TAP  got Sync      seq=2 correctionField=10813440 (= 0.165 us residence)</span>
   TAP  got Follow_Up seq=2 correctionField=0 (= 0.000 us residence)
-<span class="hl">  PHY  got Delay_Req seq=0 correctionField=2752512 (= 0.042 us residence)</span>
-<span class="hl">  PHY  got Delay_Req seq=1 correctionField=3342336 (= 0.051 us residence)</span>
-<span class="hl">  PHY  got Delay_Req seq=2 correctionField=2949120 (= 0.045 us residence)</span>
+<span class="hl">  PHY  got Delay_Req seq=0 correctionField=2228224 (= 0.034 us residence)</span>
+<span class="hl">  PHY  got Delay_Req seq=1 correctionField=3801088 (= 0.058 us residence)</span>
+<span class="hl">  PHY  got Delay_Req seq=2 correctionField=3080192 (= 0.047 us residence)</span>
 [PTP-SW] Initializing PHY port 0...
 [PTP-SW] Initializing TAP port 1...
 [PTP-SW] PTP Software Relay ready
@@ -771,7 +778,7 @@ what came out of the relay:
 <span class="hl">[PTP-SW]   Corrections:    6</span>
 [PTP-SW] Stopping ports...</pre>
     </div>
-    <p class="output-caption">All 6 frames from the "network" reached the tap and all 3 Delay_Req went the other way. Only the event messages (Sync, Delay_Req) got a non-zero <code>correctionField</code>: 38731776 / 65536 = 591&nbsp;ns of residence for the first Sync in this run. Follow_Up was left alone. Note how small these numbers are: the relay stamps after <code>rx_burst</code> returns, so the time the frame spent in the kernel and in the af_packet ring before that is not counted. The sample's documentation lists exactly these blind spots; hardware stamps remove them.</p>
+    <p class="output-caption">All 6 frames from the "network" reached the tap and all 3 Delay_Req went the other way. Only the event messages (Sync, Delay_Req) got a non-zero <code>correctionField</code>: 108855296 / 65536 = 166138731776 / 65536 = 591&nbsp;nsnbsp;ns of residence for the first Sync in this run. Follow_Up was left alone. Note how small these numbers are: the relay stamps after <code>rx_burst</code> returns, so the time the frame spent in the kernel and in the af_packet ring before that is not counted. The sample's documentation lists exactly these blind spots; hardware stamps remove them.</p>
 
     <div class="callout warning"><div class="callout-title">Not measured here</div><p>We did not run a PTP servo: ptp4l is not installed and no PMD here exposes a PTP clock, so this chapter shows no synchronisation accuracy numbers. The sample's guide quotes 500&ndash;1000&nbsp;ns RMS with a hardware-stamped master; that is their measurement, not ours.</p></div>
 
@@ -881,7 +888,7 @@ after freeing the input: refcnt 6, data lives on in segments
     <div class="widget" id="w-gro">
       <div class="widget-head"><span class="widget-title">GRO accordion: one burst, one table</span><span class="badge">interactive</span></div>
       <div class="widget-body">
-        <svg viewBox="0 0 640 262" role="img" aria-label="Six TCP segments enter a GRO table one by one; each merges with at most one neighbour"></svg>
+        <div class="scroll-x w-scroll"><svg viewBox="0 0 640 262" role="img" aria-label="Six TCP segments enter a GRO table one by one; each merges with at most one neighbour"></svg></div>
       </div>
       <div class="controls">
         <label>arrival order
@@ -968,7 +975,7 @@ mempool check: direct in use=0 indirect in use=0
     <div class="widget" id="w-frag">
       <div class="widget-head"><span class="widget-title">Fragmentation with indirect mbufs, then out-of-order reassembly</span><span class="badge">interactive</span></div>
       <div class="widget-body">
-        <svg viewBox="0 0 640 280" role="img" aria-label="A 4028-byte datagram fragmented into three direct plus indirect mbuf chains, refcount badge, and a reassembly table filling out of order"></svg>
+        <div class="scroll-x w-scroll"><svg viewBox="0 0 640 280" role="img" aria-label="A 4028-byte datagram fragmented into three direct plus indirect mbuf chains, refcount badge, and a reassembly table filling out of order"></svg></div>
       </div>
     </div>
 
@@ -978,6 +985,8 @@ mempool check: direct in use=0 indirect in use=0
 make_dgram(uint16_t plen, uint16_t id, int df)
 {
 	struct rte_mbuf *m = rte_pktmbuf_alloc(direct);
+	if (m == NULL)
+		rte_exit(EXIT_FAILURE, "alloc: %s\n", rte_strerror(rte_errno));
 	struct rte_ipv4_hdr *ip = (struct rte_ipv4_hdr *)rte_pktmbuf_append(m,
 			sizeof(*ip) + sizeof(struct rte_udp_hdr) + plen);
 	if (ip == NULL)
@@ -1047,7 +1056,7 @@ final in use: direct=0 indirect=0</pre>
           <tr><td>RX checksum flags</td><td>no</td><td>no</td><td>yes (software)</td><td>no</td><td>almost all</td></tr>
           <tr><td>TX IPv4/UDP/TCP checksum</td><td>no</td><td>no</td><td>yes (software)</td><td>no</td><td>almost all</td></tr>
           <tr><td>TCP TSO</td><td>no</td><td>no</td><td>yes, via lib/gso (TX queue set up first)</td><td>no</td><td>most</td></tr>
-          <tr><td>VLAN strip / insert</td><td>no</td><td>no</td><td>no</td><td>yes</td><td>almost all</td></tr>
+          <tr><td>VLAN strip / insert</td><td>no</td><td>no</td><td>no</td><td>yes (software in PMD + kernel)</td><td>almost all</td></tr>
           <tr><td>RX timestamp</td><td>no</td><td>no</td><td>no</td><td>yes (kernel, ns)</td><td>many</td></tr>
           <tr><td>IEEE 1588 timesync</td><td>ENOTSUP</td><td>ENOTSUP</td><td>ENOTSUP</td><td>ENOTSUP</td><td>i40e, ice, ixgbe, igb/igc, cnxk, hns3, dpaa2, ... (mlx5: RX timestamps + read_clock instead)</td></tr>
           <tr><td>buffer split / multi-mempool</td><td>EINVAL</td><td>EINVAL</td><td>EINVAL</td><td>EINVAL</td><td>mlx5, ice, cnxk, bnxt</td></tr>
@@ -1150,6 +1159,7 @@ sent 1
 <span class="dim">--- kernel side (peer ch19f) ---</span>
 <span class="dim">cap.py: listening on ch19f for 3 s</span>
 <span class="hl">captured UDP len=60 ip_id=0 vlan=100 prio=5 (tag stripped by kernel) ip_csum=valid l4_csum=valid</span></pre></div>
+        <p>"Using the offload" on net_af_packet means using the offload <em>API</em>: the PMD itself calls <code>rte_vlan_insert()</code> in its TX path, so the work is still software, just hidden behind the capability bit, much like net_tap's checksums.</p>
       </details>
     </div>
     <div class="exercise">
@@ -1207,7 +1217,7 @@ original pkt_len=4048 -&gt; rte_ipv6_fragment_packet(mtu 1500) = 3, refcnt 4
         <li>IP fragmentation <span class="src-path">doc/guides/prog_guide/ip_fragment_reassembly_lib.rst</span>, <span class="src-path">lib/ip_frag/rte_ip_frag.h</span>, <span class="src-path">lib/ip_frag/rte_ipv6_fragmentation.c</span></li>
         <li>Driver feature matrix <span class="src-path">doc/guides/nics/features.rst</span>, <span class="src-path">doc/guides/nics/features/tap.ini</span></li>
         <li>net_tap offload emulation (checksums, TSO via GSO, the queue-fd sharing) <span class="src-path">drivers/net/tap/rte_eth_tap.c</span>; af_packet timestamps and VLAN <span class="src-path">drivers/net/af_packet/rte_eth_af_packet.c</span></li>
-        <li>PTP samples <span class="src-path">doc/guides/sample_app_ug/ptp_client.rst</span>, <span class="src-path">examples/ptpclient/ptpclient.c</span>, <span class="src-path">doc/guides/sample_app_ug/ptp_tap_relay_sw.rst</span>, <span class="src-path">examples/ptp_tap_relay_sw/ptp_tap_relay_sw.c</span></li>
+        <li>PTP samples <span class="src-path">doc/guides/sample_app_ug/ptpclient.rst</span>, <span class="src-path">examples/ptpclient/ptpclient.c</span>, <span class="src-path">doc/guides/sample_app_ug/ptp_tap_relay_sw.rst</span>, <span class="src-path">examples/ptp_tap_relay_sw/ptp_tap_relay_sw.c</span></li>
         <li>Fragmentation samples <span class="src-path">examples/ip_fragmentation/main.c</span>, <span class="src-path">examples/ip_reassembly/main.c</span></li>
         <li>Course research notes: <code>research/05-ethdev.md</code> (offloads), <code>research/07-packet-processing-libs.md</code> (gso/gro/ip_frag)</li>
       </ol>

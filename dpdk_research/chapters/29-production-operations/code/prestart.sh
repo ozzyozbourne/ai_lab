@@ -6,8 +6,14 @@
 # SIGKILL, OOM or a crash cannot clean up after itself. It leaves behind:
 #   <runtime-base>/<prefix>/         config, fbarray_*, sockets (mp_socket,
 #                                    dpdk_telemetry.v2)
-#   <huge-dir>/<prefix>map_*         hugepage backing files (memory stays
-#                                    reserved until they are deleted!)
+#   <huge-dir>/<prefix>map_*         hugepage backing files (the memory
+#                                    stays pinned until they are deleted)
+# The next DPDK primary on the same hugedir would also delete unlocked map
+# files of ANY prefix in rte_eal_init() (clear_hugedir() in
+# lib/eal/linux/eal_hugepage_info.c), unless it runs with
+# --huge-unlink=never. This script still matters: the stale runtime dir,
+# the memory held between the crash and the restart, a dedicated hugedir
+# that nothing else starts on, and --huge-unlink=never (reuse) set-ups.
 # Deleting them while the process is still alive would corrupt it, so this
 # script first proves that NO process maps or holds any of those files.
 #

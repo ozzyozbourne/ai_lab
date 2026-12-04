@@ -25,14 +25,16 @@
   .hexline b { color: var(--accent); }
   .scroll-x > svg { min-width: 620px; }
   .scroll-x > svg.narrow { min-width: 520px; }
+  .scroll-x > svg.compact { min-width: 0; }  /* phone layout drawn by ch26.js */
   .svg-hot { cursor: pointer; }
   #w-esp svg text, #w-perf svg text { pointer-events: none; }
   .tbl-tight td, .tbl-tight th { padding: .3rem .5rem; }
   .seg-text { font-size: 10px; }
   svg .cell { stroke: var(--svg-stroke); stroke-width: .4; }
-  svg .cov-c { fill: var(--c3-soft); }
+  /* mixed from the full colour so the cells stay distinct in dark mode too */
+  svg .cov-c { fill: color-mix(in srgb, var(--c3) 45%, var(--surface)); }
   svg .cov-a { fill: var(--c5); opacity: .35; }
-  svg .cov-d { fill: var(--c4-soft); }
+  svg .cov-d { fill: color-mix(in srgb, var(--c4) 40%, var(--surface)); }
   svg .cov-none { fill: var(--surface-2); }
   svg .cell.sel { stroke: var(--accent); stroke-width: 2; }
 </style>
@@ -220,7 +222,7 @@ uint16_t k = rte_cryptodev_dequeue_burst(dev, qp, done, max);  /* finished ops, 
       </div>
       <div class="w-out" id="as-log" aria-live="polite"></div>
     </div>
-    <p>Things to try: make the burst bigger than the free room and watch <code>enqueue_burst()</code> return less than you offered. Tick "app forgets to dequeue": the ring fills and every enqueue returns 0, even though the device is idle. Note that a ring of N descriptors holds at most N&minus;1 ops (one slot stays empty to tell "full" from "empty"); the real run below shows 31 accepted out of 48 on a 32-descriptor qp.</p>
+    <p>Things to try: make the burst bigger than the free room and watch <code>enqueue_burst()</code> return less than you offered. Tick "app forgets to dequeue": the ring fills and every enqueue returns 0, even though the device is idle. Note that on <code>crypto_openssl</code> and the other ring-based software PMDs a qp of N descriptors holds at most N&minus;1 ops, because it is an <code>rte_ring</code> created without <code>RING_F_EXACT_SZ</code> (one slot stays empty to tell "full" from "empty"). That is a property of those PMDs, not something the cryptodev API guarantees; the real run below shows 31 accepted out of 48 on a 32-descriptor qp.</p>
 
     <h3 id="op-layout">What an op looks like in memory</h3>
     <p>Ops do not carry keys. The <span class="key-term">session</span> (next section) carries everything that is the same for every packet of a flow; the op carries only what changes per packet: which mbuf, which byte ranges, which IV, where the digest goes. By convention the per-packet IV lives in the op's private area, straight after the sym op. Its offset, measured from the start of the op, is the same constant everywhere:</p>
@@ -279,7 +281,7 @@ rte_cryptodev_sym_session_free(dev, sess);                                 /* wh
 
     <!-- ===================================================== 5 -->
     <h2 id="chain"><span class="sec-num">5</span>A chained session: AES-CBC + HMAC-SHA1, encrypt-then-MAC</h2>
-    <p>IPsec ESP with AES-CBC and HMAC-SHA1 does two things to every outbound packet: encrypt it, then compute an HMAC over the ciphertext (<span class="key-term">encrypt-then-MAC</span>). Inbound it does the reverse: check the HMAC first, and only decrypt if it matches. In cryptodev that is a chain of two transforms, and the device must advertise <code>RTE_CRYPTODEV_FF_SYM_OPERATION_CHAINING</code>. Build some chains yourself before reading the code:</p>
+    <p>IPsec ESP with AES-CBC and HMAC-SHA1 does two things to every outbound packet: encrypt it, then compute an HMAC over the ciphertext (<span class="key-term">encrypt-then-MAC</span>). Inbound it does the reverse: verify the HMAC, then decrypt. The order is a matter of protocol semantics: the MAC covers the ciphertext, so it must be checked on the ciphertext before that is turned back into plaintext. It does <em>not</em> mean the device saves the decryption work on a forged packet. Cryptodev runs the whole chain, and whether a PMD skips the cipher step after a failed verify is up to the PMD: <code>crypto_openssl</code>'s <code>process_op()</code> calls the auth step and then always calls the cipher step, which only marks the op <code>AUTH_FAILED</code>. In cryptodev that is a chain of two transforms that is a chain of two transforms, and the device must advertise <code>RTE_CRYPTODEV_FF_SYM_OPERATION_CHAINING</code>. Build some chains yourself before reading the code:</p>
 
     <div class="widget" id="w-chain">
       <div class="widget-head"><span class="widget-title">Transform chain builder</span><span class="badge">interactive</span></div>
@@ -371,11 +373,11 @@ rte_cryptodev_sym_session_free(dev, sess);                                 /* wh
     </div>
     <div class="terminal" data-copy>
       <div class="term-bar"><span class="title">code/expected_output.txt (section 3)</span></div>
-<pre>{{OUT 3|matches NIST|AUTH_FAILED|accepted 31|WRONG|Operation not supported|stats:}}</pre>
+<pre>{{OUT 3|matches NIST|AUTH_FAILED|accepted 31|WRONG|Operation not supported|RAW_DP|stats:}}</pre>
     </div>
     <p class="output-caption">GCM output matches NIST test case 4. Both tampering tests give status 2 (<code>AUTH_FAILED</code>), because the AAD is authenticated too. The 32-descriptor qp accepted <strong>31</strong>. And op 31, the first refused one, came back with status <code>SUCCESS</code> but the <strong>wrong</strong> ciphertext and tag.</p>
-    <div class="callout pitfall"><div class="callout-title">Pitfall: the refused op was already encrypted</div><p>In <span class="src-path">drivers/crypto/openssl/rte_openssl_pmd.c</span>, <code>process_op()</code> first does the crypto in place, then tries <code>rte_ring_enqueue()</code> into the completion ring. When that ring is full the op is "refused" although its buffer was already encrypted. The retry encrypts it again, so the packet is garbage while its status says <code>SUCCESS</code>. (With an odd number of attempts CTR-based GCM even cancels out by accident.) Also, the PMD's <code>enqueued_count</code> statistic is only updated when a whole burst is accepted, so the stats line undercounts. The robust pattern works on every PMD: <strong>count your in-flight ops and never offer more than <code>nb_descriptors - 1 - inflight</code></strong>. Exercise 2 does exactly that.</p></div>
-    <p>Step 5 asks for synchronous <span class="key-term">CPU crypto</span> on the same session with <code>rte_cryptodev_sym_cpu_crypto_process()</code>. It needs <code>RTE_CRYPTODEV_FF_SYM_CPU_CRYPTO</code>, which only the <code>ipsec_mb</code> PMDs (aesni_mb, aesni_gcm) advertise, and those are not built here: the call reports status 95 (<code>ENOTSUP</code>) and processes nothing.</p>
+    <div class="callout pitfall"><div class="callout-title">Pitfall: the refused op was already encrypted</div><p>In <span class="src-path">drivers/crypto/openssl/rte_openssl_pmd.c</span>, <code>process_op()</code> first does the crypto in place, then tries <code>rte_ring_enqueue()</code> into the completion ring. When that ring is full the op is "refused" although its buffer was already encrypted. The retry encrypts it again, so the packet is garbage while its status says <code>SUCCESS</code>. (GCM's CTR mode XORs the same keystream on every in-place pass, so two passes give back the plaintext and three passes give the correct ciphertext by accident.) Also, the PMD's <code>enqueued_count</code> statistic is only updated when a whole burst is accepted, so the stats line undercounts. The robust pattern works on every PMD: <strong>count your in-flight ops and never offer more than <code>nb_descriptors - 1 - inflight</code></strong>. Exercise 2 does exactly that.</p></div>
+    <p>Step 5 asks for synchronous <span class="key-term">CPU crypto</span> on the same session with <code>rte_cryptodev_sym_cpu_crypto_process()</code>. It needs <code>RTE_CRYPTODEV_FF_SYM_CPU_CRYPTO</code>, which only the <code>ipsec_mb</code> PMDs (aesni_mb, aesni_gcm) advertise, and those are not built here: the call reports status 95 (<code>ENOTSUP</code>) and processes nothing. Step 6 asks for the raw data path (section 8) the same way: <code>crypto_openssl</code> does not set <code>FF_SYM_RAW_DP</code>, so both <code>rte_cryptodev_get_raw_dp_ctx_size()</code> and <code>rte_cryptodev_configure_raw_dp_ctx()</code> return -95.</p>
 
     <!-- ===================================================== 7 -->
     <h2 id="asym"><span class="sec-num">7</span>Asymmetric crypto: big numbers through the same queue pair</h2>
@@ -428,7 +430,7 @@ rte_cryptodev_sym_session_free(dev, sess);                                 /* wh
 
     <h3 id="other-paths">Raw data path, CPU crypto and callbacks</h3>
     <ul>
-      <li><strong>Raw data path</strong> (<code>rte_cryptodev_configure_raw_dp_ctx()</code>, <code>rte_cryptodev_raw_enqueue_burst()</code>, feature <code>FF_SYM_RAW_DP</code>): describes buffers with plain vectors instead of mbufs and ops. It is used by vhost-crypto and by applications that are not built around mbufs. Only some hardware PMDs (QAT, cnxk, dpaa_sec, dpaa2_sec) support it; here both calls return <code>-ENOTSUP</code>.</li>
+      <li><strong>Raw data path</strong> (<code>rte_cryptodev_get_raw_dp_ctx_size()</code>, <code>rte_cryptodev_configure_raw_dp_ctx()</code>, then <code>rte_cryptodev_raw_enqueue_burst()</code>/<code>raw_dequeue_burst()</code>, feature <code>FF_SYM_RAW_DP</code>): describes buffers with plain vectors (<code>struct rte_crypto_sym_vec</code>) instead of mbufs and ops. <span class="src-path">doc/guides/prog_guide/cryptodev_lib.rst</span> says it is meant for external libraries and applications whose data path does not use DPDK structures such as <code>rte_mbuf</code> and <code>rte_crypto_op</code>; in the DPDK tree only <span class="src-path">app/test</span> uses it. Only some hardware PMDs (QAT, cnxk, dpaa_sec, dpaa2_sec) set the flag. The two <em>setup</em> calls check it and return <code>-ENOTSUP</code>: step 6 of <code>aes_gcm</code> (section 6) shows both returning -95 on <code>crypto_openssl</code>. The enqueue/dequeue calls themselves do no checks; <code>rte_cryptodev_raw_enqueue_burst()</code> just jumps through the function pointers in the context (<span class="src-path">lib/cryptodev/rte_cryptodev.c</span>), so it must only be called with a context that <code>configure_raw_dp_ctx()</code> filled successfully.</li>
       <li><strong>CPU crypto</strong> (<code>rte_cryptodev_sym_cpu_crypto_process()</code>, <code>FF_SYM_CPU_CRYPTO</code>): synchronous, no queue pair, used by lib/ipsec's <code>RTE_SECURITY_ACTION_TYPE_CPU_CRYPTO</code> sessions. Section 6 showed the <code>ENOTSUP</code> answer from <code>crypto_openssl</code>.</li>
       <li><strong>Callbacks</strong>: <code>rte_cryptodev_add_enq_callback(dev, qp, fn, arg)</code> (and <code>add_deq_callback</code>) runs your function on every burst, before the PMD sees it, under RCU protection (<code>RTE_CRYPTO_CALLBACKS</code> is on in the default build). Add callbacks after <code>rte_cryptodev_configure()</code>, which resets the list. <code>aes_cbc_hmac.c</code> uses one to count ops: "enq callback counted 3 ops".</li>
     </ul>
@@ -519,14 +521,14 @@ rte_cryptodev_sym_session_free(dev, sess);                                 /* wh
       <div class="term-bar"><span class="title">code/expected_output.txt (section 6)</span></div>
 <pre>{{OUT 6|-> D|-> C|after deleting|median}}</pre>
     </div>
-    <p class="output-caption">The four keys with SPI 200 resolve to B, C, D depending on how many address fields match. SPI 300 has no SA: drop. Deleting D makes the same key fall back to C. A lookup costs about 24 ns (median of 5) in bursts of 32 on this busy VM; on a quiet run of the same binary it was 16 ns.</p>
+    <p class="output-caption">The four keys with SPI 200 resolve to B, C, D depending on how many address fields match. SPI 300 has no SA: drop. Deleting D makes the same key fall back to C. A lookup cost a median of 15.5 ns (min 15.4, max 15.8, 5 runs) in bursts of 32 in this capture. On this shared VM the figure moves with the load from other processes, so treat it as an order of magnitude, not a benchmark.</p>
 
     <p>The prebuilt-from-source benchmark agrees. <code>dpdk-test-sad</code> fills the three tables with random rules (90% SPI-only, 9% SPI+DIP, 1% SPI+DIP+SIP by default) and looks up a million tuples:</p>
     <div class="terminal" data-copy>
       <div class="term-bar"><span class="title">code/expected_output.txt (section 9)</span></div>
 <pre>{{OUT 9|Average lookup cycles|median}}</pre>
     </div>
-    <p class="output-caption">About 37 cycles per lookup (median of 5 runs), roughly 14 ns at this machine's TSC rate: the same order as <code>ipsec_sad</code>'s measurement. Both are VM numbers on a shared machine. Adding a rule costs 100 to 300 cycles.</p>
+    <p class="output-caption">About 38 cycles per lookup (median of 5 runs), roughly 14 ns at this machine's TSC rate: the same order as <code>ipsec_sad</code>'s measurement. Both are VM numbers on a shared machine. Adding a rule costs 100 to 300 cycles.</p>
 
     <h3 id="secgw">The ipsec-secgw packet path</h3>
     <p><code>examples/ipsec-secgw</code> is the full IPsec gateway, and it is mostly libraries you already know from earlier chapters, glued together around cryptodev:</p>
@@ -610,13 +612,14 @@ rte_cryptodev_sym_session_free(dev, sess);                                 /* wh
     <p>Which one runs in hardware is a capability question: <code>rte_event_crypto_adapter_caps_get(evdev, cdev, &amp;caps)</code>. With <code>INTERNAL_PORT_OP_NEW</code> / <code>_OP_FWD</code> the hardware moves completions itself; without them a <em>service</em> does the polling, and like every software adapter in ch25 it must be mapped to a service lcore. The adapter learns where to send each completion from per-session <span class="key-term">event metadata</span> set with <code>rte_cryptodev_session_event_mdata_set()</code>:</p>
     <div class="code-block">
       <div class="code-head"><span class="file">code/crypto_event_adapter.c</span><span class="lang">C</span></div>
-<pre data-lines data-start="{{EXCSTART crypto_event_adapter.c|if (rte_event_crypto_adapter_create(ADAPTER_ID|map_service(sid);}}"><code class="language-c">{{EXC crypto_event_adapter.c|if (rte_event_crypto_adapter_create(ADAPTER_ID|map_service(sid);}}</code></pre>
+<pre data-lines data-start="{{EXCSTART crypto_event_adapter.c|if (rte_event_crypto_adapter_create(ADAPTER_ID|map_service(ev_sid);}}"><code class="language-c">{{EXC crypto_event_adapter.c|if (rte_event_crypto_adapter_create(ADAPTER_ID|map_service(ev_sid);}}</code></pre>
     </div>
     <div class="terminal" data-copy>
       <div class="term-bar"><span class="title">code/expected_output.txt (section 8)</span></div>
 <pre>{{OUT 8|caps|user_data_size=0|first event|received 64}}</pre>
     </div>
-    <p class="output-caption">Caps <code>0x8</code> is only <code>SESSION_PRIVATE_DATA</code>: no internal port, so a service on lcore 2 moves completions. With a session pool whose <code>user_data_size</code> is 0, <code>event_mdata_set</code> fails with <code>-ENOMEM</code>, because the software path keeps the metadata in the session's user data. With room for <code>union rte_event_crypto_metadata</code>, all 64 completions arrive on lcore 1 as <code>CRYPTODEV</code> events on flow 26, atomic, exactly as the metadata asked. lcore 0 never dequeues from the cryptodev.</p>
+    <p class="output-caption">Caps <code>0x8</code> is only <code>SESSION_PRIVATE_DATA</code>: no internal port, so a service on lcore 2 moves completions. With a session pool whose <code>user_data_size</code> is 0, <code>event_mdata_set</code> fails with <code>-ENOMEM</code>, because the software path keeps the metadata in the session's user data. With room for <code>union rte_event_crypto_metadata</code>, all 64 completions arrive on lcore 1 as <code>CRYPTODEV</code> events on flow 26, atomic, exactly as the metadata asked. lcore 0 never dequeues from the cryptodev. Teardown follows the stopping-order rule from the pitfalls: both services are disabled and taken off lcore 2 before the adapter and the devices stop. The order inside <code>unmap_service()</code> matters: a service lcore clears its "active" bit for a service only when it passes over it while it is disabled, so unmapping first would make <code>rte_service_may_be_active()</code> report 1 forever (<span class="src-path">lib/eal/common/rte_service.c</span>).</p>
+<pre data-lines data-start="{{EXCSTART crypto_event_adapter.c|unmap_service(uint32_t id)|rte_service_map_lcore_set(id, SVC_LCORE, 0);}}"><code class="language-c">{{EXC crypto_event_adapter.c|unmap_service(uint32_t id)|rte_service_map_lcore_set(id, SVC_LCORE, 0);}}</code></pre>
 
     <!-- ===================================================== PITFALLS -->
     <h2 id="pitfalls">Common pitfalls</h2>
@@ -624,10 +627,10 @@ rte_cryptodev_sym_session_free(dev, sess);                                 /* wh
       <li><strong>Session creation returns NULL / -ENOTSUP</strong>: the algorithm, key size or IV size is not supported by this device, or (asym) the PMD's OpenSSL is too old. Check with <code>rte_cryptodev_sym_capability_check_*()</code> or the asym capability first, and print <code>rte_strerror(rte_errno)</code>.</li>
       <li><strong>Old tutorials do not compile</strong>: <code>rte_cryptodev_sym_session_init()</code> and the two-mempool session model were removed in 22.11. Use <code>rte_cryptodev_sym_session_pool_create()</code> + <code>rte_cryptodev_sym_session_create(dev, xform, pool)</code>.</li>
       <li><strong>Treating enqueue as done</strong>: <code>enqueue_burst()</code> returns how many ops were <em>accepted</em>. The rest are still yours; retry them, never leak them. Results are only valid after dequeue <em>and</em> <code>op-&gt;status == SUCCESS</code>.</li>
-      <li><strong>Overfilling the queue pair</strong>: a qp of N descriptors holds N&minus;1 ops. With <code>crypto_openssl</code>, a refused in-place op may already have been processed; count in-flight ops and offer only what fits.</li>
+      <li><strong>Overfilling the queue pair</strong>: on <code>crypto_openssl</code> and other ring-based software PMDs a qp of N descriptors holds N&minus;1 ops (<code>rte_ring</code> capacity; the API does not guarantee any number). With <code>crypto_openssl</code>, a refused in-place op may already have been processed; count in-flight ops and offer only what fits.</li>
       <li><strong>Wrong IV location</strong>: <code>xform.cipher.iv.offset</code> is measured from the start of the <em>op</em>, and the op pool needs <code>priv_size</code> large enough for the IV (and for lib/ipsec, its nonce). Forgetting to copy a fresh IV into each op reuses an IV: catastrophic for CTR and GCM.</li>
       <li><strong>Digest without room</strong>: the mbuf must have space for the digest (append it before enqueue), and <code>digest.phys_addr</code> must be a real IOVA for hardware PMDs (<code>rte_pktmbuf_iova_offset()</code>).</li>
-      <li><strong>Trusting data after AUTH_FAILED</strong>: on a failed verify the output buffer may hold partially decrypted bytes. Drop the packet.</li>
+      <li><strong>Trusting data after AUTH_FAILED</strong>: on a failed verify the output buffer may hold decrypted bytes. Verify-then-decrypt is the protocol order, not a promise that the PMD skips decryption: <code>crypto_openssl</code> runs the cipher step of an auth-then-cipher chain even after the verify failed, so a forged packet costs a full decryption and leaves plaintext-looking bytes in <code>m_dst</code>. Drop the packet, and do not count on a verify failure to save CPU.</li>
       <li><strong>Positional initialisers for <code>rte_crypto_uint</code></strong>: <code>{buf, len}</code> sets <code>iova</code>, not <code>length</code>. Use <code>.data = , .length =</code>.</li>
       <li><strong>Crypto adapter: nothing arrives</strong>: the adapter service is not mapped to a service lcore, or it was mapped before the devices were started (it then polls unconfigured devices and logs "dequeue burst requested for unconfigured device"), or the session pool has no user data room for the event metadata.</li>
       <li><strong>Stopping order</strong>: free sessions with the device that created them, stop a device before closing it, and stop adapters and services before the devices they poll.</li>
@@ -698,7 +701,7 @@ rte_cryptodev_sym_session_free(dev, sess);                                 /* wh
       <div class="box-title">Exercise 3 <span class="tag medium">medium</span></div>
       <p>Run <code>dpdk-test-crypto-perf</code> with <code>crypto_scheduler</code> in <code>packet-size-distr</code> mode over two <code>crypto_openssl</code> workers, threshold 512, AES-GCM at 64 and 1024 bytes. Compare with section 8 and explain the result.</p>
       <details><summary>Hint</summary><p>The devarg is <code>mode=packet-size-distr,mode_param=threshold:512</code> (not <code>threshold=512</code>: that is rejected and the scheduler fails to start with "Scheduler mode is not set").</p></details>
-      <details><summary>Solution</summary><p><code>run.sh</code> section 10 measured 5.54 Mops at 64 B and 4.14 Mops at 1024 B (medians of 5), about the same as one <code>crypto_openssl</code> in section 8 (6.05 and 4.06). With a fixed buffer size every op goes to the same worker anyway, both workers run on the same lcore, and the scheduler adds a little overhead. The mode is meant for mixed traffic over workers that differ (hardware for big, software for small).</p></details>
+      <details><summary>Solution</summary><p><code>run.sh</code> section 10 measured 5.88 Mops at 64 B and 4.15 Mops at 1024 B (medians of 5), about the same as one <code>crypto_openssl</code> in section 8 (6.11 and 4.25). With a fixed buffer size every op goes to the same worker anyway, both workers run on the same lcore, and the scheduler adds a little overhead. The mode is meant for mixed traffic over workers that differ (hardware for big, software for small).</p></details>
     </div>
     <div class="exercise">
       <div class="box-title">Exercise 4 <span class="tag medium">medium</span></div>

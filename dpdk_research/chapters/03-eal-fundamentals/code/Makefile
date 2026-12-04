@@ -4,8 +4,11 @@
 
 PKGCONF ?= pkg-config
 
+# "make clean" must work without DPDK, so check pkg-config only for builds.
+ifneq ($(MAKECMDGOALS),clean)
 ifneq ($(shell $(PKGCONF) --exists libdpdk && echo 0),0)
 $(error "no installation of DPDK found (is PKG_CONFIG_PATH set?)")
+endif
 endif
 
 CFLAGS += -O2 -g -Wall -Wextra $(shell $(PKGCONF) --cflags libdpdk)

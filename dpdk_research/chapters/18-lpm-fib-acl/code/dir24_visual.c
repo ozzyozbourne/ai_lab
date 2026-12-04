@@ -24,6 +24,7 @@
 
 #include <rte_eal.h>
 #include <rte_ip.h>
+#include <rte_errno.h>
 #include <rte_lpm.h>
 
 #define N_TBL8S 4                       /* tiny on purpose */
@@ -164,9 +165,11 @@ int main(int argc, char **argv)
 	struct rte_lpm_config cfg = { .max_rules = 16, .number_tbl8s = N_TBL8S };
 	struct rte_lpm *lpm = rte_lpm_create("ch18_dir", SOCKET_ID_ANY, &cfg);
 	if (lpm == NULL)
-		rte_exit(EXIT_FAILURE, "rte_lpm_create failed\n");
+		rte_exit(EXIT_FAILURE, "rte_lpm_create failed: %s\n", rte_strerror(rte_errno));
 	old24 = malloc(sizeof(lpm->tbl24));
 	old8 = malloc(TBL8_N * sizeof(*old8));
+	if (old24 == NULL || old8 == NULL)
+		rte_exit(EXIT_FAILURE, "malloc of the snapshot tables failed\n");
 	printf("tbl24 = %u entries x %zu B = %zu MiB, tbl8 = %d groups x 256 entries\n",
 	       TBL24_N, sizeof(struct rte_lpm_tbl_entry),
 	       sizeof(lpm->tbl24) >> 20, N_TBL8S);

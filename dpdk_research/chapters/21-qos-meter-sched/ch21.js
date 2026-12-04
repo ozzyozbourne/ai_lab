@@ -290,7 +290,7 @@
     if (!root) return;
     var svg = root.querySelector('svg');
     var $ = function (id) { return document.getElementById(id); };
-    var NP = 4, QMAX = 8, PKT = 1000, PORT = 1000000, SLOW = 20, TCP = 0.04, TB = 3000;
+    var NP = 4, QMAX = 8, PKT = 1000, FR = 1024 /* pkt + 24 B frame overhead */, PORT = 1000000, SLOW = 20, TCP = 0.04, TB = 3000;
     var cfg = {}, st;
     var ui = [];
     var PX = 14, PW = 150;
@@ -310,14 +310,16 @@
       u.tok = S.rect(svg, x + 10, 194, 0, 7, 'svg-fill-c1', { rx: 2 });
       S.rect(svg, x + 10, 206, PW - 20, 5, 'svg-slot', { rx: 2 });
       u.cred = S.rect(svg, x + 10, 206, 0, 5, 'svg-fill-c3', { rx: 2 });
+      /* tick on the credit bar: the cost of one frame (1024 B) */
+      u.tick = S.rect(svg, x + 10, 203, 2, 11, 'svg-fill-c4');
       ui.push(u);
     }
-    S.text(svg, 14, 236, 'blue bar: pipe token bucket (3000 B)   orange bar: TC0 credits this 40 ms period', 'svg-label small muted');
+    S.text(svg, 14, 236, 'blue bar: pipe token bucket (3000 B)   orange bar: TC0 credits this 40 ms period (tick = one 1024 B frame)', 'svg-label small muted');
     var port = S.rect(svg, 260, 258, 120, 40, 'svg-box c4');
     S.text(svg, 320, 270, 'port 1 MB/s', 'svg-label center small bold');
     var portTxt = S.text(svg, 320, 288, '', 'svg-label center small mono');
     var sent = S.group(svg);
-    S.text(svg, 400, 282, 'one 1000 B packet per 1 ms slot', 'svg-label small muted');
+    S.text(svg, 400, 282, '1000 B + 24 B overhead per frame', 'svg-label small muted');
 
     function read() {
       cfg.cap = +$('sc-tc0').value / 100;
@@ -327,16 +329,18 @@
     }
     function rate(p) { return p === 0 ? cfg.p0 : 400000; }
     function reset() {
-      st = { t: 0, slot: 0, rr: 0, period: 0, pipes: [] };
+      st = { t: 0, slot: 0, rr: 0, period: 0, link: 0, pipes: [] };
       for (var p = 0; p < NP; p++) {
-        st.pipes.push({ tok: TB, cred: 0, q: [0, 0, 0, 0, 0], acc: [0, 0, 0, 0, 0], vt: [0, 0, 0, 0], bytes: 0, tc0: 0, be: 0, drop: 0 });
+        st.pipes.push({ tok: TB, cred: 0, credBE: 0, q: [0, 0, 0, 0, 0], acc: [0, 0, 0, 0, 0], vt: [0, 0, 0, 0], bytes: 0, tc0: 0, be: 0, drop: 0 });
       }
       newPeriod();
       S.clear(sent);
       draw();
     }
     function newPeriod() {
-      st.pipes.forEach(function (pp, p) { pp.cred = cfg.cap * rate(p) * TCP; });
+      /* like rte_sched: TC credits are RESET to tc_rate x tc_period each
+       * period, never accumulated. TC0 gets cap x pipe rate, BE the pipe rate. */
+      st.pipes.forEach(function (pp, p) { pp.cred = cfg.cap * rate(p) * TCP; pp.credBE = rate(p) * TCP; });
     }
     function step1ms() {
       var dts = 0.001;
@@ -350,20 +354,23 @@
           while (pp.acc[q] >= 1) { pp.acc[q] -= 1; if (pp.q[q] < QMAX) pp.q[q]++; else pp.drop++; }
         }
       });
+      /* the link drains PORT bytes/s; a frame leaves when a whole one fits */
+      st.link = Math.min(st.link + PORT * dts, 2 * FR);
+      if (st.link < FR) { st.last = null; return; }
       /* one port slot: visit pipes round robin, like grinders */
       for (var k = 0; k < NP; k++) {
         var p = (st.rr + k) % NP, pp = st.pipes[p];
-        if (pp.tok < PKT) continue;
+        if (pp.tok < FR) continue;
         var pick = -1;
-        if (pp.q[0] > 0 && pp.cred >= PKT) pick = 0;
-        else {
+        if (pp.q[0] > 0 && pp.cred >= FR) pick = 0;
+        else if (pp.credBE >= FR) {
           var best = -1;
           for (var b = 0; b < 4; b++) if (pp.q[b + 1] > 0 && (best < 0 || pp.vt[b] < pp.vt[best])) best = b;
           if (best >= 0) { pick = best + 1; pp.vt[best] += 1 / cfg.w[best]; }
         }
         if (pick < 0) continue;
-        pp.q[pick]--; pp.tok -= PKT; pp.bytes += PKT;
-        if (pick === 0) { pp.cred -= PKT; pp.tc0 += PKT; } else pp.be += PKT;
+        pp.q[pick]--; pp.tok -= FR; pp.bytes += PKT; st.link -= FR;
+        if (pick === 0) { pp.cred -= FR; pp.tc0 += PKT; } else { pp.credBE -= FR; pp.be += PKT; }
         st.rr = (p + 1) % NP;
         st.last = { p: p, q: pick };
         return;
@@ -381,7 +388,9 @@
         u.tok.setAttribute('width', (PW - 20) * pp.tok / TB);
         var cmax = Math.max(1, cfg.cap * rate(p) * TCP);
         u.cred.setAttribute('width', (PW - 20) * Math.max(0, pp.cred) / cmax);
+        u.tick.setAttribute('x', u.cred.getAttribute('x') * 1 + Math.min(PW - 22, (PW - 20) * FR / cmax));
         txt(u.title, 'pipe ' + p + ' (' + rate(p) / 1000 + ' kB/s)');
+
       });
       txt(portTxt, st.last ? 'pipe ' + st.last.p + ' ' + (st.last.q ? 'BE' + (st.last.q - 1) : 'TC0') : 'idle');
       port.setAttribute('class', 'svg-box ' + (st.last ? 'c4' : 'ghost'));
@@ -397,6 +406,10 @@
       });
       h += '<div class="stat"><div class="stat-label">TC0 / BE</div><div class="stat-value">' + Math.round(tc0 / t / 1000) +
         ' / ' + Math.round(be / t / 1000) + '</div><div class="stat-unit">kB/s</div></div>';
+      var starved = [];
+      st.pipes.forEach(function (pp, p) { if (cfg.cap * rate(p) * TCP < FR) starved.push(p); });
+      h += '<div class="stat"><div class="stat-label">TC0 starved</div><div class="stat-value">' +
+        (starved.length ? 'pipe ' + starved.join(', ') : 'none') + '</div><div class="stat-unit">credits/period &lt; 1024 B</div></div>';
       var b1 = st.pipes[1];
       h += '<div class="stat"><div class="stat-label">sim time</div><div class="stat-value" id="sc-time">' + t.toFixed(2) +
         '</div><div class="stat-unit">s</div></div>';

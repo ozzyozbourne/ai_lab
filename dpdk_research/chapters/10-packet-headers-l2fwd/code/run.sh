@@ -10,10 +10,30 @@
 set -u
 cd "$(dirname "$0")"
 
+# Environment. Before running, make pkg-config find libdpdk.pc (set
+# PKG_CONFIG_PATH) and set DPDK_SRC to the DPDK tree whose build/ holds the
+# prebuilt examples (or set L2FWD to the dpdk-l2fwd binary). ENV_SH may
+# name a script that does both; the course machine's scratchpad copy is only
+# a fallback that is skipped when absent.
 ENV_SH=${ENV_SH:-/tmp/claude-0/-home-user-ai-lab/fae9d2b5-bcbe-5be9-a4f0-08ae6c821ee6/scratchpad/dpdk-env.sh}
 # shellcheck disable=SC1090
-[ -f "$ENV_SH" ] && source "$ENV_SH"
-E=$DPDK_SRC/build/examples
+if [ -f "$ENV_SH" ] && { ! pkg-config --exists libdpdk 2>/dev/null ||
+	[ -z "${DPDK_SRC:-}${L2FWD:-}" ]; }; then
+	source "$ENV_SH"
+fi
+if ! pkg-config --exists libdpdk 2>/dev/null; then
+	echo "run.sh: pkg-config cannot find libdpdk." >&2
+	echo "  Set PKG_CONFIG_PATH to the directory holding libdpdk.pc (for example" >&2
+	echo "  /usr/local/lib/x86_64-linux-gnu/pkgconfig), or ENV_SH=<script to source>." >&2
+	exit 1
+fi
+L2FWD=${L2FWD:-${DPDK_SRC:+$DPDK_SRC/build/examples/dpdk-l2fwd}}
+if [ -z "$L2FWD" ] || [ ! -x "$L2FWD" ]; then
+	echo "run.sh: cannot find the prebuilt dpdk-l2fwd (section 6)." >&2
+	echo "  Set DPDK_SRC=<dpdk source tree with build/examples> or L2FWD=<path to dpdk-l2fwd>." >&2
+	exit 1
+fi
+E=$(dirname "$L2FWD")
 TMP=$(mktemp -d)
 
 PREFIXES="ch10-parse ch10-build ch10-ck ch10-mini ch10-l2 ch10-pvlan ch10-incr ch10-filt"
@@ -55,6 +75,7 @@ echo
 echo "################ 3. build_packets -> built.pcap, checked by verify.py and parse_pcap"
 rm -f built.pcap built.crc
 run 20 ./build_packets -l 0 --no-pci --no-huge -m 128 --file-prefix=ch10-build \
+	--force-max-simd-bitwidth=512 \
 	--vdev=net_pcap0,rx_pcap=empty.pcap,tx_pcap=built.pcap
 echo
 echo "\$ python3 -I verify.py built.pcap built.crc"

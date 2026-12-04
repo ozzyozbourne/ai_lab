@@ -14,7 +14,10 @@
  *   --seconds S        run time (default 2)
  *   --work C           cycles of work per packet in each worker (default 200)
  *   --slow-worker C    worker 0 burns C extra cycles per packet
- *   --policy drop|wait what RX does when a worker ring is full (default drop)
+ *   --policy drop|wait what a stage does when its output ring is full:
+ *                      drop the rest of the burst (default) or wait until
+ *                      the ring has room (applies to RX->worker and
+ *                      worker->TX, so back-pressure travels to RX)
  *   --compress         carry 32-bit compressed mbuf pointers on all rings
  *                      (lib/ptr_compress), 4-byte ring elements
  *   --ring N           ring size (default 1024)
@@ -166,8 +169,18 @@ worker_stage(void *arg)
 		done = ring_put(txring, pkts, n);
 		if (done < n) {
 			st->full_events++;
-			st->drops += n - done;
-			rte_pktmbuf_free_bulk(pkts + done, n - done);
+			/* With --policy wait the worker also waits for TX
+			 * instead of throwing away packets it already paid
+			 * for. It then stops draining its own input ring, so
+			 * the pressure travels back to RX. Only at shutdown
+			 * are leftovers freed. */
+			if (policy_wait)
+				while (done < n && running())
+					done += ring_put(txring, pkts + done, n - done);
+			if (done < n) {
+				st->drops += n - done;
+				rte_pktmbuf_free_bulk(pkts + done, n - done);
+			}
 		}
 		st->busy += rte_rdtsc() - t0;
 	}
@@ -334,11 +347,13 @@ main(int argc, char **argv)
 		char name[32];
 		snprintf(name, sizeof(name), "ch15_w%u", i);
 		wring[i] = make_ring(name, RING_F_SP_ENQ | RING_F_SC_DEQ);
+		if (wring[i] == NULL)
+			rte_exit(EXIT_FAILURE, "ring %s: %s\n", name, rte_strerror(rte_errno));
 		snprintf(name, sizeof(name), "worker%u", i);
 		wk_st[i].name = strdup(name);
 	}
 	txring = make_ring("ch15_tx", RING_F_SC_DEQ);
-	if (txring == NULL || wring[0] == NULL)
+	if (txring == NULL)
 		rte_exit(EXIT_FAILURE, "ring: %s\n", rte_strerror(rte_errno));
 
 	printf("pipeline: RX(lcore %u) -> %u workers -> TX, work %" PRIu64

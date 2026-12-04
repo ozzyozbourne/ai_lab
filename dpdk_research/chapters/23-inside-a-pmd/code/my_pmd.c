@@ -332,8 +332,18 @@ toy_dev_start(struct rte_eth_dev *dev)
 		/* arm every descriptor with an empty buffer (like
 		 * ci_rxq/ice_alloc_rx_queue_mbufs), then write the tail */
 		if (rte_mempool_get_bulk(q->mp, (void **)q->sw_ring,
-					 q->nb_desc) != 0)
+					 q->nb_desc) != 0) {
+			/* undo: give back the buffers armed for queues
+			 * 0..qi-1, so a failed start leaks nothing */
+			while (qi-- > 0) {
+				struct toy_rxq *p = dev->data->rx_queues[qi];
+				rte_mempool_put_bulk(p->mp, (void **)p->sw_ring,
+						     p->nb_desc);
+				dev->data->rx_queue_state[qi] =
+					RTE_ETH_QUEUE_STATE_STOPPED;
+			}
 			return -ENOMEM;
+		}
 		memset(q->ring, 0, q->nb_desc * sizeof(*q->ring));
 		q->rx_tail = q->nic_head = q->nb_hold = 0;
 		q->tail_reg = q->nb_desc - 1;
@@ -649,7 +659,7 @@ toy_probe(struct rte_vdev_device *vdev)
 			return -EINVAL;           /* unknown key or bad syntax */
 		if (rte_kvargs_process(kv, TOY_ARG_PATTERN, toy_parse_u16, &pattern) < 0 ||
 		    rte_kvargs_process(kv, TOY_ARG_RATE, toy_parse_u16, &rate) < 0 ||
-		    pattern > 0xff) {
+		    pattern > 0xff || rate == 0) {   /* rate=0: NIC never delivers */
 			rte_kvargs_free(kv);
 			return -EINVAL;
 		}
@@ -715,7 +725,7 @@ static struct rte_vdev_driver toy_drv = {
 /* A constructor (runs before main) adds toy_drv to the vdev bus' driver
  * list under the name "net_toy"; --vdev=net_toy0 then matches it. */
 RTE_PMD_REGISTER_VDEV(net_toy, toy_drv);
-RTE_PMD_REGISTER_PARAM_STRING(net_toy, "pattern=<0-255> rate=<int>");
+RTE_PMD_REGISTER_PARAM_STRING(net_toy, "pattern=<0-255> rate=<1-65535>");
 
 /* ===================================================================
  *                      THE APPLICATION (uses only rte_ethdev.h)
@@ -855,7 +865,7 @@ main(int argc, char **argv)
 
 	/* --- phase C: transmit, watch RS/DD and lazy cleanup ---------- */
 	held = 0;
-	while (held < 60)
+	for (int polls = 0; held < 60 && polls < 1000; polls++)  /* bounded */
 		held += rte_eth_rx_burst(port, 0, pkts + held, 60 - held);
 	printf("\nphase C: tx_burst %u packets, 5 per call (tx ring 64, "
 	       "tx_rs_thresh=8, tx_free_thresh=16)\n", held);

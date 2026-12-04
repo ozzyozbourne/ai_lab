@@ -134,8 +134,11 @@ ka_dead(void *data, const int core)
 /*
  * A command is an INSTRUCTION: a list of TOKENS plus a function. Each token
  * parses one word into a field of a result struct (at offsetof(field)).
- * cmdline tries every instruction in the context; the first one whose tokens
- * all match the line wins, and its function gets the filled result struct.
+ * cmdline tries every instruction in the context, and exactly one must match
+ * the whole line: its function then gets the filled result struct. No match
+ * gives "Bad arguments" or "Command not found"; two full matches give
+ * "Ambiguous command"
+ * (CMDLINE_PARSE_AMBIGUOUS in lib/cmdline/cmdline_parse.c), not "first wins".
  */
 
 /* ---- "show stats" / "show keepalive" ---- */

@@ -49,7 +49,7 @@ static int ms_cb(const struct rte_memseg_list *msl, const struct rte_memseg *ms,
 	if (s->n > 0 && ms->iova != s->next_iova)
 		s->jumps++;
 	s->next_iova = ms->iova + ms->len;
-	if (s->n < 8)
+	if (s->n < 16)         /* -m 32 = 16 pages: show them all */
 		printf("  seg %d: va=%p iova=0x%09" PRIx64 " len=%4zuK flags=%#x%s\n",
 		       s->n, ms->addr, ms->iova, ms->len >> 10, ms->flags,
 		       (ms->flags & RTE_MEMSEG_FLAG_DO_NOT_FREE) ? " (DO_NOT_FREE: pinned by -m)" : "");

@@ -83,6 +83,9 @@ echo
 echo "=== 3. mp_pipeline: SIGKILL the primary while the secondary runs ==="
 echo "\$ ./mp_pipeline -l 0 -m 64 --no-pci --file-prefix=ch16-kill --proc-type=primary -- 10 &"
 bg "$TMP/kill_p.txt" ./mp_pipeline -l 0 -m 64 --no-pci --file-prefix=ch16-kill --proc-type=primary -- 10
+# We are about to SIGKILL this job on purpose. disown it so bash does not
+# print its job-control "Killed" notice (which appears only on some runs).
+disown "$BG"
 sleep 1
 echo "\$ ./mp_pipeline -l 1 --no-pci --file-prefix=ch16-kill --proc-type=secondary -- 10 &"
 T=20 bg "$TMP/kill_s.txt" ./mp_pipeline -l 1 --no-pci --file-prefix=ch16-kill --proc-type=secondary -- 10
@@ -91,6 +94,7 @@ sleep 2.2
 echo "\$ kill -9 <primary pid>"
 pkill -KILL -f '^[^ ]*mp_pipeline -l 0 -m 64 --no-pci --file-prefix=ch16-kill'
 wait "$SBG" 2>/dev/null
+sleep 0.3   # let timeout notice its child died (the primary log is complete)
 echo "--- primary output (killed):"
 filt < "$TMP/kill_p.txt"
 echo "--- secondary output:"

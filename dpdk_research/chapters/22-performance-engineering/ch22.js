@@ -94,13 +94,19 @@
     var p = $('chart-prefetch');
     if (p && DATA.pf4k) {
       function pts(a) { return a.map(function (r) { return { x: r[0] + 1, y: r[1], lo: r[2], hi: r[3] }; }); }
+      /* y-domain must include the max of every error bar (d=0 on 4 KB pages
+       * reaches ~72), or the bar is drawn above the plot and clipped */
+      var pfMax = 0;
+      DATA.pf4k.concat(DATA.pfhuge || []).forEach(function (r) { pfMax = Math.max(pfMax, r[3] != null ? r[3] : r[1]); });
+      var pfTop = Math.max(52, Math.ceil(pfMax * 1.06 / 10) * 10), pfTicks = [];
+      for (var tk = 0; tk <= pfTop; tk += 10) pfTicks.push(tk);
       lineChart(p, [
         { name: '4 KB pages (--no-huge)', cls: 's1', pts: pts(DATA.pf4k) },
         { name: '2 MB hugepages (-m 128)', cls: 's2', pts: pts(DATA.pfhuge) }
       ], { logx: true, xlab: 'prefetch distance + 1 (log scale; 1 = no prefetch)', ylab: 'cycles per element',
            xticks: [{ v: 1, l: '0' }, { v: 2, l: '1' }, { v: 5, l: '4' }, { v: 17, l: '16' }, { v: 65, l: '64' },
                     { v: 257, l: '256' }, { v: 1025, l: '1K' }, { v: 4097, l: '4K' }, { v: 16385, l: '16K' }, { v: 65537, l: '64K' }],
-           yticks: [0, 10, 20, 30, 40, 50] , ymax: 52 });
+           yticks: pfTicks, ymax: pfTop });
     }
   }
 
@@ -173,11 +179,13 @@
       S.line(svg, sx(budget), BY - 10, sx(budget), BY + BH + 10, 'svg-line', { 'stroke-width': 2 });
       S.text(svg, sx(budget), BY + BH + 24, 'budget', 'svg-label small center');
       var left = budget - total;
-      var msg = used.length === 0 ? 'Add the costs of one packet’s work.' :
-        left >= 0 ? 'Used ' + fmt(total, 0) + ' of ' + fmt(budget, 0) + ' cycles: ' + fmt(left, 0) + ' to spare (' + fmt(100 * total / budget, 0) + '%).' :
-        'Over budget by ' + fmt(-left, 0) + ' cycles: one core reaches only ' + fmt(ghz * 1e3 / total, 1) + ' Mpps. You need ' +
-        Math.ceil(total / budget) + ' cores (if the work spreads perfectly), or less work per packet.';
-      S.text(svg, X0, 160, msg, 'svg-label small ' + (left < 0 ? 'ch22-bad' : ''));
+      /* two lines: one 640-wide line cannot hold the over-budget message */
+      var msg = used.length === 0 ? ['Add the costs of one packet’s work.', ''] :
+        left >= 0 ? ['Used ' + fmt(total, 0) + ' of ' + fmt(budget, 0) + ' cycles: ' + fmt(left, 0) + ' to spare (' + fmt(100 * total / budget, 0) + '%).', ''] :
+        ['Over budget by ' + fmt(-left, 0) + ' cycles: one core reaches only ' + fmt(ghz * 1e3 / total, 1) + ' Mpps.',
+         'You need ' + Math.ceil(total / budget) + ' cores (if the work spreads perfectly), or less work per packet.'];
+      S.text(svg, X0, 160, msg[0], 'svg-label small ' + (left < 0 ? 'ch22-bad' : ''));
+      if (msg[1]) S.text(svg, X0, 177, msg[1], 'svg-label small ' + (left < 0 ? 'ch22-bad' : ''));
       txt($('bud-cores'), used.length ? Math.max(1, Math.ceil(total / budget)) : '-');
       txt($('bud-budget'), fmt(budget, 0));
       txt($('bud-used'), fmt(total, 0));
@@ -231,7 +239,12 @@
       var sim = simulate(d, Lat, C, K, M, 400);
       var rows = sim.rows.slice(0, NV);
       S.clear(svg);
-      var W = 640, L = 64, R = 10, T = 22, RH = 17;
+      /* below ~600 px a 640-wide viewBox shrinks text to 5-6 px: draw a
+       * narrower picture instead so labels keep a readable size */
+      var narrow = root.clientWidth > 0 && root.clientWidth < 600;
+      var W = narrow ? 360 : 640, L = narrow ? 46 : 64, R = 10, T = 22, RH = 17;
+      var legendRows = narrow ? 2 : 1;
+      svg.setAttribute('viewBox', '0 0 ' + W + ' ' + (T + NV * RH + 10 + legendRows * 16 + 6));
       var tmax = Math.max(rows[NV - 1].end, 10);
       function fx(t) { return L + t / tmax * (W - L - R); }
       S.text(svg, 8, 14, 'time → (first ' + NV + ' packets)', 'svg-label small muted');
@@ -244,10 +257,19 @@
         S.rect(svg, fx(r.start), y + 9, Math.max(fx(r.end) - fx(r.start), 1), 7, 'ch22-work', { rx: 1 });
       });
       var ly = T + NV * RH + 10;
+      /* legend: place each entry after the measured width of the previous
+       * label (estimate when the SVG is not laid out yet), wrap in narrow mode */
+      var lx = 8, lrow = 0;
       [['ch22-mem', 'line travelling from memory'], ['ch22-stall', 'core stalled'], ['ch22-work', 'compute'], ['ch22-mem-ev', 'evicted: fetched again']]
-        .forEach(function (e, k) {
-          S.rect(svg, 8 + k * 158, ly, 14, 8, e[0], { rx: 1 });
-          S.text(svg, 26 + k * 158, ly + 8, e[1], 'svg-label small');
+        .forEach(function (e) {
+          var est = e[1].length * 6.4;
+          if (lx > 8 && lx + 18 + est > W - 4) { lx = 8; lrow++; }
+          var y = ly + lrow * 16;
+          S.rect(svg, lx, y, 14, 8, e[0], { rx: 1 });
+          var tEl = S.text(svg, lx + 18, y + 8, e[1], 'svg-label small');
+          var wTxt = 0;
+          try { wTxt = tEl.getComputedTextLength(); } catch (err) { wTxt = 0; }
+          lx += 18 + Math.max(wTxt, est) + 18;
         });
       txt($('pf-cpp'), fmt(sim.cpp, 1));
       txt($('pf-gain'), fmt(simulate(0, Lat, C, K, M, 400).cpp / sim.cpp, 2) + 'x');
@@ -257,12 +279,16 @@
       var pts = [];
       for (var dd = 0; dd <= 64; dd++) pts.push({ x: dd, y: simulate(dd, Lat, C, K, M, 400).cpp });
       var ch = lineChart(curve, [{ name: 'model: cycles/packet', cls: 's1', pts: pts }],
-        { w: 640, h: 170, xmin: 0, xmax: 64, ymin: 0, ymax: Lat + C + 10, xlab: 'prefetch distance d', ylab: 'cyc/pkt',
-          xticks: [0, 4, 8, 16, 24, 32, 48, 64], yticks: [0, Math.round((Lat + C) / 2), Lat + C] });
+        { w: narrow ? 360 : 640, h: 170, xmin: 0, xmax: 64, ymin: 0, ymax: Lat + C + 10, xlab: 'prefetch distance d', ylab: 'cyc/pkt',
+          xticks: narrow ? [0, 8, 16, 32, 48, 64] : [0, 4, 8, 16, 24, 32, 48, 64], yticks: [0, Math.round((Lat + C) / 2), Lat + C] });
       S.el('circle', { cx: ch.fx(d), cy: ch.fy(sim.cpp), r: 7, 'class': 'ch22-mark' }, curve);
     }
     dIn.addEventListener('input', draw);
     latIn.addEventListener('input', draw);
+    if (window.matchMedia) {
+      var mq = window.matchMedia('(max-width: 640px)');
+      if (mq.addEventListener) mq.addEventListener('change', draw); else if (mq.addListener) mq.addListener(draw);
+    }
     draw();
   }
 
@@ -324,27 +350,46 @@
     var CODE = ['n = rx_burst()', 'if n == 0: empty++', 'if empty >= N:', '  intr_enable()', '  n = rx_burst() # re-poll',
                 '  epoll_wait()', '  intr_disable()'];
 
+    /* Two layouts: side by side (640 x 150) on wide screens; stacked
+     * (ring, then lcore, then loop code, 340 x 348) below ~600 px, where a
+     * 640-wide viewBox would shrink the labels to 5-6 px. */
+    var narrow = false, note2 = null;
+    function isNarrow() { return root.clientWidth > 0 && root.clientWidth < 600; }
     function build() {
       S.clear(svg);
+      slots = []; codeLines = [];
+      narrow = isNarrow();
+      svg.setAttribute('viewBox', narrow ? '0 0 340 348' : '0 0 640 150');
       S.text(svg, 20, 20, 'NIC Rx ring', 'svg-label small bold');
       for (var i = 0; i < 6; i++) slots.push(S.rect(svg, 20 + i * 34, 30, 30, 30, 'svg-slot', { rx: 3 }));
       pkts = S.group(svg);
       S.text(svg, 20, 84, 'queue interrupt', 'svg-label small');
       intr = S.rect(svg, 130, 72, 94, 20, 'svg-box c7', { rx: 10 });
       intr.lab = S.text(svg, 177, 82, 'disabled', 'svg-label small center');
-      irqLine = S.path(svg, 'M224,82 C270,82 280,60 300,60', 'svg-arrow c4 dashed svg-hidden');
-      S.text(svg, 300, 20, 'lcore', 'svg-label small bold');
-      core = S.rect(svg, 300, 30, 140, 60, 'svg-box c1');
-      core.lab = S.text(svg, 370, 52, 'POLLING', 'svg-label center bold');
-      cnt = S.text(svg, 370, 74, 'empty polls: 0 / ' + THR, 'svg-label small center mono');
-      S.text(svg, 456, 20, 'loop', 'svg-label small bold');
+      var cx = narrow ? 20 : 300, cy = narrow ? 120 : 30, codeX = narrow ? 20 : 456, codeY = narrow ? 196 : 20;
+      irqLine = S.path(svg, narrow ? 'M224,82 C262,82 262,150 222,150' : 'M224,82 C270,82 280,60 300,60',
+        'svg-arrow c4 dashed svg-hidden');
+      S.text(svg, cx, cy - 10, 'lcore', 'svg-label small bold');
+      core = S.rect(svg, cx, cy, 200, 60, 'svg-box c1');
+      if (!narrow) core.setAttribute('width', 140);
+      var ccx = cx + (narrow ? 100 : 70);
+      core.lab = S.text(svg, ccx, cy + 22, 'POLLING', 'svg-label center bold');
+      cnt = S.text(svg, ccx, cy + 44, 'empty polls: 0 / ' + THR, 'svg-label small center mono');
+      S.text(svg, codeX, codeY, 'loop', 'svg-label small bold');
       CODE.forEach(function (c, k) {
-        codeLines.push(S.text(svg, 456, 38 + k * 15, c, 'svg-label small mono ch22-code'));
+        codeLines.push(S.text(svg, codeX, codeY + 18 + k * 15, c, 'svg-label small mono ch22-code'));
       });
-      note = S.text(svg, 20, 136, '', 'svg-label small');
-      codeLines.length = CODE.length;
+      note = S.text(svg, 20, narrow ? 322 : 136, '', 'svg-label small');
+      note2 = narrow ? S.text(svg, 20, 338, '', 'svg-label small') : null;
     }
-    slots = []; codeLines = [];
+    /* the note is one line when wide, wrapped into two when narrow */
+    function setNote(s) {
+      if (!narrow || s.length <= 52) { note.textContent = s; if (note2) note2.textContent = ''; return; }
+      var cut = s.lastIndexOf(' ', 52);
+      if (cut < 1) cut = 52;
+      note.textContent = s.slice(0, cut);
+      note2.textContent = s.slice(cut + 1);
+    }
     build();
 
     function setRing(ctx) {
@@ -360,7 +405,7 @@
       intr.lab.textContent = d.intr ? 'armed' : 'disabled';
       intr.setAttribute('class', 'svg-box ' + (d.intr ? 'c4' : 'c7'));
       irqLine.setAttribute('class', 'svg-arrow c4 dashed' + (d.irq ? '' : ' svg-hidden'));
-      note.textContent = d.note || '';
+      setNote(d.note || '');
       setRing(ctx);
       hl(d.line);
     }
@@ -409,6 +454,16 @@
       }
     });
     repollBox.addEventListener('change', function () { stepper.go(stepper.index); });
+    function relayout() {
+      if (isNarrow() === narrow) return;
+      build();
+      if (stepper.index >= 0) stepper.go(stepper.index);
+    }
+    if (window.matchMedia) {
+      var mq = window.matchMedia('(max-width: 640px)');
+      if (mq.addEventListener) mq.addEventListener('change', relayout); else if (mq.addListener) mq.addListener(relayout);
+    }
+    window.addEventListener('resize', relayout);
   }
 
   CJ.ready(function () {

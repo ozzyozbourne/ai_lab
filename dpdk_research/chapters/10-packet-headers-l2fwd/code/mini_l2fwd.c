@@ -274,6 +274,22 @@ main(int argc, char **argv)
 		txb[p]->length = 0;
 	}
 
+	/* Every frame still queued in the loopback rings is an mbuf we own:
+	 * drain the rings until rx_burst returns 0 and free it all before
+	 * closing the ports. The pool count proves nothing leaked. */
+	{
+		unsigned int drained = 0;
+		uint16_t nb;
+
+		for (p = 0; p < NB_PORTS; p++)
+			while ((nb = rte_eth_rx_burst(p, 0, pkts, MAX_PKT_BURST)) > 0) {
+				rte_pktmbuf_free_bulk(pkts, nb);
+				drained += nb;
+			}
+		printf("drained and freed %u queued frames; pool has %u of %u mbufs back\n",
+		       drained, rte_mempool_avail_count(pool), pool->size);
+	}
+
 	for (p = 0; p < NB_PORTS; p++) {
 		rte_eth_dev_stop(p);
 		rte_eth_dev_close(p);

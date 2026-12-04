@@ -110,6 +110,8 @@ part1(struct rte_mempool *mp)
 	/* The FIRST packet inserted sets min_seqn unless we set it. Arriving
 	 * 1 before 0 would make 0 "late" forever. */
 	b = rte_reorder_create("ch15_naive", rte_socket_id(), 8);
+	if (b == NULL)
+		rte_exit(EXIT_FAILURE, "reorder_create: %s\n", rte_strerror(rte_errno));
 	printf("  without min_seqn_set, insert:");
 	try_insert(b, mk(mp, 1));
 	try_insert(b, mk(mp, 0));
@@ -117,6 +119,8 @@ part1(struct rte_mempool *mp)
 	rte_reorder_free(b);
 
 	b = rte_reorder_create("ch15_rob", rte_socket_id(), 8);
+	if (b == NULL)
+		rte_exit(EXIT_FAILURE, "reorder_create: %s\n", rte_strerror(rte_errno));
 	rte_reorder_min_seqn_set(b, 0);	/* we know the stream starts at 0 */
 	printf("  min_seqn_set(0), insert:");
 	for (i = 0; i < RTE_DIM(script); i++)
@@ -230,6 +234,8 @@ part2(struct rte_mempool *mp)
 	printf("\n== Part 2: distributor -> %u workers -> rte_reorder (%u packets, %u flows) ==\n",
 	       nb_workers, total, NB_FLOWS);
 	rob = rte_reorder_create("ch15_rob2", rte_socket_id(), 8192);
+	if (rob == NULL)
+		rte_exit(EXIT_FAILURE, "reorder_create: %s\n", rte_strerror(rte_errno));
 	rte_reorder_min_seqn_set(rob, 0);
 
 	t0 = rte_rdtsc();
@@ -367,7 +373,14 @@ main(int argc, char **argv)
 
 	/* rte_reorder_create() registers the seqn dynfield; part 2 and the
 	 * dummies need it, so make sure it exists before anything else. */
-	rte_reorder_free(rte_reorder_create("ch15_init", rte_socket_id(), 8));
+	{
+		struct rte_reorder_buffer *init = rte_reorder_create("ch15_init",
+								     rte_socket_id(), 8);
+		if (init == NULL)
+			rte_exit(EXIT_FAILURE, "reorder_create: %s\n",
+				 rte_strerror(rte_errno));
+		rte_reorder_free(init);
+	}
 	printf("reorder seqn dynfield at mbuf offset %d\n", rte_reorder_seqn_dynfield_offset);
 
 	dist = rte_distributor_create("ch15_dist", rte_socket_id(), nb_workers,

@@ -86,7 +86,8 @@ part_a(void)
 	       c->len, backend_count(mp, c));
 	/* Give the "application" a stock of 400 objects to put back later.
 	 * cache=NULL means: go straight to the backend, leave the cache alone. */
-	rte_mempool_generic_get(mp, held, 400, NULL);
+	if (rte_mempool_generic_get(mp, held, 400, NULL) < 0)
+		rte_exit(EXIT_FAILURE, "could not take 400 objects\n");
 	nheld = 400;
 	printf("  stock 400 (cache=NULL) cache.len=%-4u backend=%-5u | app now holds 400\n",
 	       c->len, backend_count(mp, c));
@@ -148,7 +149,12 @@ non_eal_thread(void *arg)
 		printf("  cache_create failed\n");
 		return NULL;
 	}
-	rte_mempool_generic_get(mp, objs, BURST, uc);
+	if (rte_mempool_generic_get(mp, objs, BURST, uc) < 0) {
+		/* rte_exit() is meant for EAL threads: report and return */
+		printf("  generic_get with user cache failed\n");
+		rte_mempool_cache_free(uc);
+		return NULL;
+	}
 	printf("  user cache: generic_get(32) -> cache.len=%u (refill 128, hand out 32)\n", uc->len);
 	rte_mempool_generic_put(mp, objs, BURST, uc);
 	printf("  user cache: generic_put(32) -> cache.len=%u\n", uc->len);
@@ -163,11 +169,14 @@ static void
 part_c(void)
 {
 	pthread_t t;
+	int ret;
 	struct rte_mempool *mp = rte_mempool_create("ch06_noneal", POOL_N, 64, 256,
 			0, NULL, NULL, NULL, NULL, rte_socket_id(), 0);
 	if (mp == NULL)
 		rte_exit(EXIT_FAILURE, "create\n");
-	pthread_create(&t, NULL, non_eal_thread, mp);
+	ret = pthread_create(&t, NULL, non_eal_thread, mp);
+	if (ret != 0)
+		rte_exit(EXIT_FAILURE, "pthread_create: %s\n", strerror(ret));
 	pthread_join(t, NULL);
 	rte_mempool_free(mp);
 }

@@ -106,6 +106,8 @@
     function yB(v) { return TOP + H - v / POOL * H; }
 
     var evG = S.group(svg);
+    var names = { hit: 'from cache', push: 'into cache', refill: 'refill', flush: 'flush bottom',
+      'direct-get': 'bypass: backend to app', 'direct-put': 'bypass: app to backend', fail: 'FAIL' };
     var drawn = { len: 0, backend: START_B, held: START_H };
 
     function setBars(st) {
@@ -126,8 +128,6 @@
       var lanes = { hit: [255, 125, TOP + 80], push: [125, 255, TOP + 120], refill: [545, 345, TOP + 70],
         flush: [345, 545, TOP + 200], 'direct-get': [545, 125, TOP + 255], 'direct-put': [125, 545, TOP + 270],
         fail: [125, 125, TOP + 40] };
-      var names = { hit: 'from cache', push: 'into cache', refill: 'refill', flush: 'flush bottom',
-        'direct-get': 'bypass: backend to app', 'direct-put': 'bypass: app to backend', fail: 'FAIL' };
       evs.forEach(function (e) {
         var L = lanes[e.k]; if (!L) return;
         var cls = (e.k === 'refill' || e.k === 'flush') ? 'c5' : (e.k.indexOf('direct') === 0 ? 'c4' : 'c3');
@@ -184,10 +184,33 @@
       if (predicts[i + 1]) st.predict = predicts[i + 1];
       steps.push(st);
     });
+    /* Caption for the "previous" model, generated from what the model did,
+     * so the text always matches the bars. */
+    function oldCaption(i, r, before) {
+      var o = OPS[i - 1], ev = r.evs, c = r.c, thr = SIZE * 3 / 2;
+      var has = function (k) { for (var j = 0; j < ev.length; j++) if (ev[j].k === k) return ev[j].n; return 0; };
+      var pre = 'previous: ';
+      if (o[0] === 'flush') return pre + 'rte_mempool_cache_flush(): all ' + has('flush') + ' cached objects go back to the ring.';
+      if (has('fail')) return pre + o[0] + ' ' + o[1] + ': not enough objects, the call fails.';
+      if (o[0] === 'get') {
+        if (has('direct-get')) return pre + 'get ' + o[1] + ': ' + (before.len ? 'drain ' + before.len + ', then the ' : 'the ') + 'remaining ' + has('direct-get') + ' come straight from the ring (refilling size + remainder was not possible or too big).';
+        if (has('refill')) return pre + 'get ' + o[1] + ': ' + (before.len ? 'drain ' + before.len + ', ' : 'miss, ') + 'refill size + remainder = ' + has('refill') + ' from the ring, hand out ' + (o[1] - before.len) + ', keep ' + c.len + ' (a full cache).';
+        return pre + 'get ' + o[1] + ': a hit, all from the cache (' + before.len + ' &rarr; ' + c.len + ').';
+      }
+      if (has('direct-put')) return pre + 'put ' + o[1] + ': ' + o[1] + ' &gt; flushthresh ' + thr + ', so it bypasses the cache and goes straight to the ring.';
+      if (has('flush')) return pre + 'put ' + o[1] + ': len ' + before.len + ' + ' + o[1] + ' &gt; flushthresh ' + thr + ', so flush the WHOLE cache (' + has('flush') + ') to the ring, then cache = ' + c.len + '.';
+      return pre + 'put ' + o[1] + ': ' + before.len + ' + ' + o[1] + ' &le; flushthresh ' + thr + ', it just lands in the cache' + (c.len > SIZE ? ' (now above size 256: allowed in the old algorithm)' : '') + '.';
+    }
     var stepper = new CJ.Stepper(root, {
       steps: steps, interval: 2200,
       onStep: function (i) {
         var r = simulate(i);
+        if (alg === 'old') {
+          var capEl = root.querySelector('.stepper-caption');
+          var txt = i === 0 ? 'previous algorithm (simulated): same start, pool of 4095, cache size 256, flushthresh 384, application holds 400.'
+            : oldCaption(i, r, simulate(i - 1).c);
+          if (capEl) capEl.innerHTML = '<span class="step-count">' + (i + 1) + '/' + steps.length + '</span>' + txt;
+        }
         animateTo(r.c);
         drawEvents(i ? r.evs : []);
         var meas = i ? OPS[i - 1] : null;
@@ -201,6 +224,9 @@
     });
     function setAlg(a) {
       alg = a;
+      names.flush = a === 'old' ? 'flush all' : 'flush bottom';
+      /* the predict questions are about 26.11; only ask them in that mode */
+      steps.forEach(function (st, k) { if (predicts[k]) { if (a === 'new') st.predict = predicts[k]; else delete st.predict; } });
       thrL.style.display = thrT.style.display = a === 'old' ? '' : 'none';
       CJ.$$('[data-alg]', root).forEach(function (b) { b.setAttribute('aria-pressed', b.getAttribute('data-alg') === a ? 'true' : 'false'); });
       stepper.go(stepper.index);
@@ -327,8 +353,10 @@
   function gcd(a, b) { while (b) { var t = a % b; a = b; b = t; } return a; }
   function layout(elt, spread, cacheAlign) {
     var hdr = cacheAlign ? 64 : 24;                 /* sizeof(struct rte_mempool_objhdr) = 24 */
-    var eltR = cacheAlign ? Math.ceil(elt / 64) * 64 : Math.ceil(elt / 8) * 8;
-    var total = hdr + eltR;
+    /* rte_mempool_calc_obj_size(): the element is aligned to 8 bytes only;
+     * the trailer then pads header + element to a cache-line multiple. */
+    var eltR = Math.ceil(elt / 8) * 8;
+    var total = cacheAlign ? Math.ceil((hdr + eltR) / 64) * 64 : hdr + eltR;
     if (spread && cacheAlign) { var l = total / 64; while (gcd(l, 4) !== 1) l++; total = l * 64; }
     return { hdr: hdr, elt: eltR, trailer: total - hdr - eltR, total: total };
   }

@@ -65,6 +65,9 @@
   .ops-step b { font-family: var(--font-mono); font-size: .8rem; }
   .impl-tbl td, .impl-tbl th { text-align: center; }
   .impl-tbl td:first-child, .impl-tbl th:first-child { text-align: left; }
+  .impl-tbl { width: 100%; table-layout: auto; }
+  .impl-tbl td:first-child code { word-break: break-all; }
+  .impl-tbl th:not(:first-child), .impl-tbl td:not(:first-child) { width: 3.4rem; padding-left: .3rem; padding-right: .3rem; }
   .yes { color: var(--tip); font-weight: 700; } .no { color: var(--text-faint); }
   .path-tbl tr.chosen td { background: var(--accent-soft); font-weight: 700; }
   .path-tbl td.why { font-size: .78rem; color: var(--text-muted); text-align: left; }
@@ -74,6 +77,16 @@
   .burst-out { font-family: var(--font-mono); font-size: .9rem; padding: .5rem .9rem; }
   .lane { stroke-width: 1.5; }
   code.k { white-space: nowrap; }
+  /* phones: keep SVG text readable (about 9-11 px) by letting wide diagrams
+     and ring widgets scroll sideways instead of shrinking to the column */
+  @media (max-width: 640px) {
+    .scroll-x > svg { min-width: 680px; }
+    #w-rxstep .widget-body, #w-rxlive .widget-body, #w-txstep .widget-body,
+    #w-lanes .widget-body, #w-probe .widget-body { overflow-x: auto; }
+    #w-rxstep .widget-body > svg, #w-rxlive .widget-body > svg, #w-txstep .widget-body > svg,
+    #w-lanes .widget-body > svg, #w-probe .widget-body > svg { min-width: 580px; }
+    #w-rxlive .stat-row { min-width: 0; }
+  }
 </style>
 </head>
 <body>
@@ -141,7 +154,7 @@
     <h2 id="big-picture"><span class="sec-num">1</span>From rte_eth_rx_burst() to the wire</h2>
     <p>In ch8 you called <code>rte_eth_rx_burst(port, queue, pkts, 32)</code> and packets came back. You also saw a simplified descriptor ring there. This chapter follows that call all the way down. There are four layers:</p>
     <ol>
-      <li><strong>The inline wrapper</strong> in <code>rte_ethdev.h</code> looks up <code>rte_eth_fp_ops[port]</code>, a flat per-port array of fast-path function pointers, and the queue pointer <code>rxq.data[queue]</code>. Then it makes one indirect call. There are no locks and no checks in a release build.</li>
+      <li><strong>The inline wrapper</strong> in <code>rte_ethdev.h</code> looks up <code>rte_eth_fp_ops[port]</code>, a flat per-port array of fast-path function pointers, and the queue pointer <code>rxq.data[queue]</code>. Then it makes one indirect call. There are no locks and no argument validation in a release build (only a test for RX callbacks, ch8).</li>
       <li><strong>The PMD's burst function</strong>, for example <code>ice_recv_pkts()</code> or <code>eth_null_rx()</code>, does the real work. A PMD can have several of them (scalar, scattered, bulk-alloc, AVX2, AVX-512) and picks one when the port starts.</li>
       <li><strong>The descriptor ring</strong> is an array in DMA-able memory. The driver and the NIC both read and write it. Next to it the driver keeps a <span class="key-term">sw_ring</span>, a plain array of <code>struct rte_mbuf *</code> that says which mbuf sits behind each descriptor.</li>
       <li><strong>The NIC</strong> reads descriptors and writes packets by DMA over PCIe. The driver tells it about new buffers by writing a <span class="key-term">tail register</span> that lives in a PCI BAR (a memory-mapped I/O window). That write is the <span class="key-term">doorbell</span>.</li>
@@ -326,7 +339,7 @@ rte_write32_relaxed(tail, txq-&gt;qtx_tail);     /* 3. doorbell: MMIO store into
       <table class="compact">
         <thead><tr><th>Architecture</th><th><code>rte_io_wmb()</code> is</th><th>Why</th></tr></thead>
         <tbody>
-          <tr><td>x86-64</td><td><code>rte_compiler_barrier()</code></td><td>x86 never makes two stores visible out of order (TSO), and uncached MMIO stores are not reordered with earlier stores. Only the compiler must be stopped.</td></tr>
+          <tr><td>x86-64</td><td><code>rte_compiler_barrier()</code></td><td>x86 never makes two stores visible out of order (TSO), and uncached MMIO stores are not reordered with earlier stores. Only the compiler must be stopped. This holds for uncached (UC) MMIO; write-combining doorbells need an <code>sfence</code>, which <code>rte_write32_wc()</code> provides.</td></tr>
           <tr><td>Arm64</td><td><code>dmb oshst</code></td><td>Stores may become visible out of order; the barrier orders stores in the outer-shareable domain, where devices live.</td></tr>
           <tr><td>RISC-V</td><td><code>fence orw, ow</code></td><td>Orders memory and I/O reads/writes before later I/O writes.</td></tr>
           <tr><td>POWER, LoongArch</td><td><code>rte_wmb()</code> / <code>rte_mb()</code></td><td>Full store or full barrier.</td></tr>
@@ -340,7 +353,7 @@ rte_write32_relaxed(tail, txq-&gt;qtx_tail);     /* 3. doorbell: MMIO store into
       <li><code>rte_write32(v, addr)</code> is <code>rte_io_wmb()</code> followed by <code>rte_write32_relaxed(v, addr)</code>. Use it for a doorbell.</li>
       <li><code>rte_write32_relaxed()</code> is a bare volatile store. Use it when you have already placed the barrier yourself, for example one <code>rte_io_wmb()</code> and then several register writes. The header says the relaxed form suits "integrated controllers which implicitly strongly ordered with respect to memory access".</li>
       <li><code>rte_read32(addr)</code> is a relaxed read followed by <code>rte_io_rmb()</code>, so later reads cannot be done before it.</li>
-      <li><code>rte_write32_wc()</code> (experimental) uses write-combining stores. Intel PMDs use it for tail writes (<code>ICE_PCI_REG_WC_WRITE</code> and <code>rte_write32_wc(tx_id, txq-&gt;qtx_tail)</code> in <code>drivers/net/intel/common/tx_scalar.h</code>), and it still includes the <code>rte_io_wmb()</code>.</li>
+      <li><code>rte_write32_wc()</code> (experimental) is for doorbells mapped write-combining. Intel PMDs use it for tail writes (<code>ICE_PCI_REG_WC_WRITE</code> and <code>rte_write32_wc(tx_id, txq-&gt;qtx_tail)</code> in <code>drivers/net/intel/common/tx_scalar.h</code>). On x86 it is <em>not</em> built on <code>rte_io_wmb()</code>: <span class="src-path">lib/eal/x86/include/rte_io.h</span> defines it as <code>rte_wmb()</code> (a real <code>sfence</code>) followed by <code>rte_write32_wc_relaxed()</code>, which uses a <code>MOVDIRI</code> direct store when the CPU has it. Write-combining stores are not covered by x86 store ordering and can pass earlier stores, so this is the one doorbell on x86 that needs a hardware fence. (Without <code>ALLOW_EXPERIMENTAL_API</code> it falls back to plain <code>rte_write32()</code>.)</li>
     </ul>
     <p>The receive side has the mirror-image problem. The driver reads the DD bit and then the length and flags. If the CPU executed the length read before the DD read, it could see a stale length together with a fresh DD. A device guarantees that it writes DD last, so the driver needs a <strong>read</strong> barrier between "DD is set" and "read the rest": <code>rte_io_rmb()</code>, as <code>virtio_rmb()</code> and <code>virtqueue_fetch_flags_packed()</code> do in <code>drivers/net/virtio/virtqueue.h</code>.</p>
 
@@ -455,9 +468,9 @@ pmd_rx_burst(struct rte_mempool *mp, uint32_t *rx_tail, uint16_t *nb_hold,
 <span class="dim">EAL: Multi-process socket /var/run/dpdk/ch23-sim/mp_socket</span>
 <span class="dim">EAL: Selected IOVA mode 'VA'</span>
 Part 1: live ring, NIC on lcore 1, PMD on lcore 0, ring=256, burst=32, 200 ms per run
-  rx_free_thresh=0   received=339884    doorbells=10622    pkts/doorbell=32.0   nic_imissed(attempts)=6901101    <span class="hl">torn/out-of-order=0</span>
-  rx_free_thresh=32  received=2028222   doorbells=31691    pkts/doorbell=64.0   nic_imissed(attempts)=5501305    <span class="hl">torn/out-of-order=0</span>
-  rx_free_thresh=128 received=2478781   doorbells=15493    pkts/doorbell=160.0  nic_imissed(attempts)=5288648    <span class="hl">torn/out-of-order=0</span>
+  rx_free_thresh=0   received=3988446   doorbells=124667   pkts/doorbell=32.0   nic_imissed(attempts)=11392153   <span class="hl">torn/out-of-order=0</span>
+  rx_free_thresh=32  received=4063873   doorbells=63501    pkts/doorbell=64.0   nic_imissed(attempts)=10641863   <span class="hl">torn/out-of-order=0</span>
+  rx_free_thresh=128 received=4446753   doorbells=27793    pkts/doorbell=160.0  nic_imissed(attempts)=11255806   <span class="hl">torn/out-of-order=0</span>
   (the NIC lcore retries as fast as it can, so 'imissed'
    counts every attempt that found no free descriptor)
 
@@ -491,7 +504,7 @@ Part 2: deterministic model (ring=256, burst=32, 50 ns/pkt, 150 ns/doorbell, tra
    95%  192             4.8          9171     0.46%   97.7%
    95%  224             4.2          117414   5.87%   92.5%</pre>
 </div>
-    <p class="output-caption">Part 1: with full 32-packet bursts, <code>rx_free_thresh=0</code> writes the tail after every burst (32 packets per doorbell), 32 after every second burst (64), 128 after every fifth (160). No torn reads in about 1.3 to 1.7 million packets. The "imissed" column counts every failed attempt of a NIC thread that spins as fast as it can, so it is large by design. Part 2 is the interesting one. At 50% and 80% load, raising the threshold only saves doorbells until about 176; after that the held descriptors starve the NIC during a train and drops appear. At 95% load the curve has two sides: with a threshold of 16 or less, the doorbells themselves eat the CPU headroom (the PMD is 100% busy) and about 4.8% of packets are dropped; around 64 to 128 there are no drops; at 192 and above drops come back.</p>
+    <p class="output-caption">Part 1: with full 32-packet bursts, <code>rx_free_thresh=0</code> writes the tail after every burst (32 packets per doorbell), 32 after every second burst (64), 128 after every fifth (160). No torn reads in about 4 to 4.5 million packets per run here. Part 1 counts swing a lot between runs (an earlier run here got 0.3 to 2.5 million, with the threshold-0 row far below the others) because both lcores share a 4-core VM with other jobs; that noise is why Part 2 exists. The "imissed" column counts every failed attempt of a NIC thread that spins as fast as it can, so it is large by design. Part 2 is the interesting one. At 50% and 80% load, raising the threshold only saves doorbells until about 176; after that the held descriptors starve the NIC during a train and drops appear. At 95% load the curve has two sides: with a threshold of 16 or less, the doorbells themselves eat the CPU headroom (the PMD is 100% busy) and about 4.8% of packets are dropped; around 64 to 128 there are no drops; at 192 and above drops come back.</p>
 
     <div class="callout tip"><div class="callout-title">Tip: what the real PMDs allow</div><p>The model's best value at 80% load is 168 (exercise 2). A real driver would not accept it on a 256-entry ring: <code>ice</code> needs <code>nb_desc &gt; 2 * rx_free_thresh</code>, and the vector paths need <code>nb_desc % rx_free_thresh == 0</code> and <code>rx_free_thresh &ge; 32</code> (<code>ci_rxq_vec_capable()</code> in <code>drivers/net/intel/common/rx.h</code>). On a 256-entry ring that leaves 32 or 64. Defaults of 32 to 64 are common for this reason.</p></div>
 
@@ -511,7 +524,7 @@ Part 2: deterministic model (ring=256, burst=32, 50 ns/pkt, 150 ns/doorbell, tra
         </tbody>
       </table>
     </div>
-    <p>The catch: none of the software PMDs built here implements <code>rx_descriptor_status</code>. In the 26.11 tree only <code>net_vhost</code> implements <code>rx_queue_count</code> and <code>tx_done_cleanup</code> (ch24 runs it). The features table says 26 hardware PMDs claim "Descriptor status". That is why <code>net_toy</code> in section 10 implements all four, so you can see both the driver side and the application side.</p>
+    <p>The catch: none of the software PMDs built here implements <code>rx_descriptor_status</code>. Of the PMDs built on this machine, only <code>net_vhost</code> implements <code>rx_queue_count</code> and <code>tx_done_cleanup</code> (ch24 runs it); most hardware PMDs (ice, i40e, ixgbe, mlx5, ...) implement all four. The features table says 26 hardware PMDs claim "Descriptor status". That is why <code>net_toy</code> in section 10 implements all four, so you can see both the driver side and the application side.</p>
     <div class="callout pitfall"><div class="callout-title">Pitfall: rx_queue_count "works" on PMDs that do not support it</div><p>The header documents <code>-ENOTSUP</code>, but when a PMD leaves <code>rx_queue_count</code> NULL, ethdev installs <code>rte_eth_queue_count_dummy()</code> (<code>lib/ethdev/ethdev_driver.c</code>), which returns <strong>0</strong>. <code>knobs_probe</code> shows exactly that on net_null, net_tap and net_ring. A load-adaptive loop that trusts this value will believe the queue is always empty. Check the "Descriptor status" feature of the PMD, or check <code>rte_eth_rx_descriptor_status()</code>, whose dummy does return <code>-ENOTSUP</code>.</p></div>
 
     <!-- ============================================================ -->
@@ -570,7 +583,7 @@ Part 2: deterministic model (ring=256, burst=32, 50 ns/pkt, 150 ns/doorbell, tra
     <ul>
       <li><code>struct rte_eth_dev</code>: one per port in the per-process array <code>rte_eth_devices[]</code>. It starts with the fast-path pointers (<code>rx_pkt_burst</code>, <code>tx_pkt_burst</code>, <code>tx_pkt_prepare</code>, <code>rx_queue_count</code>, <code>rx_descriptor_status</code>, <code>tx_queue_count</code>, <code>tx_descriptor_status</code>, the recycle hooks), then <code>data</code>, <code>dev_ops</code>, <code>device</code>, <code>intr_handle</code> and the callback lists.</li>
       <li><code>struct rte_eth_dev_data</code>: the part shared between primary and secondary processes (it lives in a memzone): name, port id, queue arrays, MAC addresses, MTU, link, <code>dev_conf</code>, <code>dev_private</code>, flags.</li>
-      <li><code>struct eth_dev_ops</code>: about 150 control-path callbacks. Anything left NULL makes the public API return <code>-ENOTSUP</code>.</li>
+      <li><code>struct eth_dev_ops</code>: about 120 control-path callbacks. Anything left NULL makes the public API return <code>-ENOTSUP</code>.</li>
     </ul>
 
     <figure class="diagram">
@@ -681,8 +694,8 @@ my_pmd: my_pmd.c
 
     <h3 id="toy-probe">Registration and probe</h3>
     <div class="code-block">
-  <div class="code-head"><span class="file">code/my_pmd.c &middot; lines 710-718 &middot; registration</span><span class="lang">C</span></div>
-<pre data-lines data-start="710" data-hl="711-712,717-718"><code class="language-c">static struct rte_vdev_driver toy_drv = {
+  <div class="code-head"><span class="file">code/my_pmd.c &middot; lines 720-728 &middot; registration</span><span class="lang">C</span></div>
+<pre data-lines data-start="720" data-hl="721-722,727-728"><code class="language-c">static struct rte_vdev_driver toy_drv = {
 	.probe = toy_probe,
 	.remove = toy_remove,
 };
@@ -690,12 +703,12 @@ my_pmd: my_pmd.c
 /* A constructor (runs before main) adds toy_drv to the vdev bus' driver
  * list under the name "net_toy"; --vdev=net_toy0 then matches it. */
 RTE_PMD_REGISTER_VDEV(net_toy, toy_drv);
-RTE_PMD_REGISTER_PARAM_STRING(net_toy, "pattern=&lt;0-255&gt; rate=&lt;int&gt;");</code></pre>
+RTE_PMD_REGISTER_PARAM_STRING(net_toy, "pattern=&lt;0-255&gt; rate=&lt;1-65535&gt;");</code></pre>
 </div>
     <p><code>RTE_PMD_REGISTER_VDEV</code> expands to a constructor (<code>RTE_INIT</code>) that sets the driver name to <code>"net_toy"</code> and calls <code>rte_vdev_register()</code> before <code>main()</code> runs. During <code>rte_eal_init()</code> the vdev bus matches <code>--vdev=net_toy0,...</code> by prefix against registered driver names and calls <code>toy_probe()</code>:</p>
     <div class="code-block">
-  <div class="code-head"><span class="file">code/my_pmd.c &middot; lines 635-695 &middot; toy_probe()</span><span class="lang">C</span></div>
-<pre data-lines data-start="635" data-hl="637-638,647,661,683-688,692"><code class="language-c">toy_probe(struct rte_vdev_device *vdev)
+  <div class="code-head"><span class="file">code/my_pmd.c &middot; lines 645-705 &middot; toy_probe()</span><span class="lang">C</span></div>
+<pre data-lines data-start="645" data-hl="647-648,657,671,693-698,702"><code class="language-c">toy_probe(struct rte_vdev_device *vdev)
 {
 	const char *name = rte_vdev_device_name(vdev);   /* "net_toy0" */
 	const char *args = rte_vdev_device_args(vdev);   /* "pattern=0xab" */
@@ -712,7 +725,7 @@ RTE_PMD_REGISTER_PARAM_STRING(net_toy, "pattern=&lt;0-255&gt; rate=&lt;int&gt;")
 			return -EINVAL;           /* unknown key or bad syntax */
 		if (rte_kvargs_process(kv, TOY_ARG_PATTERN, toy_parse_u16, &amp;pattern) &lt; 0 ||
 		    rte_kvargs_process(kv, TOY_ARG_RATE, toy_parse_u16, &amp;rate) &lt; 0 ||
-		    pattern &gt; 0xff) {
+		    pattern &gt; 0xff || rate == 0) {   /* rate=0: NIC never delivers */
 			rte_kvargs_free(kv);
 			return -EINVAL;
 		}
@@ -846,8 +859,8 @@ toy_rx_descriptor_status(void *queue, uint16_t offset)
         <button class="tab-btn" data-tab="t-full">full my_pmd.c</button>
       </div>
       <div class="tab-panel" data-tab="t-ops"><div class="code-block">
-  <div class="code-head"><span class="file">code/my_pmd.c &middot; lines 597-618</span><span class="lang">C</span></div>
-<pre data-lines data-start="597"><code class="language-c">static const struct eth_dev_ops toy_ops = {
+  <div class="code-head"><span class="file">code/my_pmd.c &middot; lines 607-628</span><span class="lang">C</span></div>
+<pre data-lines data-start="607"><code class="language-c">static const struct eth_dev_ops toy_ops = {
 	.dev_configure     = toy_dev_configure,
 	.dev_start         = toy_dev_start,
 	.dev_stop          = toy_dev_stop,
@@ -929,7 +942,7 @@ toy_tx_burst(void *queue, struct rte_mbuf **pkts, uint16_t nb_pkts)
 	return n;   /* the caller still owns pkts[n..nb_pkts-1] */</code></pre>
 </div></div>
       <div class="tab-panel" data-tab="t-start"><div class="code-block">
-  <div class="code-head"><span class="file">code/my_pmd.c &middot; lines 328-371</span><span class="lang">C</span></div>
+  <div class="code-head"><span class="file">code/my_pmd.c &middot; lines 328-381</span><span class="lang">C</span></div>
 <pre data-lines data-start="328"><code class="language-c">toy_dev_start(struct rte_eth_dev *dev)
 {
 	for (uint16_t qi = 0; qi &lt; dev-&gt;data-&gt;nb_rx_queues; qi++) {
@@ -937,8 +950,18 @@ toy_tx_burst(void *queue, struct rte_mbuf **pkts, uint16_t nb_pkts)
 		/* arm every descriptor with an empty buffer (like
 		 * ci_rxq/ice_alloc_rx_queue_mbufs), then write the tail */
 		if (rte_mempool_get_bulk(q-&gt;mp, (void **)q-&gt;sw_ring,
-					 q-&gt;nb_desc) != 0)
+					 q-&gt;nb_desc) != 0) {
+			/* undo: give back the buffers armed for queues
+			 * 0..qi-1, so a failed start leaks nothing */
+			while (qi-- &gt; 0) {
+				struct toy_rxq *p = dev-&gt;data-&gt;rx_queues[qi];
+				rte_mempool_put_bulk(p-&gt;mp, (void **)p-&gt;sw_ring,
+						     p-&gt;nb_desc);
+				dev-&gt;data-&gt;rx_queue_state[qi] =
+					RTE_ETH_QUEUE_STATE_STOPPED;
+			}
 			return -ENOMEM;
+		}
 		memset(q-&gt;ring, 0, q-&gt;nb_desc * sizeof(*q-&gt;ring));
 		q-&gt;rx_tail = q-&gt;nic_head = q-&gt;nb_hold = 0;
 		q-&gt;tail_reg = q-&gt;nb_desc - 1;
@@ -1309,8 +1332,18 @@ toy_dev_start(struct rte_eth_dev *dev)
 		/* arm every descriptor with an empty buffer (like
 		 * ci_rxq/ice_alloc_rx_queue_mbufs), then write the tail */
 		if (rte_mempool_get_bulk(q-&gt;mp, (void **)q-&gt;sw_ring,
-					 q-&gt;nb_desc) != 0)
+					 q-&gt;nb_desc) != 0) {
+			/* undo: give back the buffers armed for queues
+			 * 0..qi-1, so a failed start leaks nothing */
+			while (qi-- &gt; 0) {
+				struct toy_rxq *p = dev-&gt;data-&gt;rx_queues[qi];
+				rte_mempool_put_bulk(p-&gt;mp, (void **)p-&gt;sw_ring,
+						     p-&gt;nb_desc);
+				dev-&gt;data-&gt;rx_queue_state[qi] =
+					RTE_ETH_QUEUE_STATE_STOPPED;
+			}
 			return -ENOMEM;
+		}
 		memset(q-&gt;ring, 0, q-&gt;nb_desc * sizeof(*q-&gt;ring));
 		q-&gt;rx_tail = q-&gt;nic_head = q-&gt;nb_hold = 0;
 		q-&gt;tail_reg = q-&gt;nb_desc - 1;
@@ -1626,7 +1659,7 @@ toy_probe(struct rte_vdev_device *vdev)
 			return -EINVAL;           /* unknown key or bad syntax */
 		if (rte_kvargs_process(kv, TOY_ARG_PATTERN, toy_parse_u16, &amp;pattern) &lt; 0 ||
 		    rte_kvargs_process(kv, TOY_ARG_RATE, toy_parse_u16, &amp;rate) &lt; 0 ||
-		    pattern &gt; 0xff) {
+		    pattern &gt; 0xff || rate == 0) {   /* rate=0: NIC never delivers */
 			rte_kvargs_free(kv);
 			return -EINVAL;
 		}
@@ -1692,7 +1725,7 @@ static struct rte_vdev_driver toy_drv = {
 /* A constructor (runs before main) adds toy_drv to the vdev bus' driver
  * list under the name "net_toy"; --vdev=net_toy0 then matches it. */
 RTE_PMD_REGISTER_VDEV(net_toy, toy_drv);
-RTE_PMD_REGISTER_PARAM_STRING(net_toy, "pattern=&lt;0-255&gt; rate=&lt;int&gt;");
+RTE_PMD_REGISTER_PARAM_STRING(net_toy, "pattern=&lt;0-255&gt; rate=&lt;1-65535&gt;");
 
 /* ===================================================================
  *                      THE APPLICATION (uses only rte_ethdev.h)
@@ -1832,7 +1865,7 @@ main(int argc, char **argv)
 
 	/* --- phase C: transmit, watch RS/DD and lazy cleanup ---------- */
 	held = 0;
-	while (held &lt; 60)
+	for (int polls = 0; held &lt; 60 &amp;&amp; polls &lt; 1000; polls++)  /* bounded */
 		held += rte_eth_rx_burst(port, 0, pkts + held, 60 - held);
 	printf("\nphase C: tx_burst %u packets, 5 per call (tx ring 64, "
 	       "tx_rs_thresh=8, tx_free_thresh=16)\n", held);
@@ -1966,9 +1999,9 @@ no net_toy0: pass --vdev=net_toy0
   <div class="term-bar"><span class="title">code/expected_output.txt (section 4)</span></div>
 <pre><span class="dim">########## 4. is net_toy visible to dpdk-pmdinfo.py?</span>
 <span class="prompt">$ </span><span class="cmd">nm my_pmd | grep -E 'this_pmd_namenet_(toy|null)|net_toy_param'</span>
-00000000003aba30 R __net_toy_param_string_export
-00000000003aeb40 R this_pmd_namenet_null
-00000000003aba50 R this_pmd_namenet_toy
+00000000003aca30 R __net_toy_param_string_export
+00000000003afb40 R this_pmd_namenet_null
+00000000003aca50 R this_pmd_namenet_toy
 <span class="prompt">$ </span><span class="cmd">dpdk-pmdinfo.py my_pmd | (names only)</span>
 23 PMDs: baseband_null compress_zlib crypto_null crypto_openssl crypto_scheduler dma_skeleton event_skeleton event_skeleton_pci event_sw net_af_packet net_af_xdp net_bonding net_failsafe net_memif net_null net_pcap net_ring net_tap net_tun net_vhost net_virtio net_virtio_user rawdev_skeleton</pre>
 </div>
@@ -2002,46 +2035,49 @@ no net_toy0: pass --vdev=net_toy0
       <div class="scroll-x">
       <svg viewBox="0 0 760 330" role="img" aria-labelledby="f-vfio-t">
         <title id="f-vfio-t">Three DMA paths: VFIO with IOMMU translating IOVA to physical addresses for group mode and cdev mode, and UIO with the device using physical addresses directly</title>
-        <text class="svg-label bold" x="10" y="20">VFIO group mode</text>
-        <rect class="svg-box c1" x="10" y="30" width="150" height="56"/>
-        <text class="svg-label center small" x="85" y="50">DPDK process</text>
-        <text class="svg-label center small mono" x="85" y="70">/dev/vfio/vfio + /dev/vfio/N</text>
-        <text class="svg-label bold" x="10" y="118">VFIO cdev mode (26.11, IOMMUFD)</text>
-        <rect class="svg-box c1" x="10" y="128" width="150" height="56"/>
-        <text class="svg-label center small" x="85" y="148">DPDK process</text>
-        <text class="svg-label center small mono" x="85" y="168">/dev/vfio/devices/vfioX</text>
-        <text class="svg-label center small mono" x="85" y="200">+ /dev/iommu</text>
-        <rect class="svg-box c6" x="220" y="40" width="150" height="140"/>
-        <text class="svg-label center bold" x="295" y="70">kernel vfio</text>
-        <text class="svg-label center small" x="295" y="92">maps BARs,</text>
-        <text class="svg-label center small" x="295" y="108">programs IOMMU</text>
-        <text class="svg-label center small" x="295" y="124">(DMA map of</text>
-        <text class="svg-label center small" x="295" y="140">hugepages)</text>
-        <rect class="svg-box c4" x="430" y="40" width="110" height="140"/>
-        <text class="svg-label center bold" x="485" y="100">IOMMU</text>
-        <text class="svg-label center small" x="485" y="120">IOVA &#8594; PA</text>
-        <text class="svg-label center small" x="485" y="136">+ permission</text>
+        <text class="svg-label bold" x="10" y="18">VFIO group mode</text>
+        <rect class="svg-box c1" x="10" y="26" width="200" height="72"/>
+        <text class="svg-label center small" x="110" y="44">DPDK process</text>
+        <text class="svg-label center small mono" x="110" y="64">/dev/vfio/vfio</text>
+        <text class="svg-label center small mono" x="110" y="84">+ /dev/vfio/N</text>
+        <text class="svg-label bold" x="10" y="122">VFIO cdev mode (IOMMUFD)</text>
+        <rect class="svg-box c1" x="10" y="130" width="200" height="72"/>
+        <text class="svg-label center small" x="110" y="148">DPDK process</text>
+        <text class="svg-label center small mono" x="110" y="168">/dev/vfio/devices/vfioX</text>
+        <text class="svg-label center small mono" x="110" y="188">+ /dev/iommu</text>
+        <rect class="svg-box c6" x="250" y="40" width="140" height="150"/>
+        <text class="svg-label center bold" x="320" y="72">kernel vfio</text>
+        <text class="svg-label center small" x="320" y="96">maps BARs,</text>
+        <text class="svg-label center small" x="320" y="112">programs IOMMU</text>
+        <text class="svg-label center small" x="320" y="128">(DMA map of</text>
+        <text class="svg-label center small" x="320" y="144">hugepages)</text>
+        <rect class="svg-box c4" x="440" y="40" width="110" height="140"/>
+        <text class="svg-label center bold" x="495" y="100">IOMMU</text>
+        <text class="svg-label center small" x="495" y="120">IOVA &#8594; PA</text>
+        <text class="svg-label center small" x="495" y="136">+ permission</text>
         <rect class="svg-box c4" x="600" y="40" width="150" height="56"/>
         <text class="svg-label center bold" x="675" y="64">NIC (PF or VF)</text>
         <text class="svg-label center small" x="675" y="82">DMA with IOVA</text>
         <rect class="svg-box c2" x="600" y="124" width="150" height="56"/>
         <text class="svg-label center bold" x="675" y="148">RAM</text>
         <text class="svg-label center small" x="675" y="166">hugepages</text>
-        <path class="svg-arrow c1" d="M160,58 L218,90"/>
-        <path class="svg-arrow c1" d="M160,156 L218,130"/>
-        <path class="svg-arrow c6" d="M370,110 L428,110"/>
-        <path class="svg-arrow c4" d="M600,68 L542,90"/>
-        <path class="svg-arrow c4" d="M542,130 L598,150"/>
+        <path class="svg-arrow c1" d="M210,62 L248,92"/>
+        <path class="svg-arrow c1" d="M210,166 L248,140"/>
+        <path class="svg-arrow c6" d="M390,112 L438,112"/>
+        <path class="svg-arrow c4" d="M600,68 L552,90"/>
+        <path class="svg-arrow c4" d="M552,130 L598,150"/>
 
         <text class="svg-label bold" x="10" y="236">UIO (igb_uio, uio_pci_generic) or VFIO no-IOMMU</text>
-        <rect class="svg-box c1" x="10" y="248" width="150" height="56"/>
-        <text class="svg-label center small" x="85" y="270">DPDK process</text>
-        <text class="svg-label center small mono" x="85" y="290">/dev/uioN, IOVA = PA</text>
-        <rect class="svg-box c4" x="600" y="248" width="150" height="56"/>
-        <text class="svg-label center bold" x="675" y="270">NIC</text>
-        <text class="svg-label center small" x="675" y="288">DMA with PA</text>
-        <path class="svg-arrow c4 dashed" d="M600,286 L310,286 L310,212 L598,170"/>
-        <text class="svg-label small" x="330" y="306">no translation, no protection: the device can write anywhere</text>
+        <rect class="svg-box c1" x="10" y="246" width="200" height="72"/>
+        <text class="svg-label center small" x="110" y="264">DPDK process</text>
+        <text class="svg-label center small mono" x="110" y="284">/dev/uioN</text>
+        <text class="svg-label center small mono" x="110" y="304">IOVA = PA</text>
+        <rect class="svg-box c4" x="600" y="254" width="150" height="56"/>
+        <text class="svg-label center bold" x="675" y="276">NIC</text>
+        <text class="svg-label center small" x="675" y="294">DMA with PA</text>
+        <path class="svg-arrow c4 dashed" d="M600,282 L578,282 L578,206 L640,206 L640,184"/>
+        <text class="svg-label small" x="565" y="262" text-anchor="end">no translation, no protection:</text>
+        <text class="svg-label small" x="565" y="278" text-anchor="end">the device can write anywhere</text>
       </svg>
       </div>
       <figcaption><span class="fig-num"></span>With an IOMMU, the device can only reach memory the process mapped for DMA. UIO and VFIO's no-IOMMU mode give the device raw physical addresses, so a bad descriptor (or a compromised process) can corrupt any memory.</figcaption>

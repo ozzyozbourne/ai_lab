@@ -22,6 +22,10 @@
  *          in a defer queue until the reader reports quiescent.
  *   sync : RTE_LPM_QSBR_MODE_SYNC: delete blocks until the reader is
  *          quiescent (rte_rcu_qsbr_synchronize).
+ *   fib-dq : the same workload on an rte_fib (DIR24_8, 4 tbl8 groups) with
+ *          rte_fib_rcu_qsbr_add(), RTE_FIB_QSBR_MODE_DQ; the reader calls
+ *          the real rte_fib_lookup_bulk(). rte_fib_rcu_qsbr_add() is an
+ *          experimental API in 26.11, hence -DALLOW_EXPERIMENTAL_API.
  *
  * Run: ./route_update_rcu -l 0-1 --no-pci --no-huge -m 256 --file-prefix=ch18-rcu -- dq
  */
@@ -35,6 +39,8 @@
 #include <rte_launch.h>
 #include <rte_ip.h>
 #include <rte_lpm.h>
+#include <rte_fib.h>
+#include <rte_errno.h>
 #include <rte_rcu_qsbr.h>
 #include <rte_malloc.h>
 #include <rte_cycles.h>
@@ -51,6 +57,7 @@ static struct rte_lpm *lpm;
 static struct rte_rcu_qsbr *qsv;          /* NULL in mode "none" */
 static RTE_ATOMIC(int) stop;
 static int real_lookup;                   /* mode "none-real": rte_lpm_lookup() */
+static struct rte_fib *fib;              /* mode "fib-dq" only */
 
 struct reader_stats { uint64_t lookups, ok24, ok25, wrong, miss; };
 static struct reader_stats rs;
@@ -84,8 +91,15 @@ static int reader(void *arg __rte_unused)
 			uint32_t k = rte_rand() % NB_K, nh;
 			uint32_t ip = RTE_IPV4(10, 0, k, 128 + rte_rand() % 128);
 			rs.lookups++;
-			int r = real_lookup ? rte_lpm_lookup(lpm, ip, &nh)
-					    : slow_lookup(ip, &nh);
+			int r;
+			if (fib != NULL) {
+				uint64_t nh64;   /* default_nh 0 = no route */
+				rte_fib_lookup_bulk(fib, &ip, &nh64, 1);
+				nh = (uint32_t)nh64;
+				r = nh64 == 0 ? -ENOENT : 0;
+			} else
+				r = real_lookup ? rte_lpm_lookup(lpm, ip, &nh)
+						: slow_lookup(ip, &nh);
 			if (r != 0)
 				rs.miss++;                    /* the /24 always exists! */
 			else if (nh == 1000 + k)
@@ -123,10 +137,35 @@ int main(int argc, char **argv)
 		rte_lpm_add(lpm, RTE_IPV4(10, 0, k, 0), 24, 1000 + k);
 
 	real_lookup = strcmp(mode, "none-real") == 0;
-	if (strncmp(mode, "none", 4) != 0) {
+	if (strcmp(mode, "fib-dq") == 0) {
+		/* same routes in a FIB: 4-byte next hops, 4 tbl8 groups */
+		struct rte_fib_conf fc = { .type = RTE_FIB_DIR24_8, .default_nh = 0,
+			.max_routes = 256,
+			.dir24_8 = { .nh_sz = RTE_FIB_DIR24_8_4B, .num_tbl8 = 4 } };
+		fib = rte_fib_create("ch18_rcu_fib", SOCKET_ID_ANY, &fc);
+		if (fib == NULL)
+			rte_exit(EXIT_FAILURE, "rte_fib_create: %s\n", rte_strerror(rte_errno));
+		for (uint32_t k = 0; k < NB_K; k++)
+			rte_fib_add(fib, RTE_IPV4(10, 0, k, 0), 24, 1000 + k);
+		size_t sz = rte_rcu_qsbr_get_memsize(1);
+		qsv = rte_zmalloc("ch18_qsbr", sz, RTE_CACHE_LINE_SIZE);
+		if (qsv == NULL)
+			rte_exit(EXIT_FAILURE, "rte_zmalloc(qsbr) failed\n");
+		rte_rcu_qsbr_init(qsv, 1);
+		struct rte_fib_rcu_config frc = {
+			.v = qsv,
+			.mode = RTE_FIB_QSBR_MODE_DQ,
+			/* dq_size, reclaim_thd, reclaim_max: 0 = library defaults */
+		};
+		ret = rte_fib_rcu_qsbr_add(fib, &frc);   /* experimental API */
+		if (ret != 0)
+			rte_exit(EXIT_FAILURE, "rte_fib_rcu_qsbr_add: %s\n", rte_strerror(-ret));
+	} else if (strncmp(mode, "none", 4) != 0) {
 		/* one reader thread -> QSBR variable sized for 1 thread */
 		size_t sz = rte_rcu_qsbr_get_memsize(1);
 		qsv = rte_zmalloc("ch18_qsbr", sz, RTE_CACHE_LINE_SIZE);
+		if (qsv == NULL)
+			rte_exit(EXIT_FAILURE, "rte_zmalloc(qsbr) failed\n");
 		rte_rcu_qsbr_init(qsv, 1);
 		struct rte_lpm_rcu_config rc = {
 			.v = qsv,
@@ -137,7 +176,10 @@ int main(int argc, char **argv)
 		if (rte_lpm_rcu_qsbr_add(lpm, &rc) != 0)
 			rte_exit(EXIT_FAILURE, "rte_lpm_rcu_qsbr_add failed\n");
 	}
-	if (real_lookup)
+	if (fib != NULL)
+		printf("mode=%s: rte_fib DIR24_8, 4 tbl8 groups, %d /24 routes, reader uses "
+		       "rte_fib_lookup_bulk(), %d s\n", mode, NB_K, RUN_SEC);
+	else if (real_lookup)
 		printf("mode=%s: 4 tbl8 groups, %d /24 routes, reader uses rte_lpm_lookup(), %d s\n",
 		       mode, NB_K, RUN_SEC);
 	else
@@ -152,13 +194,16 @@ int main(int argc, char **argv)
 	uint64_t t0 = rte_rdtsc();
 	while (rte_get_timer_cycles() < end) {
 		uint32_t kk = k++ % NB_K;
-		int r = rte_lpm_add(lpm, RTE_IPV4(10, 0, kk, 128), 25, 2000 + kk);
+		int r = fib != NULL ?
+			rte_fib_add(fib, RTE_IPV4(10, 0, kk, 128), 25, 2000 + kk) :
+			rte_lpm_add(lpm, RTE_IPV4(10, 0, kk, 128), 25, 2000 + kk);
 		if (r == -ENOSPC) {        /* all groups busy or waiting for readers */
 			enospc++;
 			continue;
 		}
 		adds++;
-		if (rte_lpm_delete(lpm, RTE_IPV4(10, 0, kk, 128), 25) == 0)
+		if ((fib != NULL ? rte_fib_delete(fib, RTE_IPV4(10, 0, kk, 128), 25) :
+				   rte_lpm_delete(lpm, RTE_IPV4(10, 0, kk, 128), 25)) == 0)
 			dels++;
 	}
 	uint64_t wcyc = rte_rdtsc() - t0;
@@ -174,6 +219,7 @@ int main(int argc, char **argv)
 		: "readers saw a recycled tbl8 group");
 
 	rte_lpm_free(lpm);
+	rte_fib_free(fib);      /* NULL-safe */
 	rte_free(qsv);
 	rte_eal_cleanup();
 	return 0;

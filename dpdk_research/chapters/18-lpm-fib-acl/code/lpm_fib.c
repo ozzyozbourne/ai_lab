@@ -192,12 +192,16 @@ static void memory_table(void)
 	struct rte_lpm_config lc = { .max_rules = 1024, .number_tbl8s = 256 };
 	b = heap_used();
 	struct rte_lpm *l = rte_lpm_create("m_lpm", SOCKET_ID_ANY, &lc);
+	if (l == NULL)
+		rte_exit(EXIT_FAILURE, "rte_lpm_create(m_lpm): %s\n", rte_strerror(rte_errno));
 	printf("  %-44s %8.1f MiB\n", "LPM  (1024 rules, 256 tbl8 groups)",
 	       (heap_used() - b) / 1048576.0);
 	rte_lpm_free(l);
 	lc.number_tbl8s = 65536;
 	b = heap_used();
 	l = rte_lpm_create("m_lpm", SOCKET_ID_ANY, &lc);
+	if (l == NULL)
+		rte_exit(EXIT_FAILURE, "rte_lpm_create(m_lpm, 65536 tbl8): %s\n", rte_strerror(rte_errno));
 	printf("  %-44s %8.1f MiB\n", "LPM  (1024 rules, 65536 tbl8 groups)",
 	       (heap_used() - b) / 1048576.0);
 	rte_lpm_free(l);
@@ -217,6 +221,8 @@ static void memory_table(void)
 			b = heap_used();
 			f = rte_fib_create("m_fib", SOCKET_ID_ANY, &fc);
 		}
+		if (f == NULL)
+			rte_exit(EXIT_FAILURE, "rte_fib_create(m_fib): %s\n", rte_strerror(rte_errno));
 		snprintf(name, sizeof(name), "FIB  DIR24_8 nh_sz=%dB (%u tbl8)", 1 << sz,
 			 fc.dir24_8.num_tbl8);
 		printf("  %-44s %8.1f MiB\n", name, (heap_used() - b) / 1048576.0);
@@ -226,6 +232,8 @@ static void memory_table(void)
 	struct rte_lpm6_config l6c = { .max_rules = 1024, .number_tbl8s = 1 << 16 };
 	b = heap_used();
 	struct rte_lpm6 *l6 = rte_lpm6_create("m_lpm6", SOCKET_ID_ANY, &l6c);
+	if (l6 == NULL)
+		rte_exit(EXIT_FAILURE, "rte_lpm6_create(m_lpm6): %s\n", rte_strerror(rte_errno));
 	printf("  %-44s %8.1f MiB\n", "LPM6 (1024 rules, 65536 tbl8 groups)",
 	       (heap_used() - b) / 1048576.0);
 	rte_lpm6_free(l6);
@@ -234,6 +242,8 @@ static void memory_table(void)
 		.trie = { .nh_sz = RTE_FIB6_TRIE_4B, .num_tbl8 = 1 << 15 } };
 	b = heap_used();
 	struct rte_fib6 *f6 = rte_fib6_create("m_fib6", SOCKET_ID_ANY, &f6c);
+	if (f6 == NULL)
+		rte_exit(EXIT_FAILURE, "rte_fib6_create(m_fib6): %s\n", rte_strerror(rte_errno));
 	printf("  %-44s %8.1f MiB\n", "FIB6 TRIE 4B (32768 tbl8)",
 	       (heap_used() - b) / 1048576.0);
 	rte_fib6_free(f6);
@@ -241,6 +251,8 @@ static void memory_table(void)
 	struct rte_rib_conf rc = { .ext_sz = 0, .max_nodes = 4096 };
 	b = heap_used();
 	struct rte_rib *r = rte_rib_create("m_rib", SOCKET_ID_ANY, &rc);
+	if (r == NULL)
+		rte_exit(EXIT_FAILURE, "rte_rib_create(m_rib): %s\n", rte_strerror(rte_errno));
 	printf("  %-44s %8.1f MiB\n", "RIB  (4096 nodes)", (heap_used() - b) / 1048576.0);
 	rte_rib_free(r);
 }
@@ -250,6 +262,8 @@ static void lpm6_demo(void)
 {
 	struct rte_lpm6_config c = { .max_rules = 16, .number_tbl8s = 64 };
 	struct rte_lpm6 *l6 = rte_lpm6_create("demo6", SOCKET_ID_ANY, &c);
+	if (l6 == NULL)
+		rte_exit(EXIT_FAILURE, "rte_lpm6_create(demo6): %s\n", rte_strerror(rte_errno));
 	struct rte_ipv6_addr p48 = RTE_IPV6(0x2001, 0xdb8, 0x18, 0, 0, 0, 0, 0);
 	struct rte_ipv6_addr p64 = RTE_IPV6(0x2001, 0xdb8, 0x18, 0x1, 0, 0, 0, 0);
 	struct rte_ipv6_addr a = RTE_IPV6(0x2001, 0xdb8, 0x18, 0x1, 0, 0, 0, 0x99);
@@ -378,6 +392,8 @@ int main(int argc, char **argv)
 	printf("\n=== 3b. tbl8 groups: a /28 needs one, an LPM with number_tbl8s=1 has one ===\n");
 	struct rte_lpm_config tiny = { .max_rules = 8, .number_tbl8s = 1 };
 	struct rte_lpm *t = rte_lpm_create("tiny", SOCKET_ID_ANY, &tiny);
+	if (t == NULL)
+		rte_exit(EXIT_FAILURE, "rte_lpm_create(tiny): %s\n", rte_strerror(rte_errno));
 	printf("  add 192.0.2.0/28      -> %d\n", rte_lpm_add(t, RTE_IPV4(192, 0, 2, 0), 28, 1));
 	printf("  add 192.0.2.16/28     -> %d (same /24: same group)\n",
 	       rte_lpm_add(t, RTE_IPV4(192, 0, 2, 16), 28, 2));
@@ -394,6 +410,8 @@ int main(int argc, char **argv)
 	struct rte_fib_conf f1c = { .type = RTE_FIB_DIR24_8, .max_routes = 8,
 		.dir24_8 = { .nh_sz = RTE_FIB_DIR24_8_1B, .num_tbl8 = 16 } };
 	struct rte_fib *f1 = rte_fib_create("tiny_fib", SOCKET_ID_ANY, &f1c);
+	if (f1 == NULL)
+		rte_exit(EXIT_FAILURE, "rte_fib_create(tiny_fib): %s\n", rte_strerror(rte_errno));
 	printf("  FIB 1B: add nh=127 -> %d, add nh=200 -> %d (FIB checks: max nh = 2^(8*nh_sz-1)-1)\n",
 	       rte_fib_add(f1, RTE_IPV4(203, 0, 113, 0), 24, 127),
 	       rte_fib_add(f1, RTE_IPV4(203, 0, 114, 0), 24, 200));

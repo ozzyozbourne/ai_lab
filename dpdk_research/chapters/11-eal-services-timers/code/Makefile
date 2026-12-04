@@ -8,8 +8,11 @@
 
 PKGCONF ?= pkg-config
 
+# The guard is skipped for "make clean", which needs no DPDK.
+ifneq ($(MAKECMDGOALS),clean)
 ifneq ($(shell $(PKGCONF) --exists libdpdk && echo 0),0)
 $(error "no installation of DPDK found (is PKG_CONFIG_PATH set?)")
+endif
 endif
 
 CFLAGS += -O2 -g -Wall -Wextra -D_GNU_SOURCE -DALLOW_EXPERIMENTAL_API $(shell $(PKGCONF) --cflags libdpdk)

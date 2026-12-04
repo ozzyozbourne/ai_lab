@@ -12,6 +12,20 @@ CourseJS.ready(function () {
   function hexBytes(h) { var a = []; for (var i = 0; i + 1 < h.length; i += 2) a.push(parseInt(h.substr(i, 2), 16)); return a; }
   function hx(b) { return (b < 16 ? '0' : '') + b.toString(16); }
   function esc(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+  /* Narrow screens get a different, taller layout instead of a clipped,
+   * horizontally scrolled SVG. isNarrow() looks at the widget's width. */
+  function isNarrow(root) { return root.clientWidth > 0 && root.clientWidth < 560; }
+  function onLayoutChange(root, fn) {
+    var last = isNarrow(root), t = null;
+    window.addEventListener('resize', function () {
+      clearTimeout(t);
+      t = setTimeout(function () { var n = isNarrow(root); if (n !== last) { last = n; fn(n); } }, 150);
+    });
+  }
+  function setView(svg, narrow, wide, small) {
+    svg.setAttribute('viewBox', narrow ? small : wide);
+    svg.classList.toggle('compact', narrow);
+  }
 
   /* ================================================================
    * 1. Order tickets: enqueue / device / dequeue
@@ -36,39 +50,53 @@ CourseJS.ready(function () {
 
     var lcoreBox, devBox, devLbl, devBar, enqPtr, deqPtr, holdTxt, slotEls = [], slotX0 = 130, slotY = 92, slotW;
 
+    /* Wide: lcore | ring | device in one row. Narrow (phones): the device
+     * sits under the ring and the legend is stacked, so nothing is clipped. */
     function build() {
       S.clear(gStatic); S.clear(gSlots); S.clear(gFly);
-      var c = cfg();
+      var c = cfg(), nar = isNarrow(root);
+      setView(svg, nar, '0 0 640 230', '0 0 360 345');
+      slotX0 = nar ? 108 : 130;
       lcoreBox = S.box(gStatic, 8, 70, 90, 60, 'lcore', 'c1');
       holdTxt = S.text(gStatic, 53, 148, 'holds 0', 'svg-label small center');
       S.text(gStatic, 53, 162, '(refused ops)', 'svg-label small center muted');
       var n = c.desc;
-      slotW = Math.min(30, Math.floor(360 / n));
+      slotW = Math.min(30, Math.floor((nar ? 244 : 360) / n));
       slotEls = [];
       S.text(gStatic, slotX0, 64, 'queue pair: ' + n + ' descriptors, usable ' + (n - 1), 'svg-label small');
       for (var i = 0; i < n; i++) {
         slotEls.push(S.rect(gSlots, slotX0 + i * slotW, slotY, slotW - 2, 30, 'svg-slot svg-fade', { rx: 3 }));
       }
-      devBox = S.rect(gStatic, 530, 60, 102, 64, 'svg-box c4');
-      devLbl = S.text(gStatic, 581, 80, 'crypto device', 'svg-label small center bold');
-      S.rect(gStatic, 542, 96, 78, 10, 'svg-slot', { rx: 2 });
-      devBar = S.rect(gStatic, 542, 96, 0, 10, 'svg-fill-c4', { rx: 2 });
-      S.text(gStatic, 581, 118, c.sw ? 'works in enqueue' : 'works later', 'svg-label small center muted');
-      S.arrow(gStatic, 98, 92, 126, 100, 'c3');
-      S.text(gStatic, 112, 84, 'enq', 'svg-label small center');
+      var dx = nar ? 240 : 530, dy = nar ? 176 : 60, dcx = dx + 51;
+      devBox = S.rect(gStatic, dx, dy, 102, 64, 'svg-box c4');
+      devLbl = S.text(gStatic, dcx, dy + 20, 'crypto device', 'svg-label small center bold');
+      S.rect(gStatic, dx + 12, dy + 36, 78, 10, 'svg-slot', { rx: 2 });
+      devBar = S.rect(gStatic, dx + 12, dy + 36, 0, 10, 'svg-fill-c4', { rx: 2 });
+      S.text(gStatic, dcx, dy + 58, c.sw ? 'works in enqueue' : 'works later', 'svg-label small center muted');
+      S.arrow(gStatic, 98, 92, slotX0 - 4, 100, 'c3');
+      if (nar) S.text(gStatic, 53, 62, 'enq ->', 'svg-label small center');
+      else S.text(gStatic, 112, 84, 'enq', 'svg-label small center');
       var endX = slotX0 + n * slotW;
-      S.path(gStatic, 'M' + (endX + 4) + ',107 L526,95', 'svg-line dashed');
-      S.path(gStatic, 'M581,124 C581,200 60,205 53,166', 'svg-arrow c2 dashed');
-      S.text(gStatic, 330, 196, 'dequeue_burst(): finished ops, in order', 'svg-label small center muted');
+      if (nar) {
+        S.path(gStatic, 'M' + (endX - slotW / 2) + ',160 L' + dcx + ',' + (dy - 4), 'svg-line dashed');
+        S.path(gStatic, 'M' + dx + ',' + (dy + 40) + ' C150,' + (dy + 60) + ' 60,215 53,166', 'svg-arrow c2 dashed');
+        S.text(gStatic, 180, 268, 'dequeue_burst(): finished ops, in order', 'svg-label small center muted');
+      } else {
+        S.path(gStatic, 'M' + (endX + 4) + ',107 L526,95', 'svg-line dashed');
+        S.path(gStatic, 'M581,124 C581,200 60,205 53,166', 'svg-arrow c2 dashed');
+        S.text(gStatic, 330, 196, 'dequeue_burst(): finished ops, in order', 'svg-label small center muted');
+      }
       enqPtr = S.text(gStatic, 0, 140, 'enq', 'svg-label small center bold');
       deqPtr = S.text(gStatic, 0, 154, 'deq', 'svg-label small center');
-      S.text(gStatic, 140, 220, 'empty', 'svg-label small');
-      S.rect(gStatic, 128, 211, 10, 10, 'svg-slot', { rx: 2 });
-      S.rect(gStatic, 188, 211, 10, 10, 'svg-fill-c3', { rx: 2 });
-      S.text(gStatic, 200, 220, 'queued (waiting for device)', 'svg-label small');
-      S.rect(gStatic, 368, 211, 10, 10, 'svg-fill-c2', { rx: 2 });
-      S.text(gStatic, 380, 220, 'done (waiting for dequeue)', 'svg-label small');
+      var L = nar ? [[20, 290], [20, 310], [20, 330]] : [[128, 211], [188, 211], [368, 211]];
+      S.rect(gStatic, L[0][0], L[0][1], 10, 10, 'svg-slot', { rx: 2 });
+      S.text(gStatic, L[0][0] + 12, L[0][1] + 9, 'empty', 'svg-label small');
+      S.rect(gStatic, L[1][0], L[1][1], 10, 10, 'svg-fill-c3', { rx: 2 });
+      S.text(gStatic, L[1][0] + 12, L[1][1] + 9, 'queued (waiting for device)', 'svg-label small');
+      S.rect(gStatic, L[2][0], L[2][1], 10, 10, 'svg-fill-c2', { rx: 2 });
+      S.text(gStatic, L[2][0] + 12, L[2][1] + 9, 'done (waiting for dequeue)', 'svg-label small');
     }
+    onLayoutChange(root, function () { if (anim) anim.reset(); });
 
     function slotState(i) { return st.ring[i]; }
     function paint() {
@@ -177,51 +205,65 @@ CourseJS.ready(function () {
     if (!root) return;
     var svg = root.querySelector('svg');
     var ct = hexBytes(BYTES.cbc_ct || ''), mac = hexBytes(BYTES.cbc_mac || ''), pt = BYTES.cbc_pt || '';
-    var LEN = 84, PER = 42, CW = 14, X0 = 26, Y = [150, 222];
-    var selOp = 0, cells = [], over = [];
+    var LEN = 84, selOp = 0, cells = [], over = [], opCards = [];
     var ivs = ['IVIVIVIVIVIVIVIV', 'per-packet IV #1', 'per-packet IV #2'];
 
-    // session card
-    var sess = S.group(svg);
-    S.rect(sess, 8, 8, 240, 96, 'svg-box c5');
-    S.text(sess, 128, 24, 'session (one per SA / flow)', 'svg-label small center bold');
-    ['CIPHER AES-128-CBC encrypt', '-> AUTH HMAC-SHA1 generate, 20 B', 'AES key schedule: 11 round keys',
-     'HMAC ipad/opad state precomputed'].forEach(function (t, i) { S.text(sess, 18, 44 + i * 15, t, 'svg-label small'); });
-    var opCards = [], links = [];
-    for (var k = 0; k < 3; k++) {
-      var x = 290 + k * 116;
-      links.push(S.path(svg, 'M' + (x + 52) + ',104 Q' + ((x + 52 + 200) / 2) + ',124 200,104', 'svg-arrow c5 dashed'));
-      var g = S.group(svg, 'svg-hot');
-      g.rect = S.rect(g, x, 8, 104, 96, 'svg-box c3');
-      S.text(g, x + 52, 24, 'op ' + k, 'svg-label small center bold');
-      S.text(g, x + 8, 42, 'session -> same', 'svg-label small');
-      S.text(g, x + 8, 57, 'IV: its own (#' + k + ')', 'svg-label small');
-      S.text(g, x + 8, 72, 'm_src: mbuf ' + k, 'svg-label small');
-      S.text(g, x + 8, 87, 'ranges: sliders', 'svg-label small muted');
-      g.setAttribute('tabindex', '0');
-      g.setAttribute('role', 'button');
-      (function (kk) {
-        g.addEventListener('click', function () { selOp = kk; draw(); });
-        g.addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); selOp = kk; draw(); } });
-      })(k);
-      opCards.push(g);
-    }
-    S.text(svg, 8, 126, 'mbuf bytes of the selected op (2 rows of 42)', 'svg-label small bold');
-    for (var r = 0; r < 2; r++) {
-      for (var i = 0; i < PER; i++) {
-        var idx = r * PER + i;
-        var c = S.rect(svg, X0 + i * CW, Y[r], CW - 1, 22, 'cell cov-none', { rx: 1, 'data-i': idx });
-        var o = S.rect(svg, X0 + i * CW, Y[r] + 14, CW - 1, 8, 'cov-a', { rx: 0, 'pointer-events': 'none' });
-        cells.push(c); over.push(o);
-        if (i % 8 === 0) S.text(svg, X0 + i * CW + 2, Y[r] - 4, String(idx), 'svg-label small muted');
+    /* Wide: session card and three op cards in one row, 2 rows of 42 bytes.
+     * Narrow (phones): op cards under the session card, 4 rows of 21 bytes. */
+    function build() {
+      var nar = isNarrow(root);
+      S.clear(svg);
+      setView(svg, nar, '0 0 640 300', '0 0 360 500');
+      var PER = nar ? 21 : 42, CW = nar ? 16 : 14, X0 = nar ? 10 : 26;
+      var ROWS = LEN / PER, Y = [], y0 = nar ? 272 : 150, dy = nar ? 48 : 72;
+      for (var r0 = 0; r0 < ROWS; r0++) Y.push(y0 + r0 * dy);
+      cells = []; over = []; opCards = [];
+
+      // session card
+      var sess = S.group(svg), sw = nar ? 344 : 240;
+      S.rect(sess, 8, 8, sw, 96, 'svg-box c5');
+      S.text(sess, 8 + sw / 2, 24, 'session (one per SA / flow)', 'svg-label small center bold');
+      ['CIPHER AES-128-CBC encrypt', '-> AUTH HMAC-SHA1 generate, 20 B', 'AES key schedule: 11 round keys',
+       'HMAC ipad/opad state precomputed'].forEach(function (t, i) { S.text(sess, 18, 44 + i * 15, t, 'svg-label small'); });
+      for (var k = 0; k < 3; k++) {
+        var x = nar ? 8 + k * 120 : 290 + k * 116, oy = nar ? 136 : 8, ow = nar ? 104 : 104;
+        if (nar) S.path(svg, 'M' + (x + ow / 2) + ',' + oy + ' L180,108', 'svg-arrow c5 dashed');
+        else S.path(svg, 'M' + (x + 52) + ',104 Q' + ((x + 52 + 200) / 2) + ',124 200,104', 'svg-arrow c5 dashed');
+        var g = S.group(svg, 'svg-hot');
+        g.rect = S.rect(g, x, oy, ow, 96, 'svg-box c3');
+        S.text(g, x + ow / 2, oy + 16, 'op ' + k, 'svg-label small center bold');
+        S.text(g, x + 8, oy + 34, 'session -> same', 'svg-label small');
+        S.text(g, x + 8, oy + 49, 'IV: its own (#' + k + ')', 'svg-label small');
+        S.text(g, x + 8, oy + 64, 'm_src: mbuf ' + k, 'svg-label small');
+        S.text(g, x + 8, oy + 79, 'ranges: sliders', 'svg-label small muted');
+        g.setAttribute('tabindex', '0');
+        g.setAttribute('role', 'button');
+        (function (kk) {
+          g.addEventListener('click', function () { selOp = kk; draw(); });
+          g.addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); selOp = kk; draw(); } });
+        })(k);
+        opCards.push(g);
       }
+      S.text(svg, 8, y0 - 24, 'mbuf bytes of the selected op (' + ROWS + ' rows of ' + PER + ')', 'svg-label small bold');
+      for (var r = 0; r < ROWS; r++) {
+        for (var i = 0; i < PER; i++) {
+          var idx = r * PER + i;
+          var c = S.rect(svg, X0 + i * CW, Y[r], CW - 1, 22, 'cell cov-none', { rx: 1, 'data-i': idx });
+          var o = S.rect(svg, X0 + i * CW, Y[r] + 14, CW - 1, 8, 'cov-a', { rx: 0, 'pointer-events': 'none' });
+          cells.push(c); over.push(o);
+          if (i % (nar ? 7 : 8) === 0) S.text(svg, X0 + i * CW + 2, Y[r] - 4, String(idx), 'svg-label small muted');
+        }
+      }
+      // legend: one row (wide) or two rows (narrow)
+      var ly = nar ? 466 : 268;
+      var LG = nar ? [[10, ly], [170, ly], [10, ly + 20], [170, ly + 20]] : [[26, ly], [130, ly], [250, ly], [360, ly]];
+      S.rect(svg, LG[0][0], LG[0][1], 12, 12, 'cov-c', { rx: 2 }); S.text(svg, LG[0][0] + 16, LG[0][1] + 10, 'cipher.data', 'svg-label small');
+      S.rect(svg, LG[1][0], LG[1][1] + 6, 12, 6, 'cov-a', { rx: 0 }); S.text(svg, LG[1][0] + 16, LG[1][1] + 10, 'auth.data (bar)', 'svg-label small');
+      S.rect(svg, LG[2][0], LG[2][1], 12, 12, 'cov-d', { rx: 2 }); S.text(svg, LG[2][0] + 16, LG[2][1] + 10, 'digest (20 B)', 'svg-label small');
+      S.rect(svg, LG[3][0], LG[3][1], 12, 12, 'cov-none cell', { rx: 2 }); S.text(svg, LG[3][0] + 16, LG[3][1] + 10, 'untouched', 'svg-label small');
     }
-    // legend
-    var ly = 268;
-    S.rect(svg, 26, ly, 12, 12, 'cov-c', { rx: 2 }); S.text(svg, 42, ly + 10, 'cipher.data', 'svg-label small');
-    S.rect(svg, 130, ly + 6, 12, 6, 'cov-a', { rx: 0 }); S.text(svg, 146, ly + 10, 'auth.data (bar)', 'svg-label small');
-    S.rect(svg, 250, ly, 12, 12, 'cov-d', { rx: 2 }); S.text(svg, 266, ly + 10, 'digest (20 B)', 'svg-label small');
-    S.rect(svg, 360, ly, 12, 12, 'cov-none cell', { rx: 2 }); S.text(svg, 376, ly + 10, 'untouched', 'svg-label small');
+    build();
+    onLayoutChange(root, function () { build(); draw(); });
 
     var ids = ['ss-co', 'ss-cl', 'ss-ao', 'ss-al', 'ss-do'];
     ids.forEach(function (id) { CourseJS.bindRange('#' + id, '#' + id + '-o', null, draw); });
@@ -333,8 +375,8 @@ CourseJS.ready(function () {
         'EE': ['good', 'AEAD encrypt: one transform does both jobs (AES-GCM, AES-CCM, ChaCha20-Poly1305). This is what aes_gcm.c and ipsec_esp.c use.'],
         'ED': ['good', 'AEAD decrypt: the tag is checked and the op returns AUTH_FAILED on mismatch.'],
         'CE,AG': ['good', 'Encrypt-then-MAC: the digest covers the ciphertext. This is ESP outbound, and lib/ipsec requires exactly this order for outbound SAs. Needs FF_SYM_OPERATION_CHAINING.'],
-        'AV,CD': ['good', 'Verify-then-decrypt: ESP inbound. Forged packets are rejected before any decryption work. lib/ipsec requires this order for inbound SAs.'],
-        'AG,CE': ['meh', 'MAC-then-encrypt (old TLS CBC suites, SSH). crypto_openssl accepts the chain, but lib/ipsec returns -EINVAL for an outbound SA, and this construction is the root of padding-oracle attacks such as Lucky 13.'],
+        'AV,CD': ['good', 'Verify-then-decrypt: ESP inbound. The MAC covers the ciphertext, so it is checked first; lib/ipsec requires this order for inbound SAs. The device still runs the whole chain: crypto_openssl decrypts even when the verify fails and only sets AUTH_FAILED, so forged packets do not save decryption work.'],
+        'AG,CE': ['meh', 'MAC-then-encrypt (TLS 1.0-1.2 CBC cipher suites; SSH, by contrast, uses encrypt-and-MAC). crypto_openssl accepts the chain, but lib/ipsec returns -EINVAL for an outbound SA, and this construction is the root of padding-oracle attacks such as Lucky 13.'],
         'CD,AV': ['meh', 'Decrypt-then-verify: the receiver side of MAC-then-encrypt. You spend work decrypting forged packets; lib/ipsec rejects it for inbound SAs.'],
         'CE,CE': ['bad', 'Two ciphers: no PMD chain order for that (crypto_openssl: OPENSSL_CHAIN_NOT_SUPPORTED), session creation fails.'],
         'CD,CD': ['bad', 'Two ciphers: session creation fails.'], 'CE,CD': ['bad', 'Two ciphers: session creation fails.'], 'CD,CE': ['bad', 'Two ciphers: session creation fails.'],
@@ -343,7 +385,8 @@ CourseJS.ready(function () {
       };
       if (T[k]) return T[k];
       if (k.indexOf('E') >= 0 && (k.indexOf('EE') >= 0 || k.indexOf('ED') >= 0)) {
-        return ['bad', 'An AEAD transform must be alone (next = NULL). crypto_openssl only looks at the first type and silently ignores the rest; lib/ipsec returns -EINVAL. Do not chain AEAD.'];
+        var aeadFirst = chain[0] === 'EE' || chain[0] === 'ED';
+        return ['bad', aeadFirst ? 'An AEAD transform must be alone (next = NULL). With AEAD first, crypto_openssl looks only at the first transform and silently ignores the rest; lib/ipsec returns -EINVAL. Do not chain AEAD.' : 'An AEAD transform must be alone (next = NULL). With AEAD after another transform, crypto_openssl has no chain order for it (OPENSSL_CHAIN_NOT_SUPPORTED) and session creation fails; lib/ipsec returns -EINVAL. Do not chain AEAD.'];
       }
       return ['bad', 'Mixed directions (' + chain.map(function (x) { return NAMES[x]; }).join(' then ') + '): crypto_openssl only checks the transform types and will build it, but the result means nothing for any protocol. A real bug, not a feature.'];
     }
@@ -430,7 +473,7 @@ CourseJS.ready(function () {
     function draw() {
       S.clear(svg);
       if (!series.length) return;
-      var X0 = 60, Y0 = 220, H = 180, W = 560;
+      var X0 = 60, Y0 = 232, H = 170, W = 560;
       var max = 0;
       series.forEach(function (s) { s.rows.forEach(function (r) { max = Math.max(max, r[metric + '_max'] || r[metric]); }); });
       var step = Math.pow(10, Math.floor(Math.log10(max))), nice = Math.ceil(max / step) * step;
@@ -440,7 +483,7 @@ CourseJS.ready(function () {
         S.line(svg, X0, y, X0 + W, y, 'svg-grid');
         S.text(svg, X0 - 6, y + 4, CourseJS.fmt(v, step < 1 ? 1 : 0), 'svg-label small', { 'text-anchor': 'end' });
       }
-      S.text(svg, 12, 16, UNITS[metric] + ' (median of 5, whiskers min..max)', 'svg-label small bold');
+      S.text(svg, 12, 16, UNITS[metric] + (metric === 'cycles' ? ' (median of 5 only; perf_median.py keeps no min..max for cycles)' : ' (median of 5, whiskers min..max)'), 'svg-label small bold');
       var bufs = series[0].rows.map(function (r) { return r.buf; });
       var gw = W / bufs.length, bw = Math.min(46, gw / (series.length + 1));
       bufs.forEach(function (b, gi) {
@@ -450,12 +493,14 @@ CourseJS.ready(function () {
           var r = s.rows[gi]; if (!r) return;
           var val = r[metric], h = val / nice * H, x = gx + si * bw;
           var rect = S.rect(svg, x, Y0 - h, bw - 4, h, 'svg-box ' + s.cls + ' svg-hot', { rx: 2 });
+          var labelY = Y0 - h - 6;
           if (r[metric + '_min'] != null) {
             var y1 = Y0 - r[metric + '_min'] / nice * H, y2 = Y0 - r[metric + '_max'] / nice * H, cx = x + (bw - 4) / 2;
             S.line(svg, cx, y1, cx, y2, 'svg-line');
             S.line(svg, cx - 4, y1, cx + 4, y1, 'svg-line'); S.line(svg, cx - 4, y2, cx + 4, y2, 'svg-line');
+            labelY = Math.min(labelY, y2 - 6);	/* above the whisker top, not on it */
           }
-          S.text(svg, x + (bw - 4) / 2, Y0 - h - 6, CourseJS.fmt(val, metric === 'cycles' ? 0 : (val < 10 ? 2 : 1)), 'svg-label small center');
+          S.text(svg, x + (bw - 4) / 2, labelY, CourseJS.fmt(val, metric === 'cycles' ? 0 : (val < 10 ? 2 : 1)), 'svg-label small center');
           var info = s.name + ', ' + b + '-byte buffers: ' + r.gbps + ' Gbit/s (' + r.gbps_min + '..' + r.gbps_max + '), ' +
             r.mops + ' Mops/s, ' + r.cycles + ' cycles per buffer, ' + r.runs + ' runs.';
           rect.addEventListener('mouseenter', function () { $('pf-out').textContent = info; });

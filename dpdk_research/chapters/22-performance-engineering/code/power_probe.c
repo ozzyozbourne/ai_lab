@@ -3,12 +3,28 @@
  *
  * DPDK has five independent power knobs. This program calls each one on
  * lcore 1 and prints the REAL return code, then explains it. On bare metal
- * most of them succeed; in this KVM guest most of them fail, and the
- * failures teach what each knob needs underneath:
+ * with the power drivers built, most of them succeed; here most of them fail,
+ * and the failures teach what each knob needs underneath.
  *
- *   1. per-lcore frequency  rte_power_set_env/init/freq_*   needs cpufreq sysfs
- *                                                           + a power driver
- *   2. uncore frequency     rte_power_uncore_init           needs intel_uncore_frequency
+ * Knobs 1 and 2 need TWO things, and both are missing here:
+ *   a) a power DRIVER compiled into the application. In 26.11 the
+ *      backends live in drivers/power/ (acpi, intel_pstate, cppc, amd_pstate,
+ *      kvm_vm, intel_uncore, amd_uncore); each one registers itself with
+ *      rte_power_register_cpufreq_ops() / rte_power_register_uncore_ops()
+ *      from a constructor. This installation was configured with
+ *      -Denable_drivers=... WITHOUT any power/ driver, so nothing registers, and
+ *      rte_power_check_env_supported() returns 0 for every env no matter
+ *      what the kernel offers (lib/power/rte_power_cpufreq.c).
+ *   b) the kernel interface that driver talks to: cpufreq sysfs
+ *      (/sys/devices/system/cpu/cpuN/cpufreq), intel_uncore_frequency sysfs,
+ *      or, for the kvm_vm env, a virtio-serial channel to a host power
+ *      agent (examples/vm_power_manager). This guest has none of them.
+ * The same build on bare metal would fail identically, because of (a).
+ *
+ *   1. per-lcore frequency  rte_power_set_env/init/freq_*   needs a built power
+ *                                                           driver + cpufreq sysfs
+ *   2. uncore frequency     rte_power_uncore_init           needs a built uncore driver
+ *                                                           + intel_uncore_frequency
  *   3. PM QoS               rte_power_qos_set_cpu_resume_latency
  *                                                           needs pm_qos_resume_latency_us
  *   4. CPU intrinsics       rte_power_monitor / rte_power_pause
@@ -29,6 +45,7 @@
 #include <rte_common.h>
 #include <rte_cycles.h>
 #include <rte_errno.h>
+#include <rte_log.h>
 #include <rte_lcore.h>
 #include <rte_ethdev.h>
 #include <rte_mbuf.h>
@@ -70,13 +87,32 @@ main(int argc, char **argv)
 	printf("1. Per-lcore frequency (lib/power/rte_power_cpufreq.h)\n");
 	snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%d/cpufreq", LCORE);
 	printf("  %s exists: %s\n", path, access(path, F_OK) == 0 ? "yes" : "NO");
+	/* Which drivers are compiled in? rte_power_set_env() succeeds only if
+	 * a driver with that env's name registered itself, so try each one and
+	 * undo it. Its "Invalid Power Management Environment" error log is
+	 * silenced for the probe. */
+	rte_log_set_level_pattern("lib.power*", RTE_LOG_CRIT);
+	printf("  cpufreq drivers registered in this binary:");
+	{
+		int any = 0;
+
+		for (e = PM_ENV_ACPI_CPUFREQ; e <= PM_ENV_AMD_PSTATE_CPUFREQ; e++)
+			if (rte_power_set_env(e) == 0) {
+				printf(" %s", env_name[e]);
+				rte_power_unset_env();
+				any = 1;
+			}
+		printf("%s\n", any ? "" :
+		       " NONE (drivers/power/* not built in this DPDK)");
+	}
+	rte_log_set_level_pattern("lib.power*", RTE_LOG_INFO);
 	for (e = PM_ENV_ACPI_CPUFREQ; e <= PM_ENV_AMD_PSTATE_CPUFREQ; e++) {
 		char call[64];
 
 		snprintf(call, sizeof(call), "rte_power_check_env_supported(%s)", env_name[e]);
 		rc = rte_power_check_env_supported(e);
 		/* returns 1 = supported, 0 = not, <0 = error */
-		show(call, rc, rc == 1 ? "supported" : "no driver / no sysfs");
+		show(call, rc, rc == 1 ? "supported" : "no driver (and no sysfs)");
 	}
 	rc = rte_power_init(LCORE);
 	show("rte_power_init(1)  (auto-detect env)", rc,
@@ -93,11 +129,33 @@ main(int argc, char **argv)
 	}
 
 	printf("2. Uncore frequency (lib/power/rte_power_uncore.h)\n");
+	rte_log_set_level_pattern("lib.power*", RTE_LOG_CRIT);
+	{
+		static const struct { int env; const char *name; } un[] = {
+			{RTE_UNCORE_PM_ENV_INTEL_UNCORE, "intel-uncore"},
+			{RTE_UNCORE_PM_ENV_AMD_HSMP, "amd-hsmp"},
+		};
+		unsigned int i;
+		int any = 0;
+
+		printf("  uncore drivers registered:");
+		for (i = 0; i < RTE_DIM(un); i++)
+			if (rte_power_set_uncore_env(un[i].env) == 0) {
+				printf(" %s", un[i].name);
+				rte_power_unset_uncore_env();
+				any = 1;
+			}
+		printf("%s;  /sys/devices/system/cpu/intel_uncore_frequency exists: %s\n",
+		       any ? "" : " NONE",
+		       access("/sys/devices/system/cpu/intel_uncore_frequency",
+			      F_OK) == 0 ? "yes" : "NO");
+	}
+	rte_log_set_level_pattern("lib.power*", RTE_LOG_INFO);
 	rc = rte_power_set_uncore_env(RTE_UNCORE_PM_ENV_AUTO_DETECT);
-	show("rte_power_set_uncore_env(AUTO_DETECT)", rc, "");
+	show("rte_power_set_uncore_env(AUTO_DETECT)", rc, "no uncore driver to probe");
 	rc = rte_power_uncore_init(0, 0);
 	show("rte_power_uncore_init(pkg 0, die 0)", rc,
-	     "no /sys/devices/system/cpu/intel_uncore_frequency");
+	     "no uncore env was set");
 
 	printf("3. PM QoS resume latency (lib/power/rte_power_qos.h)\n");
 	lat_before = rte_power_qos_get_cpu_resume_latency(LCORE);
@@ -149,7 +207,7 @@ main(int argc, char **argv)
 		show(call, rc, e == RTE_POWER_MGMT_TYPE_MONITOR ?
 		     "no WAITPKG (or no get_monitor_addr)" :
 		     e == RTE_POWER_MGMT_TYPE_PAUSE ? "falls back to rte_pause loop" :
-		     "needs cpufreq (rte_power_init)");
+		     "needs a cpufreq driver (rte_power_init)");
 		if (rc == 0)
 			rte_power_ethdev_pmgmt_queue_disable(LCORE, 0, 0);
 	}

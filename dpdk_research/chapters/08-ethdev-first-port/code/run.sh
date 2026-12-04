@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Chapter 8: build and run every example, the exercise solution, the shipped
 # dpdk-skeleton and init_errors.sh. To refresh the captured output:
-#     ./run.sh 2>&1 | tee expected_output.txt
+#     ./run.sh 2>&1 | tee expected_output.txt   # maintainers only
 #
 # All runs: --no-pci, --no-huge -m 128 (no hugepages needed), a unique
 # --file-prefix=ch08-*, timeout -s INT. Ports are virtual: net_null, net_ring,

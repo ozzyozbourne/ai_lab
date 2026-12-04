@@ -80,19 +80,29 @@ part1(void)
 static void
 part2(void)
 {
-	unsigned int k, i, ok;
-	void *in[64];
+	unsigned int k, i, ok, cnt, fcnt, bulk, after, popped;
+	void *in[64], *one;
 
 	for (i = 0; i < 64; i++)
 		in[i] = V(i + 1);
-	printf("[2] capacity 64: push 64 singles, then try one 64-object bulk\n");
+	printf("[2] capacity 64: push 64 singles, then try one 64-object bulk, then pop until empty\n");
 	for (k = 0; k < RTE_DIM(kinds); k++) {
 		struct rte_stack *s = make("ch06_s2", 64, kinds[k].flags);
 		for (i = 0, ok = 0; i < 64; i++)
 			ok += rte_stack_push(s, &in[i], 1);
-		printf("  %-4s singles pushed=%u count=%u free_count=%u | bulk push(64) -> %u, count=%u\n",
-		       kinds[k].name, ok, rte_stack_count(s), rte_stack_free_count(s),
-		       rte_stack_push(s, in, 64), rte_stack_count(s));
+		/* Separate statements: C does not fix the order in which function
+		 * arguments are evaluated, so never call push and count inside
+		 * one printf(). */
+		cnt = rte_stack_count(s);
+		fcnt = rte_stack_free_count(s);
+		bulk = rte_stack_push(s, in, 64);
+		after = rte_stack_count(s);
+		/* Pop one at a time until empty: how many objects were really stored? */
+		popped = 0;
+		while (rte_stack_pop(s, &one, 1) == 1)
+			popped++;
+		printf("  %-4s singles pushed=%u count=%u free_count=%u | bulk push(64) -> %u, count=%u | popped until empty: %u\n",
+		       kinds[k].name, ok, cnt, fcnt, bulk, after, popped);
 		rte_stack_free(s);
 	}
 }

@@ -47,6 +47,7 @@ static const char *const evname[] = {
 
 static uint64_t t0;
 static atomic_int n_events;
+static atomic_int n_uevents;	/* on_dev_event() calls */
 
 static double
 ms_now(void)
@@ -103,6 +104,7 @@ static void
 on_dev_event(const char *dev, enum rte_dev_event_type t, void *arg)
 {
 	(void)arg;
+	atomic_fetch_add(&n_uevents, 1);
 	printf("  %8.1f ms  [uevent] %s %s\n", ms_now(), dev,
 	       t == RTE_DEV_EVENT_ADD ? "ADD" : "REMOVE");
 }
@@ -228,7 +230,10 @@ main(int argc, char **argv)
 	if (system("ip link del ch12a") != 0)
 		printf("  (ip link del failed)\n");
 	rte_delay_ms(300);
-	printf("  -> no [uevent] lines: the monitor only parses pci/uio/vfio uevents\n");
+	if (atomic_load(&n_uevents) == 0)
+		printf("  -> 0 [uevent] callbacks: the monitor only parses pci/uio/vfio uevents\n");
+	else
+		printf("  -> %d [uevent] callbacks\n", atomic_load(&n_uevents));
 	rte_dev_event_monitor_stop();
 	rte_dev_event_callback_unregister(NULL, on_dev_event, NULL);
 

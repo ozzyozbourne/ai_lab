@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause
  *
- * Chapter 14: cas128.c - the ABA fix in four CAS calls (one lcore).
+ * Chapter 14: cas128.c - the ABA fix in two CAS calls (one lcore).
  *
  * Chapter 6's widget shows the ABA problem: thread T1 reads head = A, gets
  * preempted, others pop A, pop B, push A back; T1's compare-and-swap still
@@ -58,8 +58,7 @@ main(int argc, char **argv)
 	struct head old = h;			/* T1 reads {A, 0} */
 	struct head nh  = { old.top->next, old.cnt + 1 };	/* wants {B, 1} */
 	/* the same history; every push/pop bumps the counter */
-	struct head t;
-	t = h; h.top = &B; h.cnt++; (void)t;	/* pop A  -> {B, 1} */
+	h.top = &B; h.cnt++;			/* pop A  -> {B, 1} */
 	h.top = &C; h.cnt++;			/* pop B  -> {C, 2} */
 	A.next = &C; h.top = &A; h.cnt++;	/* push A -> {A, 3} */
 	ok = rte_atomic128_cmp_exchange((rte_int128_t *)&h, (rte_int128_t *)&old,

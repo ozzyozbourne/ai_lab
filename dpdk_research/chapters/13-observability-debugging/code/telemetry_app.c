@@ -12,8 +12,8 @@
  *   2. /ch13/echo    an endpoint that shows how parameters arrive
  *                    ("/ch13/echo,hello" -> params = "hello")
  *   3. an lcore usage callback (rte_lcore_register_usage_cb) so that the
- *      built-in /eal/lcore/usage endpoint and rte_lcore_dump() can report
- *      how busy the worker is. Without it /eal/lcore/usage is empty.
+ *      built-in /eal/lcore/usage endpoint reports how busy the worker is
+ *      (rte_lcore_dump() calls it too but, in 26.11, does not print it).
  *
  * net_null RX never runs dry, so to make "busy" mean something the worker
  * is paced: it polls the ports only --rate times per second and spends the
@@ -82,7 +82,7 @@ tel_stats(const char *cmd __rte_unused, const char *params __rte_unused,
 
 	rte_tel_data_start_dict(d);
 	rte_tel_data_add_dict_uint(d, "worker_lcore", wctr.lcore);
-	rte_tel_data_add_dict_uint(d, "uptime_ms",
+	rte_tel_data_add_dict_uint(d, "uptime_ms", wctr.start_tsc == 0 ? 0 :
 		(rte_rdtsc() - wctr.start_tsc) * 1000 / hz);
 	rte_tel_data_add_dict_uint(d, "busy_polls", get(&wctr.busy_polls));
 	rte_tel_data_add_dict_uint(d, "idle_polls", get(&wctr.idle_polls));
@@ -210,6 +210,9 @@ main(int argc, char **argv)
 		if (ch13_port_init(p, pool, NULL, 512) < 0)
 			rte_exit(EXIT_FAILURE, "port %u init failed\n", p);
 
+	/* set what the callbacks read BEFORE they can be called */
+	wctr.lcore = rte_get_next_lcore(-1, 1, 0);
+	wctr.start_tsc = rte_rdtsc();
 	/* 1 + 2: register the endpoints. Names: '/' first, only [A-Za-z0-9_/],
 	 * shorter than 56 bytes; help text shorter than 128 bytes. */
 	printf("register /ch13/stats      -> %d\n",
@@ -227,8 +230,6 @@ main(int argc, char **argv)
 	/* 3: the usage callback */
 	rte_lcore_register_usage_cb(usage_cb);
 
-	wctr.lcore = rte_get_next_lcore(-1, 1, 0);
-	wctr.start_tsc = rte_rdtsc();
 	rte_eal_remote_launch(worker, NULL, wctr.lcore);
 	printf("worker on lcore %u, %" PRIu64 " busy polls/s; telemetry socket: %s/dpdk_telemetry.v2\n",
 	       wctr.lcore, rate, rte_eal_get_runtime_dir());
@@ -249,7 +250,7 @@ main(int argc, char **argv)
 
 	printf("\nfinal: port0 rx=%" PRIu64 " port1 tx=%" PRIu64 " drops=%" PRIu64 "\n",
 	       get(&pctr[0].rx), get(&pctr[1].tx), get(&pctr[1].drop));
-	printf("rte_lcore_dump() uses the same usage callback:\n");
+	printf("rte_lcore_dump() calls the usage callback but, in 26.11, does not print the result:\n");
 	rte_lcore_dump(stdout);
 	for (p = 0; p < 2; p++) {
 		rte_eth_dev_stop(p);

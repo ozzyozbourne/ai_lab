@@ -7,7 +7,8 @@
 #     ./run.sh 2>&1 | tee expected_output.txt
 #
 # All chapter programs: --no-pci --no-huge, -m <= 256, unique
-# --file-prefix=ch21-*, timeout -s INT. Interfaces created: ch21tap0/1/3
+# --file-prefix=ch21-*, timeout -s INT. Built binaries are removed on exit
+# unless KEEP_BIN=1 is set. Interfaces created: ch21tap0/1/3
 # (net_tap removes them when the port closes; the trap deletes leftovers).
 set -u
 cd "$(dirname "$0")"
@@ -28,6 +29,12 @@ cleanup() {
 	done
 	for i in ch21tap0 ch21tap1 ch21tap3; do ip link del "$i" 2>/dev/null; done
 	rm -f traffic.pcap policed.pcap qm.log qs.log profile.cfg
+	# do not leave ~10 MB of static binaries in the source tree
+	# (set KEEP_BIN=1 to keep them for experiments)
+	if [ -z "${KEEP_BIN:-}" ]; then
+		make -s clean >/dev/null 2>&1
+		make -s -C band3_project clean >/dev/null 2>&1
+	fi
 }
 trap cleanup EXIT INT TERM
 

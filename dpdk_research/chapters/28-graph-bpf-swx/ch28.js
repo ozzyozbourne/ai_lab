@@ -13,6 +13,8 @@ CourseJS.ready(function () {
   function setText(id, v) { var e = $(id); if (e) e.textContent = v; }
 
   var NAMES = ['gen', 'classify', 'decap', 'ip4', 'sink'];
+  /* short labels that fit the 56-px queue / bitmap slots */
+  var SHORT = { gen: 'gen', classify: 'cls', decap: 'dec', ip4: 'ip4', sink: 'snk' };
 
   /* ================================================================
    * 1. One walk of graph_mini (Stepper)
@@ -55,7 +57,7 @@ CourseJS.ready(function () {
       var x = 120 + (4 - b) * CW;
       var c = S.rect(svg, x, BY - 4, CW - 6, 26, 'svg-slot', { rx: 4 });
       var t = S.text(svg, x + (CW - 6) / 2, BY + 9, '0', 'svg-label center mono');
-      S.text(svg, x + (CW - 6) / 2, BY + 34, b + ' ' + NAMES[b].slice(0, 5), 'svg-label small center muted');
+      S.text(svg, x + (CW - 6) / 2, BY + 34, b + ' ' + SHORT[NAMES[b]], 'svg-label small center muted');
       cells[b] = { r: c, t: t };
     }
     S.text(svg, 400, BY - 14, 'src_pending[0] (constant)', 'svg-label small bold');
@@ -208,8 +210,8 @@ CourseJS.ready(function () {
         });
         for (var i = 0; i < 5; i++) {
           var s = P.slots[i];
-          if (P.kind === 'old') { s.t.textContent = P.q[i] || ''; s.r.setAttribute('class', P.q[i] ? 'svg-slot full' : 'svg-slot'); }
-          else { s.t.textContent = P.bits[i] ? '1 ' + NAMES[i].slice(0, 4) : '0'; s.r.setAttribute('class', P.bits[i] ? 'svg-slot full' : 'svg-slot'); }
+          if (P.kind === 'old') { s.t.textContent = P.q[i] ? SHORT[P.q[i]] : ''; s.r.setAttribute('class', P.q[i] ? 'svg-slot full' : 'svg-slot'); }
+          else { s.t.textContent = P.bits[i] ? '1 ' + SHORT[NAMES[i]] : '0'; s.r.setAttribute('class', P.bits[i] ? 'svg-slot full' : 'svg-slot'); }
         }
         P.status.textContent = P.done ? 'walk done: ' + P.total + ' visits' : (P.msg || 'ready');
       });

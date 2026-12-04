@@ -270,20 +270,22 @@ tap_sender: sent 100 frames to ch22tap1 (100 bursts of 1, every 20 ms)
 $ ./power_probe -l 0-1 --no-pci --no-huge -m 128 --file-prefix=ch22-pp --vdev=net_ring0
 1. Per-lcore frequency (lib/power/rte_power_cpufreq.h)
   /sys/devices/system/cpu/cpu1/cpufreq exists: NO
-  rte_power_check_env_supported(ACPI_CPUFREQ)          ->    0 OK                     no driver / no sysfs
-  rte_power_check_env_supported(KVM_VM)                ->    0 OK                     no driver / no sysfs
-  rte_power_check_env_supported(PSTATE_CPUFREQ)        ->    0 OK                     no driver / no sysfs
-  rte_power_check_env_supported(CPPC_CPUFREQ)          ->    0 OK                     no driver / no sysfs
-  rte_power_check_env_supported(AMD_PSTATE_CPUFREQ)    ->    0 OK                     no driver / no sysfs
+  cpufreq drivers registered in this binary: NONE (drivers/power/* not built in this DPDK)
+  rte_power_check_env_supported(ACPI_CPUFREQ)          ->    0 OK                     no driver (and no sysfs)
+  rte_power_check_env_supported(KVM_VM)                ->    0 OK                     no driver (and no sysfs)
+  rte_power_check_env_supported(PSTATE_CPUFREQ)        ->    0 OK                     no driver (and no sysfs)
+  rte_power_check_env_supported(CPPC_CPUFREQ)          ->    0 OK                     no driver (and no sysfs)
+  rte_power_check_env_supported(AMD_PSTATE_CPUFREQ)    ->    0 OK                     no driver (and no sysfs)
 POWER: Env isn't set yet!
 POWER: Unable to set Power Management Environment for lcore 1
   rte_power_init(1)  (auto-detect env)                 ->   -1 Operation not permitted no env could be initialised
   rte_power_freq_up(1)                                    skipped: init failed, the call would SIGSEGV
 2. Uncore frequency (lib/power/rte_power_uncore.h)
+  uncore drivers registered: NONE;  /sys/devices/system/cpu/intel_uncore_frequency exists: NO
 POWER: Probe uncore driver failed, ret = -19
-  rte_power_set_uncore_env(AUTO_DETECT)                ->  -19 No such device         
+  rte_power_set_uncore_env(AUTO_DETECT)                ->  -19 No such device         no uncore driver to probe
 POWER: Please set uncore environment first.
-  rte_power_uncore_init(pkg 0, die 0)                  ->   -1 Operation not permitted no /sys/devices/system/cpu/intel_uncore_frequency
+  rte_power_uncore_init(pkg 0, die 0)                  ->   -1 Operation not permitted no uncore env was set
 3. PM QoS resume latency (lib/power/rte_power_qos.h)
   rte_power_qos_get_cpu_resume_latency(1)              -> 2147483647 OK                     us (INT32_MAX = no constraint)
   rte_power_qos_set_cpu_resume_latency(1, 0)           ->    0 OK                     0 = forbid deep C-states on CPU 1
@@ -296,7 +298,7 @@ POWER: Please set uncore environment first.
 5. PMD power management (lib/power/rte_power_pmd_mgmt.h), port 0 = net_ring0
   rte_power_ethdev_pmgmt_queue_enable(1,0,0,MONITOR)   ->  -95 Operation not supported no WAITPKG (or no get_monitor_addr)
   rte_power_ethdev_pmgmt_queue_enable(1,0,0,PAUSE)     ->    0 OK                     falls back to rte_pause loop
-  rte_power_ethdev_pmgmt_queue_enable(1,0,0,SCALE)     ->  -95 Operation not supported needs cpufreq (rte_power_init)
+  rte_power_ethdev_pmgmt_queue_enable(1,0,0,SCALE)     ->  -95 Operation not supported needs a cpufreq driver (rte_power_init)
   emptypoll_max=512 (consecutive empty polls before sleeping), pause_duration=1 us
 6. Hardware counters (lib/pmu/rte_pmu.h)
 PMU: Failed to scan for event sources
@@ -434,7 +436,7 @@ from INTENDED send time  n=1738891  mean   728.66 us  p50     0.66  p90  3883.61
 from ACTUAL send time    n=1738891  mean   728.35 us  p50     0.66  p90  3883.61  p99  4271.98  p99.9   7767.23  max   8003.97 us
 
 --- find the noise source: isolation_check.sh while latency_hist runs (hog still on)
-$ ./isolation_check.sh 25810 3
+$ ./isolation_check.sh 30566 3
 == 1. Kernel isolation settings ==
   /sys/devices/system/cpu/isolated:    
   /sys/devices/system/cpu/nohz_full:   (missing: kernel without NO_HZ_FULL)
@@ -444,37 +446,38 @@ $ ./isolation_check.sh 25810 3
   kernel cmdline rcu_nocbs:            (not set)
   kernel cmdline irqaffinity:          (not set)
 
-== threads of PID 25810 (latency_hist) ==
-  tid 25810    cpu 0   %cpu 88.2   latency_hist
-  tid 25811    cpu 3   %cpu 0.0    dpdk-intr
-  tid 25812    cpu 3   %cpu 0.0    dpdk-mp-msg
-  tid 25813    cpu 1   %cpu 48.3   dpdk-worker1
-  tid 25814    cpu 2   %cpu 0.0    dpdk-telemet-v2
+== threads of PID 30566 (latency_hist) ==
+  tid 30566    cpu 0   %cpu 90.2   latency_hist
+  tid 30567    cpu 3   %cpu 0.0    dpdk-intr
+  tid 30568    cpu 2   %cpu 0.0    dpdk-mp-msg
+  tid 30569    cpu 1   %cpu 48.9   dpdk-worker1
+  tid 30570    cpu 2   %cpu 0.0    dpdk-telemet-v2
   busy (polling) CPUs: 0 1 
 
 == 2. Interrupts per CPU during 3s (rows with any activity) ==
   irq           CPU0      CPU1      CPU2      CPU3  name
-  31:              0         1         0         0  PCI-MSIX-0000:00:01.0 3-edge virtio0-st
-  36:              0         0         0         5  PCI-MSIX-0000:00:02.0 1-edge virtio1-re
-  48:             50         0         0         0  PCI-MSIX-0000:00:08.0 1-edge virtio7-in
-  49:              0        49         0         0  PCI-MSIX-0000:00:08.0 2-edge virtio7-ou
-  LOC:           752       752       608       645  Local timer interrupts
-  RES:             5         0        71        43  Rescheduling interrupts
-  CAL:             4         0      1048       559  Function call interrupts
-  TLB:             4         0        19        11  TLB shootdowns
+  36:              0         0         0         3  PCI-MSIX-0000:00:02.0 1-edge virtio1-re
+  48:             16         0         0         0  PCI-MSIX-0000:00:08.0 1-edge virtio7-in
+  49:              0        18         0         0  PCI-MSIX-0000:00:08.0 2-edge virtio7-ou
+  LOC:           752       752       844      1386  Local timer interrupts
+  RES:             0         0        43        66  Rescheduling interrupts
+  CAL:             0         0      1053       895  Function call interrupts
+  TLB:             0         0        22        16  TLB shootdowns
   (LOC = local timer ticks: ~250/s or ~1000/s per busy CPU unless nohz_full stops them)
 
-== 3. Other threads that used CPU on the watched CPUs ==
+== 3. Other threads that used CPU during the 3s window, on the watched CPUs ==
   cpu   pid      tid        %cpu  command
-  0     110      122         0.1  HTTP
-  1     25807    25807      51.3  sh
-  (kernel threads such as kworker/N, ksoftirqd/N, rcuc/N belong to CPU N)
+  0     112      112         0.7  claude
+  1     30563    30563      50.0  sh
+  (%cpu = CPU time used in the window; cpu = where the thread was at the end of it,
+   so a thread that migrated away during the window is listed under its new CPU.
+   Kernel threads such as kworker/N, ksoftirqd/N, rcuc/N belong to CPU N.)
 
 == 4. Steal time per CPU during 3s (time the hypervisor ran someone else) ==
-  cpu0   steal   0.33%  (user  99.7% system   0.0% idle   0.0%)
-  cpu1   steal   0.33%  (user  99.7% system   0.0% idle   0.0%)
-  cpu2   steal   0.33%  (user  10.1% system   1.6% idle  86.3%)
-  cpu3   steal   0.00%  (user  24.4% system   1.0% idle  74.6%)
+  cpu0   steal   0.00%  (user 100.0% system   0.0% idle   0.0%)
+  cpu1   steal   0.00%  (user 100.0% system   0.0% idle   0.0%)
+  cpu2   steal   0.00%  (user  15.9% system   1.6% idle  81.8%)
+  cpu3   steal   0.00%  (user  26.7% system   0.3% idle  72.3%)
 
 Deeper checks on a real host: 'rtla osnoise top -c <cpus>' and 'rtla hwlat' (not installed here).
 

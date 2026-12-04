@@ -18,6 +18,18 @@
   .svc-st.ok { color: var(--tip); } .svc-st.warn { color: var(--warn); } .svc-st.err { color: var(--pitfall); font-weight: 600; }
   .svc-msg { font-size: .8rem; padding: .3rem 1rem .5rem; min-height: 1.6em; overflow-wrap: anywhere; }
   .svc-msg.bad code { color: var(--pitfall); }
+  .svc-st-narrow, .svc-h-sm { display: none; }
+  @media (max-width: 600px) {
+    .svc-st-col, .svc-h-lg { display: none; }
+    .svc-st-narrow { display: block; margin-top: .2rem; }
+    .svc-h-sm { display: inline; }
+    table.svc th, table.svc td { padding: .25rem .15rem; }
+    table.svc { font-size: .74rem; }
+    table.svc th { white-space: nowrap; }
+    table.svc .small { font-size: .68rem; }
+    table.svc code { font-size: .7rem; overflow-wrap: anywhere; }
+    .svc-st-narrow { overflow-wrap: anywhere; font-size: .7rem; }
+  }
   .svc-lcbar { display: flex; flex-wrap: wrap; gap: .4rem; padding: .5rem 1rem 0; align-items: center; }
   .ka-bar { display: flex; flex-wrap: wrap; gap: .4rem; padding: .5rem 1rem; align-items: center; }
   .ka-log { font-family: var(--font-mono); font-size: .74rem; max-height: 11rem; overflow-y: auto; margin: 0 1rem .8rem; padding: .4rem .6rem; background: var(--surface); border: 1px solid var(--border); border-radius: 6px; }
@@ -179,7 +191,7 @@ ctr_get(RTE_ATOMIC(uint64_t) *c)</code></pre>
         <tbody>
           <tr><td><code>rte_timer_subsystem_init()</code></td><td>Once per process, after <code>rte_eal_init()</code>. Allocates one pending list per lcore (in shared memory, so secondaries can use it). Without it <code>rte_timer_manage()</code> returns <code>-EINVAL</code>.</td></tr>
           <tr><td><code>rte_timer_init(&amp;tim)</code></td><td>Puts a <code>struct rte_timer</code> in the STOPPED state with no owner. Do this once before the first reset; the struct must stay alive (static or heap) while the timer is armed.</td></tr>
-          <tr><td><code>rte_timer_reset(&amp;tim, ticks, type, tim_lcore, cb, arg)</code></td><td>Arms (or re-arms) the timer: expire = now + <code>ticks</code>. <code>type</code> is <code>SINGLE</code> (one shot) or <code>PERIODICAL</code> (re-armed automatically). <code>tim_lcore</code> is the lcore whose <code>rte_timer_manage()</code> will run <code>cb(tim, arg)</code>; <code>LCORE_ID_ANY</code> picks a different worker lcore round-robin. Returns 0, or -1 if the timer is RUNNING or being configured on another lcore.</td></tr>
+          <tr><td><code>rte_timer_reset(&amp;tim, ticks, type, tim_lcore, cb, arg)</code></td><td>Arms (or re-arms) the timer: expire = now + <code>ticks</code>. <code>type</code> is <code>SINGLE</code> (one shot) or <code>PERIODICAL</code> (re-armed automatically). <code>tim_lcore</code> is the lcore whose <code>rte_timer_manage()</code> will run <code>cb(tim, arg)</code>; <code>LCORE_ID_ANY</code> round-robins over the enabled lcores (main included, service lcores excluded), a different one on each call. Returns 0, or -1 if the timer is RUNNING or being configured on another lcore.</td></tr>
           <tr><td><code>rte_timer_manage()</code></td><td>Call it often from the lcore's loop. Runs every timer of <em>this</em> lcore whose expiry has passed, in expiry order.</td></tr>
           <tr><td><code>rte_timer_stop(&amp;tim)</code></td><td>Disarms. Like reset it can fail with -1 if the callback is running right now on another lcore. <code>rte_timer_reset_sync()</code> and <code>rte_timer_stop_sync()</code> spin until they succeed (never call them from a timer callback to reset <em>another</em> timer: they can deadlock).</td></tr>
         </tbody>
@@ -384,7 +396,7 @@ timer1_cb() on lcore 0
       <div class="widget-body">
         <div class="table-wrap" style="margin:0">
           <table class="svc compact">
-            <thead><tr><th>service</th><th class="c">comp. runstate</th><th class="c">app runstate</th><th class="c">map to lcore 2</th><th class="c">map to lcore 3</th><th>status</th><th class="num">calls</th></tr></thead>
+            <thead><tr><th>service<span class="svc-h-sm"> / status</span></th><th class="c"><span class="svc-h-lg">comp. runstate</span><span class="svc-h-sm">comp</span></th><th class="c"><span class="svc-h-lg">app runstate</span><span class="svc-h-sm">app</span></th><th class="c"><span class="svc-h-lg">map to lcore 2</span><span class="svc-h-sm">lc 2</span></th><th class="c"><span class="svc-h-lg">map to lcore 3</span><span class="svc-h-sm">lc 3</span></th><th class="svc-st-col">status</th><th class="num">calls</th></tr></thead>
             <tbody id="svc-body"></tbody>
           </table>
         </div>
@@ -437,7 +449,7 @@ timer1_cb() on lcore 0
 	/* ---- application side: where and whether it runs ---- */
 	ret = rte_service_map_lcore_set(svc_id, svc_lcore, 1);
 	printf("map service %u -&gt; lcore %u: %d\n", svc_id, svc_lcore, ret);
-	rte_service_set_stats_enable(svc_id, 1);   /* needed for the cycle counter */
+	rte_service_set_stats_enable(svc_id, 1);   /* needed for every service counter read below */
 	/* rte_eal_init() already called rte_service_start_with_defaults(),
 	 * which started every -S lcore, so this normally says -EALREADY. */
 	ret = rte_service_lcore_start(svc_lcore);
@@ -662,10 +674,31 @@ L2FWD: entering main loop on lcore 1
 L2FWD:  -- lcoreid=1 portid=0
 L2FWD: entering main loop on lcore 2
 L2FWD:  -- lcoreid=2 portid=1
+<span class="muted">(Port statistics blocks every 2 s omitted; all zero, the rings carry no traffic)</span>
+<span class="muted"># the lines below are random: which core dies, when, and how often varies per run</span>
 EAL: Core MIA. Last seen 100ms ago.
 <span class="hl">EAL: Core died. Last seen 200ms ago.</span>
-<span class="hl">Dead core 2 - restarting..</span></pre>
+<span class="hl">Dead core 1 - restarting..</span>
+L2FWD: entering main loop on lcore 1
+L2FWD:  -- lcoreid=1 portid=0
+EAL: Core MIA. Last seen 100ms ago.
+EAL: Core died. Last seen 200ms ago.
+Dead core 2 - restarting..
+L2FWD: entering main loop on lcore 2
+L2FWD:  -- lcoreid=2 portid=1
+EAL: Core MIA. Last seen 100ms ago.
+EAL: Core died. Last seen 200ms ago.
+Dead core 1 - restarting..
+L2FWD: entering main loop on lcore 1
+L2FWD:  -- lcoreid=1 portid=0
+EAL: Core MIA. Last seen 103ms ago.
+EAL: Core died. Last seen 203ms ago.
+Dead core 1 - restarting..
+L2FWD: entering main loop on lcore 1
+L2FWD:  -- lcoreid=1 portid=0
+[stopped by SIGINT from timeout after 10s]</pre>
 </div>
+    <p class="output-caption">The deaths are random. Each worker of the sample picks a lifetime with <code>rte_rand_max(8 * rte_get_tsc_hz())</code>, so it returns after 0 to 8 s (and again after each restart). run.sh lets the sample run for 10 s so that at least one death is near certain; a shorter run (for example 5 s) can end before any core dies. With <code>-K 100</code> the "Core died" line comes 200 ms after the last mark: two pings, as in our step 3.</p>
 
     <!-- ===================================================== 5 -->
     <h2 id="cmdline"><span class="sec-num">5</span>Step 4: a control shell with lib/cmdline</h2>
@@ -700,7 +733,7 @@ EAL: Core MIA. Last seen 100ms ago.
     <h3 id="step4-code">The code: step4_cli.c</h3>
     <div class="code-block">
   <div class="code-head"><span class="file">code/evolve/step4_cli.c: one command</span><span class="lang">C</span></div>
-<pre data-lines data-start="187"><code class="language-c">/* ---- "set burst &lt;N&gt;" ---- */
+<pre data-lines data-start="190"><code class="language-c">/* ---- "set burst &lt;N&gt;" ---- */
 struct cmd_burst_result {
 	cmdline_fixed_string_t set;
 	cmdline_fixed_string_t burst;
@@ -733,7 +766,7 @@ static cmdline_parse_inst_t cmd_burst = {</code></pre>
 </div>
     <div class="code-block">
   <div class="code-head"><span class="file">code/evolve/step4_cli.c: its instruction</span><span class="lang">C</span></div>
-<pre data-lines data-start="216"><code class="language-c">static cmdline_parse_inst_t cmd_burst = {
+<pre data-lines data-start="219"><code class="language-c">static cmdline_parse_inst_t cmd_burst = {
 	.f = cmd_burst_parsed,
 	.help_str = "set burst &lt;1..64&gt;: RX burst size of the forwarding lcore",
 	.tokens = { (void *)&amp;cmd_burst_set, (void *)&amp;cmd_burst_burst,
@@ -743,7 +776,7 @@ static cmdline_parse_inst_t cmd_burst = {</code></pre>
     <p>The handler checks the <em>semantic</em> range (1..64) itself: the token only knows "fits in a <code>uint16_t</code>". It writes the burst size with a relaxed atomic store and the worker reads it on its next pass. Every other command follows the same pattern, and the context ties them together:</p>
     <div class="code-block">
   <div class="code-head"><span class="file">code/evolve/step4_cli.c: the context</span><span class="lang">C</span></div>
-<pre data-lines data-start="259"><code class="language-c">static cmdline_parse_ctx_t main_ctx[] = {
+<pre data-lines data-start="262"><code class="language-c">static cmdline_parse_ctx_t main_ctx[] = {
 	(cmdline_parse_inst_t *)&amp;cmd_show,
 	(cmdline_parse_inst_t *)&amp;cmd_burst,
 	(cmdline_parse_inst_t *)&amp;cmd_word,
@@ -753,7 +786,7 @@ static cmdline_parse_inst_t cmd_burst = {</code></pre>
     <p>The main lcore now blocks in <code>cmdline_interact()</code>, reading stdin one character at a time. It can no longer call <code>rte_timer_manage()</code>, so the timers move: step 4 arms the keepalive ping and a 1 s snapshot timer with <code>tim_lcore</code> = the service lcore, and a <code>ch11_housekeeping</code> service there calls <code>rte_timer_manage()</code> (returning <code>-EAGAIN</code> when <code>rte_timer_next_ticks()</code> says nothing is due). Same timers, different lcore: exactly the "move C to lcore 1" step of the skiplist widget.</p>
     <div class="code-block">
   <div class="code-head"><span class="file">code/evolve/step4_cli.c: timers for another lcore</span><span class="lang">C</span></div>
-<pre data-lines data-start="299" data-hl="304,305"><code class="language-c">	/* Timers armed FOR the service lcore: tim_lcore = svc_lcore. Only that
+<pre data-lines data-start="302" data-hl="307,308"><code class="language-c">	/* Timers armed FOR the service lcore: tim_lcore = svc_lcore. Only that
 	 * lcore's rte_timer_manage() will run them. */
 	rte_timer_subsystem_init();
 	rte_timer_init(&amp;ka_tim);
@@ -763,7 +796,7 @@ static cmdline_parse_inst_t cmd_burst = {</code></pre>
 </div>
     <div class="code-block">
   <div class="code-head"><span class="file">code/evolve/step4_cli.c: running the shell</span><span class="lang">C</span></div>
-<pre data-lines data-start="320" data-hl="320,321,322,324,325,326"><code class="language-c">	/* The shell. cmdline_stdin_new() puts a tty in raw mode (no-op on a
+<pre data-lines data-start="323" data-hl="323,324,325,327,328,329"><code class="language-c">	/* The shell. cmdline_stdin_new() puts a tty in raw mode (no-op on a
 	 * pipe); cmdline_interact() reads until "quit" or end of input. */
 	cl = cmdline_stdin_new(main_ctx, "ch11&gt; ");
 	if (cl == NULL)
@@ -838,12 +871,17 @@ $ python3 $DPDK_SRC/buildtools/dpdk-cmdline-gen.py cmds.list &gt; commands.h   #
     <p><code>rte_argparse_parse(&amp;obj, argc, argv)</code> returns the number of arguments parsed or a negative errno, skipping <code>argv[0]</code>; after <code>argc -= ret; argv += ret</code> from <code>rte_eal_init()</code>, <code>argv[0]</code> is still the program name, so this just works. <code>-h</code>/<code>--help</code> is built in: it prints the help and calls <code>exit(0)</code>. With <code>exit_on_error = true</code> an error calls <code>exit(ret)</code> with a negative number (an exit status of 234 for <code>-EINVAL</code>), skipping your cleanup, so the final app sets it to false and handles the error. The API is still <code>__rte_experimental</code> in 26.11: build with <code>-DALLOW_EXPERIMENTAL_API</code>.</p>
     <div class="code-block">
   <div class="code-head"><span class="file">code/evolve/step5_options.c: the option table</span><span class="lang">C</span></div>
-<pre data-lines data-start="298"><code class="language-c">static struct rte_argparse app_args = {
+<pre data-lines data-start="301"><code class="language-c">static struct rte_argparse app_args = {
 	.prog_name = "step5_options",
 	.usage = "[EAL options] -- [--config FILE] [--burst N] [--shell] ...",
 	.descriptor = "Chapter 11 evolving app: l2fwd + timers + service core + keepalive + shell.",
 	.epilog = "Precedence: built-in default &lt; --config FILE &lt; command line.",
-	.exit_on_error = false,       /* we print the help and clean up ourselves */
+	/* false: on a bad option rte_argparse_parse() returns a negative errno
+	 * and we clean up ourselves. -h/--help is different: the library
+	 * prints the help and calls exit(0) itself, so that path skips our
+	 * rte_eal_cleanup() (fine here; if cleanup matters, look for -h in
+	 * argv yourself before calling rte_argparse_parse()). */
+	.exit_on_error = false,
 	.args = {
 		/* long, short, help, val_saver, val_set, value_required, value_type */
 		{ "--config", "-c", "INI file with [forward] [stats] [keepalive] sections",
@@ -893,7 +931,7 @@ $ python3 $DPDK_SRC/buildtools/dpdk-cmdline-gen.py cmds.list &gt; commands.h   #
     </figure>
     <div class="code-block">
   <div class="code-head"><span class="file">code/evolve/step5_options.c: defaults, file, command line</span><span class="lang">C</span></div>
-<pre data-lines data-start="380" data-hl="396,408,413"><code class="language-c">build_config(struct app_cfg *c)
+<pre data-lines data-start="408" data-hl="424,436,441"><code class="language-c">build_config(struct app_cfg *c)
 {
 	struct rte_cfgfile *f;
 	int i, err = 0;
@@ -1276,7 +1314,7 @@ parsed+unparsed: 6ba7b810-9dad-11d1-80b4-00c04fd430c8  is_null(a)=0 is_null(clea
       <li><strong>Service never runs</strong>: one of the four switches is off. Component runstate, application runstate, mapping, lcore started. <code>rte_service_dump()</code> and <code>rte_service_runstate_get()</code> tell you which.</li>
       <li><strong>Service lcore not in <code>-l</code></strong>: <code>-S 2</code> with <code>-l 0-1</code> is not rejected in 26.11: EAL warns "Not all service cores were in the coremask" and makes lcore 2 a service lcore anyway (captured above). Keep <code>-S</code> inside <code>-l</code> so the lcore list says what really runs. And <code>-s</code> is deprecated.</li>
       <li><strong><code>rte_service_lcore_stop()</code> returns <code>-EBUSY</code></strong>: a running service is mapped only to that lcore. Set its runstate to 0 first, then stop, then <code>rte_eal_wait_lcore()</code>, then unmap and unregister.</li>
-      <li><strong>Cycle counters stay 0</strong>: service cycle statistics are off until <code>rte_service_set_stats_enable(id, 1)</code>.</li>
+      <li><strong>Service counters stay 0</strong>: all service statistics (calls, idle calls, error calls and cycles) stay 0 until <code>rte_service_set_stats_enable(id, 1)</code>. With stats off, the runner just calls the callback and counts nothing (<code>service_runner_do_callback()</code> in <code>lib/eal/common/rte_service.c</code>).</li>
       <li><strong>Keepalive callback "too late"</strong>: it fires on the third ping after the last mark, so detection takes 2 to 3 ping periods. Shorter periods detect faster and cost more pings; a core that legitimately blocks longer than that (a long rte_flow operation) must call <code>rte_keepalive_mark_sleep()</code> first.</li>
       <li><strong>Registered cores show UNUSED forever</strong>: a core is UNUSED until its first <code>rte_keepalive_mark_alive()</code>. A core that hangs before its first mark is never detected.</li>
       <li><strong>The shell freezes the timers</strong>: <code>cmdline_interact()</code> blocks its thread. Anything that thread used to drive (timers, keepalive pings) must move to another lcore first, as in step 4.</li>

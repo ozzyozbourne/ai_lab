@@ -127,7 +127,7 @@ CourseJS.ready(function () {
         { caption: '<code>rx_burst(4)</code>: DD on 0..3. For each, the driver takes a fresh mbuf from the mempool, swaps it into <code>sw_ring</code>, writes its address into the descriptor and clears DD. <code>nb_hold</code> = 4.',
           run: function (ctx, cur) { var R = ctx.data.R; R.flash = {}; R.harvest(4); if (!cur) R.flash = {}; } },
         { caption: 'Doorbell: <b>tail = rx_tail - 1 = 3</b>. The NIC may use 5..11 and 0..2 again; slot 3 is the new gap.',
-          predict: { question: 'nb_hold = 4 and rx_free_thresh = 3. Does this burst end with a tail write?', options: ['Yes: 4 &gt; 3, so the driver rings the doorbell', 'No: the tail moves only when nb_hold reaches the ring size'], answer: 0, explain: 'The rule is <code>if (nb_hold &gt; rx_free_thresh)</code> (ice_rxtx.c). 4 &gt; 3.' },
+          predict: { question: 'nb_hold = 4 and rx_free_thresh = 3. Does this burst end with a tail write?', options: ['Yes: 4 > 3, so the driver rings the doorbell', 'No: the tail moves only when nb_hold reaches the ring size'], answer: 0, explain: 'The rule is <code>if (nb_hold &gt; rx_free_thresh)</code> (ice_rxtx.c). 4 &gt; 3.' },
           run: function (ctx) { ctx.data.R.flash = {}; ctx.data.R.doorbell(); } },
         { caption: 'Six more packets: 5..10 get DD. head = 11.',
           run: function (ctx, cur) { var R = ctx.data.R; R.flash = {}; R.nicRecv(6); if (!cur) R.flash = {}; } },
@@ -636,7 +636,9 @@ CourseJS.ready(function () {
       a.checks.forEach(function (c) { h += '<div class="ops-step chk">check: ' + c + '</div>'; });
       h += '<div class="ops-step op">call <b>' + a.op + '</b></div><div class="ops-step res">' + a.after + '; errors pass through eth_err() (-EIO if the device was removed)</div>';
       $('ops-path').innerHTML = h;
-      var t = '<thead><tr><th>callback implemented by</th>' + PMDS.map(function (p) { return '<th>' + p + '</th>'; }).join('') + '</tr></thead><tbody><tr><td>' + a.op.replace(/\(.*$/, '') + '</td>' +
+      /* short labels so all four PMD columns fit a narrow column (net_toy is the one that differs) */
+      var cb = a.op.replace(/\(.*$/, '').replace(/^dev_ops-&gt;/, '').replace(/^rte_eth_fp_ops\[port\]\./, '').replace(/ .*$/, '');
+      var t = '<thead><tr><th>callback</th>' + PMDS.map(function (p) { return '<th title="' + p + '">' + p.replace(/^net_/, '') + '</th>'; }).join('') + '</tr></thead><tbody><tr><td><code>' + cb + '</code></td>' +
         a.impl.map(function (v) { return '<td class="' + (v ? 'yes' : 'no') + '">' + (v ? 'yes' : 'NULL') + '</td>'; }).join('') + '</tr></tbody>';
       $('ops-impl').innerHTML = t;
     }

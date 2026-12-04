@@ -189,11 +189,11 @@ CourseJS.ready(function () {
       tbody.innerHTML = '';
       svcs.forEach(function (s, i) {
         var tr = document.createElement('tr');
-        tr.innerHTML = '<td><code>' + s.name + '</code><br><span class="small muted">' + (s.mt ? 'MT_SAFE' : 'not MT-safe') + '</span></td>' +
+        tr.innerHTML = '<td><code>' + s.name + '</code><br><span class="small muted">' + (s.mt ? 'MT_SAFE' : 'not MT-safe') + '</span><div class="svc-st svc-st-narrow" id="svc-stn-' + i + '"></div></td>' +
           '<td class="c"><input type="checkbox" data-k="comp" data-i="' + i + '" aria-label="component runstate of ' + s.name + '"' + (s.comp ? ' checked' : '') + '></td>' +
           '<td class="c"><input type="checkbox" data-k="app" data-i="' + i + '" aria-label="application runstate of ' + s.name + '"' + (s.app ? ' checked' : '') + '></td>' +
           LC.map(function (l, j) { return '<td class="c"><input type="checkbox" data-k="map" data-j="' + j + '" data-i="' + i + '" aria-label="map ' + s.name + ' to lcore ' + l + '"' + (s.map[j] ? ' checked' : '') + '></td>'; }).join('') +
-          '<td class="svc-st" id="svc-st-' + i + '"></td>' +
+          '<td class="svc-st svc-st-col" id="svc-st-' + i + '"></td>' +
           '<td class="num nowrap" id="svc-calls-' + i + '">0</td>';
         tbody.appendChild(tr);
       });
@@ -228,7 +228,9 @@ CourseJS.ready(function () {
     function refresh() {
       svcs.forEach(function (s, i) {
         var st = status(s), el = $('svc-st-' + i);
-        el.textContent = st[0]; el.className = 'svc-st ' + st[1];
+        el.textContent = st[0]; el.className = 'svc-st svc-st-col ' + st[1];
+        var eln = $('svc-stn-' + i);
+        if (eln) { eln.textContent = st[0]; eln.className = 'svc-st svc-st-narrow ' + st[1]; }
       });
       CourseJS.$$('.svc-lc', root).forEach(function (b) {
         var j = +b.getAttribute('data-j');

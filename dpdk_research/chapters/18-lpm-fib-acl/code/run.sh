@@ -65,12 +65,12 @@ echo
 echo "=== 3. ACL: 5-tuple fields, two categories, every classify algorithm ==="
 run ./acl_5tuple -l 0 $EAL --file-prefix=ch18-acl
 echo
-echo "--- 3b. the timings again with --force-max-simd-bitwidth=512 ---"
+echo "--- 3d. ACL timings again with --force-max-simd-bitwidth=512 ---"
 run ./acl_5tuple -l 0 $EAL --file-prefix=ch18-acl --force-max-simd-bitwidth=512 -- perf
 
 echo
-echo "=== 4. Route updates during lookups: no RCU vs RCU (defer queue / sync) ==="
-for mode in none none-real dq sync; do
+echo "=== 4. Route updates during lookups: no RCU vs RCU (defer queue / sync), LPM and FIB ==="
+for mode in none none-real dq sync fib-dq; do
 	run ./route_update_rcu -l 0-1 $EAL --file-prefix=ch18-rcu -- $mode
 done
 
@@ -82,7 +82,7 @@ echo "in.pcap: 1000 UDP packets, dst 198.18.{0..3}.x, sport 1000-1049, dport 200
 l3fwd() {   # l3fwd <mode> <mem> <rx pcap> [extra l3fwd args...]
 	local mode=$1 mem=$2 pcap=$3; shift 3
 	echo
-	echo "\$ \$E/dpdk-l3fwd -l 1 --no-pci --no-huge -m $mem --file-prefix=ch18-l3 \\"
+	echo "\$ \$E/dpdk-l3fwd -l 1 --no-pci --no-huge -m $mem --file-prefix=ch18-l3 --log-level=lib.eal:error \\"
 	echo "    --vdev=net_pcap0,rx_pcap=$pcap,tx_pcap=out0_$mode.pcap \\"
 	echo "    --vdev=net_pcap1,rx_pcap=$pcap,tx_pcap=out1_$mode.pcap \\"
 	echo "    -- -p 0x3 --config='(0,0,1),(1,0,1)' --lookup=${mode%%-*} $* \\"
@@ -93,15 +93,19 @@ l3fwd() {   # l3fwd <mode> <mem> <rx pcap> [extra l3fwd args...]
 		--vdev=net_pcap1,rx_pcap="$pcap",tx_pcap=out1_"$mode".pcap \
 		-- -p 0x3 --config='(0,0,1),(1,0,1)' --lookup="${mode%%-*}" "$@" \
 		--parse-ptype --disable-rss --relax-rx-offload > l3fwd_"$mode".log 2>&1
+	local rc=$?
 	grep -E 'Adding route|L3FWDACL|^.[0-9]:|alg=|num_tries|L3FWD: Missing|error|Error|Cannot|failed' \
 		l3fwd_"$mode".log | head -16
 	echo "--- packets written per TX port (dst MAC, dst /24, TTL): count"
 	python3 -I pcap_summary.py out0_"$mode".pcap out1_"$mode".pcap
+	# 124 = stopped by timeout's SIGINT: the normal end of a forwarding run
+	echo "[l3fwd exit status $rc$([ "$rc" -eq 124 ] && echo ': stopped by timeout -s INT, as intended')]"
 }
 echo
 echo "--- why the vdev flags: lpm WITHOUT --relax-rx-offload and --parse-ptype ---"
 neg() {   # neg <extra args...>: l3fwd lpm with only the given flags
-	echo "\$ \$E/dpdk-l3fwd ...same EAL args... -- -p 0x3 --config='(0,0,1),(1,0,1)' --lookup=lpm $*"
+	echo "\$ \$E/dpdk-l3fwd -l 1 --no-pci --no-huge -m 256 --file-prefix=ch18-l3 --log-level=lib.eal:error <2 pcap vdevs> \\"
+	echo "    -- -p 0x3 --config='(0,0,1),(1,0,1)' --lookup=lpm $*"
 	timeout -s INT -k 5 4 "$E/dpdk-l3fwd" -l 1 --no-pci --no-huge -m 256 --file-prefix=ch18-l3 \
 		--log-level=lib.eal:error \
 		--vdev=net_pcap0,rx_pcap=in.pcap,tx_pcap=out0_x.pcap \
@@ -114,6 +118,20 @@ neg() {   # neg <extra args...>: l3fwd lpm with only the given flags
 }
 neg --disable-rss
 neg --disable-rss --relax-rx-offload
+echo
+echo "--- --disable-rss is optional here: lpm WITHOUT it (l3fwd masks the RSS hash types itself) ---"
+timeout -s INT -k 5 4 "$E/dpdk-l3fwd" -l 1 --no-pci --no-huge -m 256 --file-prefix=ch18-l3 \
+	--log-level=lib.eal:error \
+	--vdev=net_pcap0,rx_pcap=in.pcap,tx_pcap=out0_norss.pcap \
+	--vdev=net_pcap1,rx_pcap=in.pcap,tx_pcap=out1_norss.pcap \
+	-- -p 0x3 --config='(0,0,1),(1,0,1)' --lookup=lpm --parse-ptype --relax-rx-offload \
+	> l3fwd_norss.log 2>&1
+rc=$?
+echo "\$ \$E/dpdk-l3fwd ...same EAL args and vdevs... -- -p 0x3 --config='(0,0,1),(1,0,1)' --lookup=lpm --parse-ptype --relax-rx-offload"
+grep -oE 'Port [0-9] modified RSS hash function[^,]*,? ?requested:0x[0-9a-f]+ configured:0x?[0-9a-f]*' l3fwd_norss.log | head -2
+python3 -I pcap_summary.py out0_norss.pcap out1_norss.pcap
+echo "[l3fwd exit status $rc$([ "$rc" -eq 124 ] && echo ': stopped by timeout -s INT, as intended')]"
+rm -f out0_norss.pcap out1_norss.pcap
 echo
 echo "--- the four lookup modes, all with --parse-ptype --disable-rss --relax-rx-offload ---"
 l3fwd lpm 256 in.pcap

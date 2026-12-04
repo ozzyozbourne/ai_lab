@@ -11,6 +11,7 @@
   .seg { display: inline-flex; flex-wrap: wrap; gap: .25rem; }
   .seg .btn[aria-pressed="true"] { background: var(--accent); color: var(--bg); border-color: var(--accent); }
   .w-note { font-size: .88rem; color: var(--text-muted); margin: .4rem 0 0; }
+  .w-scroll > svg { min-width: 640px; display: block; }
   .bpf-grid { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: .8rem; align-items: start; }
   @media (max-width: 720px) { .bpf-grid { grid-template-columns: minmax(0, 1fr); } }
   .bpf-code { font-family: var(--font-mono); font-size: .78rem; background: var(--surface-2); border: 1px solid var(--border);
@@ -79,7 +80,7 @@
       <div class="box-title">Learning objectives</div>
       <ul>
         <li>Write graph nodes (source, per-packet classifier, whole-stream hand-off), register them, build a graph from name patterns, walk it, and read cluster statistics, Graphviz exports and per-node pcapng captures.</li>
-        <li>Explain the 26.11 graph scheduler (a pending bitmap sorted by topological depth), why it visits a converge node once per walk, and when <code>rte_node_next_stream_move()</code> swaps pointers and when it copies them.</li>
+        <li>Explain the 26.11 graph scheduler (a pending bitmap sorted by topological depth), why, in an acyclic graph, it visits a converge node once per walk, and when <code>rte_node_next_stream_move()</code> swaps pointers and when it copies them.</li>
         <li>Choose between the run-to-completion and mcore-dispatch worker models, and set up node-to-lcore affinity, graph clones and core binding.</li>
         <li>Run the inbuilt <span class="src-path">lib/node</span> nodes through <code>dpdk-l3fwd-graph</code> and <code>dpdk-graph</code>, and trace a misleading error message back to its real cause.</li>
         <li>Read and write eBPF instructions, load them with <code>rte_bpf_load_ex()</code>, understand what the verifier proves and why it refuses a program, compare the interpreter with the JIT, convert classic BPF, and attach a program to an Rx queue.</li>
@@ -229,7 +230,7 @@
 		__rte_node_process(graph, node);
 	}</code></pre>
     </div>
-    <p>Lines 4 to 5 set the bits of all source nodes. Then the loop takes the <strong>lowest</strong> set bit (<code>rte_ctz64</code> counts trailing zeros, one instruction), clears it, and processes that node. Processing may set new bits, always higher ones (deeper nodes), so the loop rescans until the bitmap is empty. Because the lowest bit is always taken, every node runs after all shallower nodes that might still feed it. In a <span class="key-term">fan-out, then converge</span> graph (classify splits traffic, two branches meet again at ip4) the converge node runs <strong>once</strong>, after both branches are done.</p>
+    <p>Lines 4 to 5 set the bits of all source nodes. Then the loop takes the <strong>lowest</strong> set bit (<code>rte_ctz64</code> counts trailing zeros, one instruction), clears it, and processes that node. Processing may set new bits. In an <strong>acyclic</strong> graph they are always higher ones (deeper nodes), so the loop rescans until the bitmap is empty. Because the lowest bit is always taken, every node runs after all shallower nodes that might still feed it. In an acyclic <span class="key-term">fan-out, then converge</span> graph (classify splits traffic, two branches meet again at ip4) the converge node runs <strong>once</strong>, after both branches are done. A feedback edge (for example IP reassembly sending packets back up the graph) breaks this: depth is capped on such a cycle, the target's bit can be <em>lower</em> than the current node's, and the rescan from word 0 visits that node again in the same walk. That is why the release notes only promise that the new scheduler <em>reduces</em> double visits.</p>
 
     <div class="callout note"><div class="callout-title">What changed in 26.11</div>
       <p>Up to 26.07 the walk used a circular buffer of node offsets. A node was appended when its stream went from empty to non-empty, and nodes ran in that first-come order. If the converge node got its first packet before the other branch had run, it was processed, emptied, and then appended <em>again</em> when the other branch delivered: two visits with half-size bursts. The release notes say the new scheduler "ensures that in fan-out-then-converge topologies, all branches feeding a converge node complete before that node is visited". The fields <code>head</code>, <code>tail</code>, <code>cir_mask</code> and <code>cir_start</code> are gone from <code>struct rte_graph</code>; <code>struct rte_node</code> gained <code>sched_idx</code>. Code that only uses the public API does not change.</p>
@@ -240,7 +241,7 @@
     <div class="widget" id="w-walk">
       <div class="widget-head"><span class="widget-title">One rte_graph_walk() of graph_mini, with the pending bitmap</span><span class="badge">step-through</span></div>
       <div class="widget-body">
-        <svg viewBox="0 0 720 300" role="img" aria-label="Five nodes gen, classify, decap, ip4, sink with their stream fill levels, the five-bit pending bitmap below, and counters for node visits, pointer copies and swaps"></svg>
+        <div class="scroll-x w-scroll"><svg viewBox="0 0 720 300" role="img" aria-label="Five nodes gen, classify, decap, ip4, sink with their stream fill levels, the five-bit pending bitmap below, and counters for node visits, pointer copies and swaps"></svg></div>
         <div class="stat-row">
           <div class="stat"><div class="stat-label">node visits</div><div class="stat-value" id="wk-visits">0</div></div>
           <div class="stat"><div class="stat-label">pointers copied</div><div class="stat-value" id="wk-copies">0</div></div>
@@ -256,7 +257,7 @@
       <div class="widget-head"><span class="widget-title">Old circular buffer vs 26.11 bitmap: node visits per walk</span><span class="badge">animation</span></div>
       <div class="widget-body">
         <div class="controls"><span class="seg" id="sc-first"><button class="btn small" type="button" data-v="plain" aria-pressed="true">first packet: plain UDP</button><button class="btn small" type="button" data-v="tunnel" aria-pressed="false">first packet: tunnel (4789)</button></span></div>
-        <svg viewBox="0 0 720 280" role="img" aria-label="Two copies of the graph_mini topology. Left: FIFO queue of pending nodes as used up to 26.07. Right: pending bitmap as used in 26.11. Each node shows how many times it has been visited."></svg>
+        <div class="scroll-x w-scroll"><svg viewBox="0 0 720 280" role="img" aria-label="Two copies of the graph_mini topology. Left: FIFO queue of pending nodes as used up to 26.07. Right: pending bitmap as used in 26.11. Each node shows how many times it has been visited."></svg></div>
         <div class="stat-row">
           <div class="stat"><div class="stat-label">old: visits this walk</div><div class="stat-value" id="sc-old">0</div></div>
           <div class="stat"><div class="stat-label">new: visits this walk</div><div class="stat-value" id="sc-new">0</div></div>
@@ -422,6 +423,7 @@ RTE_NODE_REGISTER(sink_node);</code></pre>
 
 	struct rte_graph *g = rte_graph_lookup("mini");</code></pre>
     </div>
+    <p>Two lookups by name are easy to confuse. <code>rte_node_from_name("ip4")</code> returns the registered node's <em>id</em> (<code>rte_node_t</code>, or <code>RTE_NODE_ID_INVALID</code>); it works before any graph exists and is what you pass to <code>rte_node_clone()</code> or the edge functions. <code>rte_graph_node_get_by_name("mini", "ip4")</code> returns a pointer to the node's <em>instance</em> inside one graph (<code>struct rte_node *</code>, with its stream, counters and <code>ctx</code>); that is the one to use for per-graph state, as the Exercise 1 solution does. At the end, <code>graph_mini.c</code> tears down in reverse order: <code>rte_graph_destroy(id)</code> calls every node's <code>fini()</code>, frees the dispatch work queue and its mempool if the graph has them, closes the pcap file if capture was on and frees the graph's memzone; then the mempool, then <code>rte_eal_cleanup()</code>. Registered nodes stay registered for the life of the process.</p>
 
     <div class="terminal" data-copy>
       <div class="term-bar"><span class="title">code/expected_output.txt: graph_mini</span></div>
@@ -431,21 +433,21 @@ total registered in this binary (incl. lib/node): 21
 graph 'mini' id=0, worker model=RTC
 after 1 walk : generated=32 decapped=8 ip4=32 sunk=32
 after 1000 walks: generated=32000 decapped=8000 ip4=32000 sunk=32000
-cycles per walk (32 pkts, stats on, pcap off): 5971
+cycles per walk (32 pkts, stats on, pcap off): 6216
 mbufs in use after the run: 0 (expect 0: sink freed all)
 cluster stats (one row per node):
 +-------------------------------+---------------+---------------+---------------+---------------+---------------+-----------+
 |Node                           |calls          |objs           |realloc_count  |objs/call      |objs/sec(10E6) |cycles/call|   
 +-------------------------------+---------------+---------------+---------------+---------------+---------------+-----------+
-|gen                            |1000           |32000          |2              |32.000         |0.000008       |4492.0000  |
-|classify                       |1000           |32000          |1              |32.000         |0.000008       |377.0000   |
-|decap                          |1000           |8000           |1              |8.000          |0.000002       |47.0000    |
-|ip4                            |1000           |32000          |1              |32.000         |0.000008       |576.0000   |
-|sink                           |1000           |32000          |1              |32.000         |0.000008       |277.0000   |
+|gen                            |1000           |32000          |2              |32.000         |0.000002       |4544.0000  |
+|classify                       |1000           |32000          |1              |32.000         |0.000002       |473.0000   |
+|decap                          |1000           |8000           |1              |8.000          |0.000000       |123.0000   |
+|ip4                            |1000           |32000          |1              |32.000         |0.000002       |590.0000   |
+|sink                           |1000           |32000          |1              |32.000         |0.000002       |281.0000   |
 +-------------------------------+---------------+---------------+---------------+---------------+---------------+-----------+
 wrote graph_mini.dot</pre>
     </div>
-    <p class="output-caption">After one walk all 32 packets have reached the sink, and 8 went through decap. After 1000 walks <code>ip4</code> shows <strong>1000 calls with 32 objects each</strong>: one visit per walk, even though packets reach it on two paths. <code>realloc_count</code> is the number of times a stream array grew (streams start small and double on demand, so gen's stream grew twice to fit 32). The <code>objs/sec</code> column is computed over the wall-clock time since the stats object was created, so it is meaningless for a one-shot dump like this. The cycles per walk (5971 here, about 190 cycles per packet for all five nodes with statistics on) include allocating and building 32 packets. The mempool count returning to 0 proves the sink freed every mbuf.</p>
+    <p class="output-caption">After one walk all 32 packets have reached the sink, and 8 went through decap. After 1000 walks <code>ip4</code> shows <strong>1000 calls with 32 objects each</strong>: one visit per walk, even though packets reach it on two paths. <code>realloc_count</code> is the number of times a stream array grew (streams start small and double on demand, so gen's stream grew twice to fit 32). The <code>objs/sec</code> column is computed over the wall-clock time since the stats object was created, so it is meaningless for a one-shot dump like this. The cycles per walk (6216 here, about 195 cycles per packet for all five nodes with statistics on) include allocating and building 32 packets. The mempool count returning to 0 proves the sink freed every mbuf.</p>
 
     <h3 id="dot">Seeing the graph: rte_graph_export()</h3>
     <p><code>rte_graph_export(name, FILE *)</code> writes Graphviz <code>dot</code>. Source nodes are blue, sink nodes (no edges out) orange:</p>
@@ -535,10 +537,10 @@ pkt 11 if=0 len=60 ttl=64 udp.dport= 2000  comment="mini: classify"
 pkt 12 if=0 len=60 ttl=64 udp.dport= 4789  comment="mini: classify"
 12 packets, 1 interface block(s)</pre>
     </div>
-    <p class="output-caption">All 12 packets were captured at <code>classify</code>, the first node with input (a source node has none), and then the limit was reached. Every fourth packet is a 4789 tunnel packet, as generated. The measured cost of the wrapper here was 6453 vs 5971 cycles per walk, although it stops writing after 12 packets, because the wrapper still runs on every call. Use it for debugging, not in production. <code>dpdk-graph</code> exposes the same switch as <code>pcap_enable 1</code> (section 8).</p>
+    <p class="output-caption">All 12 packets were captured at <code>classify</code>, the first node with input (a source node has none), and then the limit was reached. Every fourth packet is a 4789 tunnel packet, as generated. The wrapper keeps costing after the limit is reached: <code>graph_pcap_dispatch()</code> is installed as <code>node-&gt;process</code> for <em>every</em> node when the graph is populated, so each call goes through it, compares <code>nb_pkt_captured</code> with <code>nb_pkt_to_capture</code>, and only then calls <code>node-&gt;original_process</code>: one extra indirect call and a branch per node per walk. That cost is small; the cycles-per-walk line printed by the two <code>graph_mini</code> runs is <em>not</em> a measurement of it (a single run each on a shared VM, and run-to-run noise was larger than the difference, in both directions). Use pcap for debugging, not in production. <code>dpdk-graph</code> exposes the same switch as <code>pcap_enable 1</code> (section 8).</p>
 
     <h3 id="xstats">Node xstats, and a 26.11 bug</h3>
-    <p>A node may declare its own counters: point <code>.xstats</code> in its <code>rte_node_register</code> at a <code>struct rte_node_xstats</code> with names, and call <code>rte_node_xstat_increment(node, id, value)</code>. The cluster stats table then prints them, indented, under the node, as l3fwd-graph's <code>ip4_lookup_error</code> row shows in section 7. Exercise 1 asks for exactly this, and doing it exposed a bug in the 26.11 tree:</p>
+    <p>A node may declare its own counters: point <code>.xstats</code> in its <code>rte_node_register</code> at a <code>struct rte_node_xstats</code> with names, and call <code>rte_node_xstat_increment(node, id, value)</code>. The cluster stats table then prints them, indented, under the node, as l3fwd-graph's <code>ip4_lookup_error</code> row shows in section 7 (where the value looks right by luck, see below). Exercise 1 asks for exactly this, and doing it exposed a bug in the 26.11 tree:</p>
     <div class="terminal">
       <div class="term-bar"><span class="title">code/expected_output.txt: graph_classcount -x (Exercise 1)</span></div>
 <pre>graph memory layout (offsets from the rte_graph header):
@@ -551,7 +553,7 @@ pkt 12 if=0 len=60 ttl=64 udp.dport= 4789  comment="mini: classify"
   xstats area should start after the last node: +3136
   count-&gt;xstat_off=448 -&gt; counters at +2752
 ...
-|count                          |1000           |32000          |1              |32.000         |0.000008       |188.0000   |
+|count                          |1000           |32000          |1              |32.000         |0.000002       |171.0000   |
 |	class_tunnel_4789       |               |16045690981402834360|               |               |               |           |
 |	class_plain             |               |21474863616    |               |               |               |           |</pre>
     </div>
@@ -576,12 +578,17 @@ pkt 12 if=0 len=60 ttl=64 udp.dport= 4789  comment="mini: classify"
       </div>
       <figcaption><span class="fig-num"></span>Where the counters really go. The first "counter" printed is sink's fence word <code>0xdeadbeef12345678</code> (16045690981402826360) plus the 8000 tunnel packets added to it; the second is sink's 32-bit <code>next</code> offset (3136) and its id (5) read as one 64-bit number, plus 24000.</figcaption>
     </figure>
-    <p>In <span class="src-path">lib/graph/graph_populate.c</span>, <code>graph_nodes_populate()</code> computes <code>node-&gt;xstat_off = xstat_off - off</code> <em>after</em> <code>off += sizeof(struct rte_node)</code>, so the offset is short by the size of the node header (384 bytes here) and every increment writes into the <em>next</em> node in memory. Release builds do not check the fence (<code>RTE_ASSERT</code> is compiled out), so nothing crashes; the sink's fence is silently overwritten. Two lessons: a counter that prints a huge number is a memory bug, not a busy node; and until this is fixed, keep per-node counters in <code>node-&gt;ctx</code> (16 bytes, see the solution) or in your own per-lcore array.</p>
+    <p>In <span class="src-path">lib/graph/graph_populate.c</span>, <code>graph_nodes_populate()</code> computes <code>node-&gt;xstat_off = xstat_off - off</code> <em>after</em> <code>off += sizeof(struct rte_node)</code>, so the offset is short by <code>sizeof(struct rte_node)</code> (384 bytes here): every node's counters land 384 bytes <em>before</em> their intended slot in the xstats area. Where that is depends on the layout. For <code>count</code> in this graph it is the header of <code>sink</code>, the next node in memory; for another node it can be the tail of a node's edge array or a different node's counters. Release builds do not check the fence (<code>RTE_ASSERT</code> is compiled out), so nothing crashes; the sink's fence is silently overwritten. Two lessons: a counter that prints a huge number is a memory bug, not a busy node; and until this is fixed, keep per-node counters in <code>node-&gt;ctx</code> (16 bytes, see the solution) or in your own per-lcore array.</p>
 
     <!-- ===================================================================== -->
     <h2 id="models"><span class="sec-num">6</span>Worker models: run-to-completion and mcore dispatch</h2>
     <p>So far one lcore walked one graph. That is the default <span class="key-term">RTC</span> (run-to-completion) model: to scale, clone the graph once per worker lcore and give each its own Rx queues, as with RSS in ch15. Each packet stays on one core from Rx to Tx.</p>
-    <p>The <span class="key-term">mcore dispatch</span> model instead pins <em>nodes</em> to lcores, like a pipeline (ch15). Each lcore walks its own clone of the graph. When a node enqueues to a node pinned elsewhere, the stream is sent through a work queue (an <code>rte_ring</code>) to the clone on that lcore, which picks it up at the start of its next walk. If the ring is full, the node is run locally instead and counted as a <span class="key-term">sched fail</span>.</p>
+    <p>The <span class="key-term">mcore dispatch</span> model instead pins <em>nodes</em> to lcores, like a pipeline (ch15). Each lcore walks its own clone of the graph. When a node enqueues to a node pinned elsewhere, the stream is sent through a work queue (an <code>rte_ring</code>) to the clone on that lcore, which picks it up at the start of its next walk. Each stream travels in a <em>work-queue entry</em> (up to <code>RTE_GRAPH_BURST_SIZE</code> = 256 object pointers) taken from a small per-graph mempool, <code>graph-&gt;dispatch.mp</code>. The fallback depends on that pool, not on the ring (<span class="src-path">lib/graph/rte_graph_model_mcore_dispatch.c</span>, <code>__graph_sched_node_enqueue()</code>):</p>
+    <ul>
+      <li>If <code>rte_mempool_get()</code> finds no free entry, the remaining objects are run <em>locally</em> on the producing lcore and counted as a <span class="key-term">sched fail</span>.</li>
+      <li>If an entry was obtained but the ring is full, the producer does not fall back: it spins in <code>while (rte_ring_mp_enqueue_bulk_elem(...) == 0) rte_pause();</code> until the consumer makes room.</li>
+    </ul>
+    <p>Both the ring and the pool are sized <code>rte_align32pow2(8 * nb_nodes + 1)</code> (32 for a three-node graph). The ring size is capped by <code>rte_graph_param.dispatch.wq_size_max</code> and the pool by <code>dispatch.mp_capacity</code> when those are non-zero, so these two fields are the tuning knobs. An entry returns to the pool only after the consumer has processed it, so a slow consumer runs the producer out of entries.</p>
     <figure class="diagram">
       <div class="scroll-x">
       <svg viewBox="0 0 760 210" role="img" aria-labelledby="f-disp-t">
@@ -591,7 +598,7 @@ pkt 12 if=0 len=60 ttl=64 udp.dport= 4789  comment="mini: classify"
         <rect class="svg-box ghost" x="30" y="120" width="90" height="30"/><text class="svg-label small center muted" x="75" y="135">d_work (local)</text>
         <rect class="svg-box ghost" x="170" y="120" width="90" height="30"/><text class="svg-label small center muted" x="215" y="135">d_sink (local)</text>
         <path class="svg-arrow dashed" d="M75,94 L75,117"/><path class="svg-arrow dashed" d="M120,135 L167,135"/>
-        <text class="svg-label small muted" x="20" y="176">used only on sched fail (ring full)</text>
+        <text class="svg-label small muted" x="20" y="176">used only on sched fail (no free wq entry)</text>
         <rect class="svg-box c3" x="340" y="70" width="110" height="34"/><text class="svg-label small center" x="395" y="80">work queue</text><text class="svg-label small center" x="395" y="95">rte_ring of streams</text>
         <path class="svg-arrow c3" d="M120,77 L337,87"/><text class="svg-label small" x="150" y="68">streams for d_work</text>
         <rect class="svg-box c2 dashed" x="480" y="20" width="270" height="170"/><text class="svg-label bold" x="490" y="40">lcore 2: graph disp-lc2</text>
@@ -645,24 +652,24 @@ pkt 12 if=0 len=60 ttl=64 udp.dport= 4789  comment="mini: classify"
 <pre><span class="prompt">$ </span><span class="cmd">./graph_dispatch -l 0-2 --no-pci --no-huge -m 128 --file-prefix=ch28-disp</span>
 clone disp-lc1   id=1 bound to lcore 1 (ret=0) model=mcore-dispatch
 clone disp-lc2   id=2 bound to lcore 2 (ret=0) model=mcore-dispatch
-lcore 2 walked graph disp-lc2 175074 times
-lcore 1 walked graph disp-lc1 12793 times
+lcore 1 walked graph disp-lc1 10617 times
+lcore 2 walked graph disp-lc2 109192 times
 produced=64000 consumed=64000
 node d_gen  on lcore 1:  64000 objs
 node d_gen  on lcore 2:      0 objs
-node d_work on lcore 1:   4064 objs
-node d_work on lcore 2:  59936 objs
-node d_sink on lcore 1:   4032 objs
-node d_sink on lcore 2:  59968 objs
+node d_work on lcore 1:   6336 objs
+node d_work on lcore 2:  57664 objs
+node d_sink on lcore 1:   6336 objs
+node d_sink on lcore 2:  57664 objs
 +-------------------------------+---------------+---------------+---------------+---------------+---------------+---------------+---------------+-----------+
 |Node                           |calls          |objs           |sched objs     |sched fail     |realloc_count  |objs/call      |objs/sec(10E6) |cycles/call|   
 +-------------------------------+---------------+---------------+---------------+---------------+---------------+---------------+---------------+-----------+
-|d_gen                          |12793          |64000          |0              |0              |6              |5.000          |0.000017       |66.0000    |
-|d_work                         |2000           |64000          |59936          |4064           |3              |32.000         |0.000017       |330.0000   |
-|d_sink                         |973            |64000          |32             |4032           |5              |65.000         |0.000017       |468.0000   |
+|d_gen                          |10617          |64000          |0              |0              |6              |6.000          |0.000003       |54.0000    |
+|d_work                         |2000           |64000          |57664          |6336           |3              |32.000         |0.000003       |564.0000   |
+|d_sink                         |684            |64000          |0              |6336           |6              |93.000         |0.000003       |680.0000   |
 +-------------------------------+---------------+---------------+---------------+---------------+---------------+---------------+---------------+-----------+</pre>
     </div>
-    <p class="output-caption">All 64000 objects arrived. <code>d_gen</code> ran only on lcore 1, as pinned. 59936 objects of <code>d_work</code> were dispatched to lcore 2 (<code>sched objs</code>), but 4064 were run on lcore 1 (<code>sched fail</code>): the generator produced faster than lcore 2 drained, the work queue (8 entries per node in the graph, rounded up to a power of two: 32 here) filled, and the library fell back to local execution rather than drop. That fallback keeps packets, but it also means "pinned" is a preference, not a guarantee. Lcore 2 walked 175074 times against lcore 1's 12793: most of its walks found nothing to do, which is the normal state of a polling consumer.</p>
+    <p class="output-caption">All 64000 objects arrived. <code>d_gen</code> ran only on lcore 1, as pinned. 57664 objects of <code>d_work</code> were dispatched to lcore 2 (<code>sched objs</code>), but 6336 were run on lcore 1 (<code>sched fail</code>): the generator produced faster than lcore 2 drained, all work-queue entries of disp-lc2's mempool (8 per node in the graph, plus one, rounded up to a power of two: 32 here) were in flight, <code>rte_mempool_get()</code> failed, and the library fell back to local execution rather than drop. That fallback keeps packets, but it also means "pinned" is a preference, not a guarantee. Lcore 2 walked 109192 times against lcore 1's 10617 (both counts vary from run to run): most of its walks found nothing to do, which is the normal state of a polling consumer.</p>
     <div class="callout warning"><div class="callout-title">The model is also a compile-time choice in the examples</div>
       <p><code>rte_graph_walk()</code> is an inline function that switches on the graph's model at run time. Applications can remove that branch by defining <code>RTE_GRAPH_MODEL_SELECT</code> before including <code>rte_graph_worker.h</code>. <span class="src-path">examples/l3fwd-graph/main.c</span> does exactly that with <code>RTE_GRAPH_MODEL_RTC</code>, so the prebuilt binary cannot run the dispatch model whatever you pass:</p>
       <div class="terminal"><div class="term-bar"><span class="title">dpdk-l3fwd-graph ... --model dispatch</span></div>
@@ -712,15 +719,15 @@ Port 1 Link up at 10 Gbps FDX Fixed None
 +-------------------------------+---------------+---------------+---------------+---------------+---------------+-----------+
 |Node                           |calls          |objs           |realloc_count  |objs/call      |objs/sec(10E6) |cycles/call|   
 +-------------------------------+---------------+---------------+---------------+---------------+---------------+-----------+
-|ip4_lookup                     |4              |2000           |2              |500.000        |0.002000       |25905.0000 |
+|ip4_lookup                     |4              |2000           |2              |500.000        |0.002000       |30722.0000 |
 |	ip4_lookup_error        |               |1000           |               |               |               |           |
-|ip4_rewrite                    |4              |1000           |2              |250.000        |0.001000       |8604.0000  |
-|ethdev_tx-0                    |4              |500            |1              |125.000        |0.000500       |57687.0000 |
-|ethdev_tx-1                    |4              |500            |1              |125.000        |0.000500       |42469.0000 |
-|pkt_drop                       |4              |1000           |2              |250.000        |0.001000       |12828.0000 |
-|ethdev_rx-0-0                  |6258451        |1000           |2              |0.000          |0.001000       |175.0000   |
-|ethdev_rx-1-0                  |6258456        |1000           |2              |0.000          |0.001000       |174.0000   |
-|pkt_cls                        |4              |2000           |2              |500.000        |0.002000       |26736.0000 |
+|ip4_rewrite                    |4              |1000           |2              |250.000        |0.001000       |8782.0000  |
+|ethdev_tx-0                    |4              |500            |1              |125.000        |0.000500       |51343.0000 |
+|ethdev_tx-1                    |4              |500            |1              |125.000        |0.000500       |33629.0000 |
+|pkt_drop                       |4              |1000           |2              |250.000        |0.001000       |13146.0000 |
+|ethdev_rx-0-0                  |6486708        |1000           |2              |0.000          |0.001000       |169.0000   |
+|ethdev_rx-1-0                  |6486713        |1000           |2              |0.000          |0.001000       |168.0000   |
+|pkt_cls                        |4              |2000           |2              |500.000        |0.002000       |25869.0000 |
 +-------------------------------+---------------+---------------+---------------+---------------+---------------+-----------+
 Closing port 0... Done
 Closing port 1... Done
@@ -734,7 +741,7 @@ o1.pcap 500 pkts
     02:00:00:00:00:01 198.18.1.x ttl=63 500
 o1b.pcap 0 pkts</pre>
     </div>
-    <p class="output-caption">l3fwd-graph adds a route for each <em>enabled</em> port only: 198.18.0.0/24 to port 0 and 198.18.1.0/24 to port 1 (plus two IPv6 routes). Of the 2000 packets received, <code>ip4_lookup</code> found no route for 1000 (the .2 and .3 destinations), counted them in its <code>ip4_lookup_error</code> xstat and sent them to <code>pkt_drop</code>. The other 1000 went through <code>ip4_rewrite</code> to the two Tx nodes. The output pcaps confirm it: each port sent 500 packets with TTL 63 and the destination MAC of its next hop. The <code>ethdev_rx</code> rows show millions of calls with almost no objects: a source runs on every walk whether or not packets arrived. The "Feature arc not found" line is harmless: <code>ip4_rewrite</code> looks for the optional output feature arc (added in 25.07), which this application does not create.</p>
+    <p class="output-caption">l3fwd-graph adds a route for each <em>enabled</em> port only: 198.18.0.0/24 to port 0 and 198.18.1.0/24 to port 1 (plus two IPv6 routes). Of the 2000 packets received, <code>ip4_lookup</code> found no route for 1000 (the .2 and .3 destinations), counted them in its <code>ip4_lookup_error</code> xstat and sent them to <code>pkt_drop</code>. That counter is subject to the same 26.11 mis-addressing as in section 5: it is written 384 bytes before its slot, into memory belonging to something else. It reads back as a plausible 1000 only because those bytes happened to start at zero and nothing else wrote them, so a sensible value does not mean nothing was corrupted. The other 1000 went through <code>ip4_rewrite</code> to the two Tx nodes. The output pcaps confirm it: each port sent 500 packets with TTL 63 and the destination MAC of its next hop. The <code>ethdev_rx</code> rows show millions of calls with almost no objects: a source runs on every walk whether or not packets arrived. The "Feature arc not found" line is harmless: <code>ip4_rewrite</code> looks for the optional output feature arc (added in 25.07), which this application does not create.</p>
 
     <h3 id="feature-arcs">Feature arcs (25.07)</h3>
     <p>Edges are fixed when a graph is created. Real stacks also need behaviour that is switched on per interface while running: IPsec on port 2 only, a mirror on port 0, an ACL on one VRF. A <span class="key-term">feature arc</span> (<span class="src-path">lib/graph/rte_graph_feature_arc.h</span>, experimental) is an ordered list of optional feature nodes attached to a point in the graph, such as the IPv4 output path. The control plane calls <code>rte_graph_feature_enable(arc, index, feature, ...)</code> and <code>rte_graph_feature_disable()</code> for an index (usually a port); the arc's start node then steers each packet through only the features enabled for its index, in the arc's order, and packets for other indexes skip them. Features are registered like nodes (<code>RTE_GRAPH_FEATURE_REGISTER</code>), and out-of-tree feature nodes can be inserted between inbuilt ones without changing their code. The inbuilt <code>ip4_rewrite</code> node looks for the arc <code>rte_ip4_output_arc</code> at init; l3fwd-graph and dpdk-graph do not create it, hence the harmless "not found" line above.</p>
@@ -844,7 +851,7 @@ Initializing rx queues on lcore 1 ...
 Checking link status...Done
 Port 0 Link up at 10 Gbps FDX Fixed None
 Port 1 Link up at 10 Gbps FDX Fixed None
-<span class="dim">GRAPH: graph_pcap_file_open():107 pcap filename: ./dg_trace_V8ykI7.pcapng</span>
+<span class="dim">GRAPH: graph_pcap_file_open():107 pcap filename: ./dg_trace_BS5a5U.pcapng</span>
 <span class="dim">NODE: ethdev_rx: ethdev_ptype_setup():162 Enabling ptype callback for required ptypes on port 0</span>
 <span class="dim">NODE: ip4_rewrite: ip4_rewrite_node_init():505 Feature arc "rte_ip4_output_arc" not found</span>
 <span class="dim">APP_GRAPH: Entering main loop on lcore 1, graph worker_1(0x126eae080)</span>
@@ -955,7 +962,7 @@ load_raw(size_t promised_bytes)
     </div>
 
     <h3 id="interp-jit">Interpreter vs JIT</h3>
-    <p>Once loaded, a program can run in the interpreter (a <code>switch</code> over opcodes, <span class="src-path">lib/bpf/bpf_exec.c</span>) or as native code produced by the JIT at load time. The 26.07 execution API takes a burst of argument sets and a flag that selects the JIT:</p>
+    <p>Once loaded, a program can run in the interpreter (a <code>switch</code> over opcodes, <span class="src-path">lib/bpf/bpf_exec.c</span>) or as native code produced by the JIT at load time. The 26.07 execution API takes a burst of argument sets and a flag that selects the JIT. <code>rte_bpf_get_jit_ex(bpf, &amp;jit)</code> fills a <code>struct rte_bpf_jit_ex</code> with the generated code's entry points (<code>jit.func1</code> for the one-argument form) and its size <code>jit.sz</code>, which is where the "JIT code 67 bytes" line below comes from; <code>jit.raw</code> is NULL if the JIT did not run (no JIT for the architecture, or it failed). The older <code>rte_bpf_get_jit()</code> returns only the one-argument function pointer and size. When the program is no longer used, <code>rte_bpf_destroy()</code> frees it and its JIT code (it accepts NULL, so <code>bpf_filter.c</code> also calls it on the rejected load).</p>
     <div class="code-block">
       <div class="code-head"><span class="file">code/bpf_filter.c: running both, checking they agree</span><span class="lang">C</span></div>
 <pre data-lines data-hl="6,7"><code class="language-c">	static struct rte_bpf_prog_ctx ctx[NB_PKTS];
@@ -990,13 +997,13 @@ load with prog_arg size 64 (a lie: the program may read byte 78):
 <span class="err">BPF: evaluate(): memory boundary violation at pc: 10</span>
 <span class="err">BPF: rte_bpf_load_ex(): failed, error code: 22</span>
 <span class="err">  -&gt; REJECTED by the verifier (rte_errno=22: Invalid argument)</span>
-load with prog_arg size 128: accepted, JIT code 67 bytes at 0x7f8b1499b000
+load with prog_arg size 128: accepted, JIT code 67 bytes at 0x7fdef2197000
 <span class="err">interpreter: keep 881 drop 119 | JIT: keep 881 drop 119 | mismatches 0</span>
 rte_bpf_exec(pkt 1) = 0, jit.func1(pkt 1) = 0
-  interpreter  cycles/packet: median 111.9  (min 111.2, max 114.9, 5 runs x 200 x 1000 pkts)
-  JIT          cycles/packet: median 22.6  (min 22.6, max 23.2, 5 runs x 200 x 1000 pkts)</pre>
+  interpreter  cycles/packet: median 149.4  (min 148.4, max 149.7, 5 runs x 200 x 1000 pkts)
+  JIT          cycles/packet: median 31.7  (min 31.4, max 31.9, 5 runs x 200 x 1000 pkts)</pre>
     </div>
-    <p class="output-caption"><code>rte_bpf_dump()</code> disassembles the array. With 64 promised bytes the verifier stops at pc 10, the load through the computed pointer, with EINVAL. With 128 the program loads and the x86 JIT emits 67 bytes of machine code. Both engines keep 881 and drop 119 of the 1000 packets (every packet with <code>i % 7 == 1</code> that is not claimed by an earlier rule in <code>mkpcap.py</code>), with no disagreement. Timing, median of 5 runs of 200 &times; 1000 packets: <strong>111.9 cycles per packet interpreted (min 111.2, max 114.9) and 22.6 with the JIT (min 22.6, max 23.2)</strong>, about 5 times faster. Earlier runs on this shared VM gave 149.4/31.9 and 78.8/16.0: the absolute numbers move with the host's load, the ratio stayed near 5.</p>
+    <p class="output-caption"><code>rte_bpf_dump()</code> disassembles the array. With 64 promised bytes the verifier stops at pc 10, the load through the computed pointer, with EINVAL. With 128 the program loads and the x86 JIT emits 67 bytes of machine code. Both engines keep 881 and drop 119 of the 1000 packets (every packet with <code>i % 7 == 1</code> that is not claimed by an earlier rule in <code>mkpcap.py</code>), with no disagreement. Timing, median of 5 runs of 200 &times; 1000 packets: <strong>149.4 cycles per packet interpreted (min 148.4, max 149.7) and 31.7 with the JIT (min 31.4, max 31.9)</strong>, about 5 times faster. Earlier runs on this shared VM gave 111.9/22.6 and 78.8/16.0: the absolute numbers move with the host's load, the ratio stayed near 5.</p>
 
     <h3 id="cbpf">Classic BPF: the tcpdump language</h3>
     <p>Classic BPF (cBPF) is the older, 32-bit, two-register machine that tcpdump filters compile to. <code>pcap_compile()</code> turns "udp dst port 2001" into cBPF; <code>rte_bpf_convert()</code> translates that into eBPF and returns a <code>struct rte_bpf_prm</code> (free it with <code>rte_free()</code>). The converted program takes an <code>rte_mbuf *</code> (<code>RTE_BPF_ARG_PTR_MBUF</code>), and its packet loads become calls that go through <code>rte_pktmbuf_read()</code>, so they also work on segmented mbufs. Since 26.07 <code>rte_bpf_load_ex()</code> can also take the cBPF directly (<code>RTE_BPF_ORIGIN_CBPF</code>).</p>
@@ -1480,7 +1487,7 @@ compilation terminated.
 1. codegen  swx/route.spec -&gt; swx/gen/route.c
 2. compile  swx/gen/route.c -&gt; swx/gen/route.so
   $ gcc -c -O3 -fpic -Wno-deprecated-declarations -o swx/gen/route.o swx/gen/route.c -I $DPDK_SRC/lib/pipeline $(pkg-config --cflags libdpdk) &amp;&amp; gcc -shared swx/gen/route.o -o swx/gen/route.so
-   compile took 0.19 s
+   compile took 0.21 s
 3. build_from_lib swx/gen/route.so + swx/route.io
    pipeline ROUTE: 1 in ports, 3 out ports (incl. drop port), 2 actions, 1 tables
 4. control plane: stage entries from swx/route_table.txt, then commit
@@ -1507,7 +1514,7 @@ route_out1.pcap 500 pkts
 14
 INSTR_HDR_EMIT2_TX</pre>
     </div>
-    <p class="output-caption">The first run fails at step 2: the generated C includes <code>rte_swx_pipeline_internal.h</code>, which <code>meson install</code> does not install. With the source tree on the include path the compile takes 0.19 s. The commit returns 0 and <code>table_fprintf</code> shows the three entries (198.18.x.0 as <code>c612xx00</code>, mask /24, priority from the prefix length). Then 2000 calls of <code>rte_swx_pipeline_run(p, 16)</code>: 1000 packets in, 750 hits through <code>fwd</code>, 250 misses (198.18.3.x) through the default <code>drop</code>. The pcaps confirm the rewrite: per-prefix MACs and TTL 63. In the generated C, 14 lines name an <code>INSTR_</code> code. The code generator <span class="key-term">fuses</span> neighbouring instructions where it can: the two <code>emit</code>s and the <code>tx</code> became one <code>INSTR_HDR_EMIT2_TX</code>, one dispatch instead of three.</p>
+    <p class="output-caption">The first run fails at step 2: the generated C includes <code>rte_swx_pipeline_internal.h</code>, which <code>meson install</code> does not install. With the source tree on the include path the compile takes 0.21 s. The commit returns 0 and <code>table_fprintf</code> shows the three entries (198.18.x.0 as <code>c612xx00</code>, mask /24, priority from the prefix length). Then 2000 calls of <code>rte_swx_pipeline_run(p, 16)</code>: 1000 packets in, 750 hits through <code>fwd</code>, 250 misses (198.18.3.x) through the default <code>drop</code>. The pcaps confirm the rewrite: per-prefix MACs and TTL 63. In the generated C, 14 lines name an <code>INSTR_</code> code. The code generator <span class="key-term">fuses</span> neighbouring instructions where it can: the two <code>emit</code>s and the <code>tx</code> became one <code>INSTR_HDR_EMIT2_TX</code>, one dispatch instead of three.</p>
     <div class="callout pitfall"><div class="callout-title">Freeing a pipeline and its control object</div>
       <p>The obvious teardown, <code>rte_swx_ctl_pipeline_free(ctl)</code> followed by <code>rte_swx_pipeline_free(p)</code>, printed "EAL: Error: Invalid memory" at exit in this tree. For a wildcard table that has no incremental add, the control object's "next" state points at the live table object (<span class="src-path">lib/pipeline/rte_swx_ctl.c</span>, <code>table_state_create()</code>), so both free it. <code>dpdk-pipeline</code> frees neither; <code>swx_run.c</code> frees only the pipeline. Also: <code>table_entry_read()</code> returns ordinary <code>malloc()</code> memory that you own, and there is no library function to free it.</p>
     </div>
@@ -1515,7 +1522,7 @@ INSTR_HDR_EMIT2_TX</pre>
     <div class="widget" id="w-gantt">
       <div class="widget-head"><span class="widget-title">Packet threads: hiding table-lookup latency (illustrative timing)</span><span class="badge">animation</span></div>
       <div class="widget-body">
-        <svg viewBox="0 0 720 210" role="img" aria-label="Two timelines for four packets. Without interleaving the core stalls during each table lookup; with packet threads it runs other packets while lookups are in flight."></svg>
+        <div class="scroll-x w-scroll"><svg viewBox="0 0 720 210" role="img" aria-label="Two timelines for four packets. Without interleaving the core stalls during each table lookup; with packet threads it runs other packets while lookups are in flight."></svg></div>
         <div class="stat-row">
           <div class="stat"><div class="stat-label">one packet at a time</div><div class="stat-value" id="gt-seq">0<span class="stat-unit">units</span></div></div>
           <div class="stat"><div class="stat-label">packet threads</div><div class="stat-value" id="gt-int">0<span class="stat-unit">units</span></div></div>
@@ -1555,10 +1562,10 @@ INSTR_HDR_EMIT2_TX</pre>
     <ul>
       <li><strong>Graph creation fails, or the graph is bigger than you thought</strong>: every node reachable through <code>next_nodes[]</code> is pulled in, so a typo in an edge name ("not registered") or a node no source reaches ("isolated node") fails the create. Read <code>rte_errno</code> and the GRAPH log lines, and check the result with <code>rte_graph_export()</code>.</li>
       <li><strong>Assuming <code>stream_move</code> is always free</strong>: it swaps only when the next stream is empty; otherwise it is <code>rte_node_enqueue()</code>, a copy. In a converge node, one input is always copied.</li>
-      <li><strong>Per-node counters that print enormous numbers</strong>: in this 26.11 tree, node xstats write into the next node (section 5). Keep counters in <code>node-&gt;ctx</code> until the fix lands.</li>
+      <li><strong>Per-node counters that print enormous numbers</strong>: in this 26.11 tree, every node's xstats are written <code>sizeof(struct rte_node)</code> bytes before their slot, into whatever lies there (section 5). Keep counters in <code>node-&gt;ctx</code> until the fix lands.</li>
       <li><strong>Source nodes doing heavy work on empty polls</strong>: they run on every walk (l3fwd-graph: six million <code>ethdev_rx</code> calls for 1000 packets). Return early when there is nothing.</li>
-      <li><strong>Pinning in mcore dispatch is not absolute</strong>: when the target's work queue is full the node runs locally ("sched fail"). Node code must be safe to run on any lcore of the cluster.</li>
-      <li><strong>Leaving graph pcap enabled</strong>: the wrapper costs on every call, even after the packet limit is reached.</li>
+      <li><strong>Pinning in mcore dispatch is not absolute</strong>: when the target graph's pool of work-queue entries is empty the node runs locally ("sched fail"); when only the ring is full the producer spins instead. Node code must be safe to run on any lcore of the cluster. Raise <code>dispatch.mp_capacity</code> / <code>wq_size_max</code> in <code>struct rte_graph_param</code> if fallbacks matter.</li>
+      <li><strong>Leaving graph pcap enabled</strong>: <code>graph_pcap_dispatch()</code> replaces every node's process function and still runs on every call (a check plus an extra indirect call) after the packet limit is reached.</li>
       <li><strong>Lying to the BPF verifier, or being too honest</strong>: <code>prog_arg.size</code> is a promise about readable bytes. Too small and the load fails; too large and your program may read past real packet data. Promise what the shortest packet you pass really has, and pass only packets at least that long (or use mbuf arguments and <code>rte_pktmbuf_read</code>-style loads).</li>
       <li><strong>Byte order in eBPF</strong>: loads are host-endian. Compare against byte-swapped constants (0x0008 for IPv4) or use the <code>be16</code>/<code>be32</code> conversion instructions.</li>
       <li><strong>Using <code>bpf_def.h</code> opcode macros</strong>: they are private in 26.11; define the opcodes you need or generate code with clang.</li>
@@ -1588,9 +1595,9 @@ INSTR_HDR_EMIT2_TX</pre>
         <div class="q-text">You add three routes with <code>rte_swx_ctl_pipeline_table_entry_add()</code> and start traffic without calling commit. What do packets see?</div>
         <div class="q-opts"><button class="q-opt">The routes, added one by one as they were staged</button><button class="q-opt">The old table: staged entries are invisible until the commit</button><button class="q-opt">An error on every lookup</button></div>
       </div>
-      <div class="q" data-answer="0" data-explain="The work queue of disp-lc2 was full, so the library ran d_work on lcore 1 instead of dropping the stream, and counted it in sched fail.">
-        <div class="q-text">In <code>graph_dispatch</code>, <code>d_work</code> was pinned to lcore 2, yet 4064 objects ran on lcore 1. Why?</div>
-        <div class="q-opts"><button class="q-opt">Lcore 2's work queue was full, so the node ran locally ("sched fail")</button><button class="q-opt">The affinity was set after the clone</button><button class="q-opt">l3fwd-graph's RTE_GRAPH_MODEL_SELECT forced RTC</button></div>
+      <div class="q" data-answer="0" data-explain="disp-lc2's mempool of work-queue entries was exhausted (rte_mempool_get failed), so the library ran d_work on lcore 1 instead of dropping the stream, and counted it in sched fail. A full ring alone would have made lcore 1 spin, not fall back.">
+        <div class="q-text">In <code>graph_dispatch</code>, <code>d_work</code> was pinned to lcore 2, yet 6336 objects ran on lcore 1. Why?</div>
+        <div class="q-opts"><button class="q-opt">No free work-queue entry was left in lcore 2's graph mempool, so the node ran locally ("sched fail")</button><button class="q-opt">The affinity was set after the clone</button><button class="q-opt">l3fwd-graph's RTE_GRAPH_MODEL_SELECT forced RTC</button></div>
       </div>
       <div class="controls"><button class="btn small quiz-reset" type="button">Reset</button></div>
     </div>
@@ -1641,20 +1648,20 @@ total registered in this binary (incl. lib/node): 22
 graph 'mini' id=0, worker model=RTC
 after 1 walk : generated=32 decapped=8 ip4=32 sunk=32
 after 1000 walks: generated=32000 decapped=8000 ip4=32000 sunk=32000
-cycles per walk (32 pkts, stats on, pcap off): 6064
+cycles per walk (32 pkts, stats on, pcap off): 6838
 mbufs in use after the run: 0 (expect 0: sink freed all)
 cluster stats (one row per node):
 +-------------------------------+---------------+---------------+---------------+---------------+---------------+-----------+
 |Node                           |calls          |objs           |realloc_count  |objs/call      |objs/sec(10E6) |cycles/call|   
 +-------------------------------+---------------+---------------+---------------+---------------+---------------+-----------+
-|gen                            |1000           |32000          |2              |32.000         |0.000008       |4151.0000  |
-|classify                       |1000           |32000          |1              |32.000         |0.000008       |406.0000   |
-|decap                          |1000           |8000           |1              |8.000          |0.000002       |48.0000    |
-|ip4                            |1000           |32000          |1              |32.000         |0.000008       |665.0000   |
-|count                          |1000           |32000          |1              |32.000         |0.000008       |181.0000   |
+|gen                            |1000           |32000          |2              |32.000         |0.000002       |4797.0000  |
+|classify                       |1000           |32000          |1              |32.000         |0.000002       |586.0000   |
+|decap                          |1000           |8000           |1              |8.000          |0.000000       |48.0000    |
+|ip4                            |1000           |32000          |1              |32.000         |0.000002       |591.0000   |
+|count                          |1000           |32000          |1              |32.000         |0.000002       |198.0000   |
 |	class_tunnel_4789       |               |16045690981402826360|               |               |               |           |
 |	class_plain             |               |21474839616    |               |               |               |           |
-|sink                           |1000           |32000          |1              |32.000         |0.000008       |275.0000   |
+|sink                           |1000           |32000          |1              |32.000         |0.000002       |276.0000   |
 +-------------------------------+---------------+---------------+---------------+---------------+---------------+-----------+
 count node ctx counters: tunnel(4789)=8000 plain=24000</pre></div>
         <p class="output-caption">The ctx counters are right: 8000 tunnel and 24000 plain packets in 1000 walks. The xstat rows are the bug from section 5 (without <code>-x</code> they are never incremented, so they show sink's raw fence and offset words).</p>
@@ -1759,11 +1766,11 @@ macport_out1.pcap 1000 pkts
       <div class="box-title">Summary</div>
       <ul>
         <li>The graph library turns a data plane into named nodes joined by edges. Nodes process vectors of objects and push them on with <code>enqueue_x1/x2/x4</code>, <code>enqueue</code>, <code>stream_get/put</code> or the home-run <code>stream_move</code>, which swaps only into an empty stream.</li>
-        <li>In 26.11 the walk takes the lowest bit of a pending bitmap ordered by longest-path depth, so converge nodes run once per walk after all their branches.</li>
+        <li>In 26.11 the walk takes the lowest bit of a pending bitmap ordered by longest-path depth, so in an acyclic graph converge nodes run once per walk after all their branches (feedback edges can still cause a second visit).</li>
         <li>Observe graphs with cluster stats, <code>rte_graph_export()</code>, per-node pcapng capture and (with <code>RTE_GRAPH_PROFILE</code>) burst-size buckets. Node xstats are mis-addressed in this tree; use <code>node-&gt;ctx</code>.</li>
-        <li>RTC clones one graph per core; mcore dispatch pins nodes to cores and passes streams through work queues, running locally when a queue is full. Prebuilt l3fwd-graph is compiled RTC-only.</li>
+        <li>RTC clones one graph per core; mcore dispatch pins nodes to cores and passes streams through work queues, running locally when no work-queue entry is free (a full ring only makes the producer spin). Prebuilt l3fwd-graph is compiled RTC-only.</li>
         <li>lib/node provides Rx/Tx, classification, LPM/FIB lookup, rewrite, reassembly, kernel and drop nodes, configured through <code>rte_node_*</code> control calls.</li>
-        <li>eBPF programs are loaded with <code>rte_bpf_load_ex()</code> from raw instructions, cBPF or ELF; the verifier checks every memory access against the argument promise; the JIT ran about 5 times faster than the interpreter here (22.6 vs 111.9 cycles per packet, medians). Programs attach to Rx/Tx queues or run anywhere via <code>exec_burst_ex</code>. Validate objects with <code>dpdk-validate-bpf</code> first.</li>
+        <li>eBPF programs are loaded with <code>rte_bpf_load_ex()</code> from raw instructions, cBPF or ELF; the verifier checks every memory access against the argument promise; the JIT ran about 5 times faster than the interpreter here (31.7 vs 149.4 cycles per packet, medians). Programs attach to Rx/Tx queues or run anywhere via <code>exec_burst_ex</code>. Validate objects with <code>dpdk-validate-bpf</code> first.</li>
         <li>The SWX pipeline compiles a P4-like spec to C, builds it into a .so at start-up, and lets a control plane stage table changes and commit them atomically. Its interleaved packet threads hide lookup latency.</li>
         <li>26.11 removed the legacy <code>rte_pipeline</code>/<code>rte_table</code>/<code>rte_port</code> API, test-pipeline and ip_pipeline. SWX and examples/pipeline remain.</li>
       </ul>

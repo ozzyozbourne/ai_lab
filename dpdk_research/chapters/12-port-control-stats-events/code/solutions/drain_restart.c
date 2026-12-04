@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause
- * Exercise 6 solution: take RX queue 1 of a running tap port out of
+ * Exercise 4 solution: take RX queue 1 of a running tap port out of
  * service and back, without stopping the port, without leaking mbufs and
  * without delivering stale frames.
  *
@@ -12,7 +12,8 @@
  *   5. discard the backlog that queued while stopped (stale), then
  *      resume polling
  * Leak check: rte_mempool_in_use_count() must return to its baseline
- * (tap keeps nb_desc mbufs per RX queue), and to 0 after close.
+ * (tap keeps one pre-allocated mbuf per RX queue: the baseline is 2 for
+ * 2 queues, whatever nb_desc is), and to 0 after close.
  *
  * Run: ./drain_restart -l 0 --no-pci --no-huge -m 128 --file-prefix=ch12-dr \
  *        --vdev=net_tap0,iface=ch12tap7

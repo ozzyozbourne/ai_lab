@@ -6,6 +6,7 @@
 #   1. kvargs_demo, vdev_runtime, devargs_iter (+ the iterator crash)
 #   2. testpmd on two net_null ports, io forwarding, --stats-period 2
 #   3. the --total-num-mbufs rule: testpmd without it on --no-huge -m 256
+#   3b. the background rule: testpmd with stdin at EOF stops at once
 #   4. pcap replay: macswap + loop topology into out.pcap, with and without
 #      --no-flush-rx
 #   5. tap: kernel -> DPDK (Python raw socket, rxonly) and DPDK -> kernel
@@ -15,7 +16,8 @@
 #   6b. dpdk-devbind.py --status-dev net (read-only; nothing is bound)
 #   7. testpmd_recipes.sh (recipes R1-R9 and the debugger block D1-D2)
 #   8. the two exercise solutions
-#   9. ladder.sh (about 5 minutes; LADDER=0 skips it)
+#   9. ladder.sh (about 5 minutes; LADDER=0 skips it; it leaves ladder.csv
+#      alone unless UPDATE_CSV=1 is set)
 #
 # All runs: --no-pci, --no-huge -m <= 256, a unique --file-prefix=ch09-*,
 # timeout -s INT. Interfaces ch09tap0 and veths ch09a..d are removed by the
@@ -56,6 +58,11 @@ DI="./devargs_iter -l 0 --no-pci --no-huge -m 128 --file-prefix=ch09-iter --vdev
 say "$DI -- --crash"
 timeout 10 stdbuf -oL $DI -- --crash 2>&1 | strip | tail -2
 echo "[exit status ${PIPESTATUS[0]}]"
+# class=vdpa IS a registered rte_class (lib/vhost/vdpa.c), so it gets past the
+# class lookup that stops class=crypto and reaches the same strlen(NULL)
+say "$DI -- class=vdpa"
+timeout 10 stdbuf -oL $DI -- class=vdpa 2>&1 | strip | tail -2
+echo "[exit status ${PIPESTATUS[0]}]"
 
 echo; echo "################ 2. testpmd: io forwarding between two net_null ports ################"
 say "dpdk-testpmd -l 0-1 --no-pci --no-huge -m 256 --file-prefix=ch09-tp --vdev=net_null0 --vdev=net_null1 -- --total-num-mbufs=16384 --stats-period 2 --forward-mode=io"
@@ -73,6 +80,14 @@ tp 10 "$WORK/nm.log" -l 0-1 --no-pci --no-huge -m 256 --file-prefix=ch09-nombuf 
 	--vdev=net_null0 -- --stats-period 1
 echo "[exit status $?]"
 grep -E "mbuf pool|Cannot|EAL: Error|failed" "$WORK/nm.log"
+
+echo; echo "################ 3b. the background rule: no -i, no --stats-period, stdin at EOF ################"
+say "dpdk-testpmd -l 0-1 --no-pci --no-huge -m 256 --file-prefix=ch09-bg --vdev=net_null0 --vdev=net_null1 -- --total-num-mbufs=8192 < /dev/null"
+SECONDS=0
+tp 10 "$WORK/bg.log" -l 0-1 --no-pci --no-huge -m 256 --file-prefix=ch09-bg \
+	--vdev=net_null0 --vdev=net_null1 -- --total-num-mbufs=8192 < /dev/null
+echo "[exit status $?, ran about ${SECONDS}s of the 10s allowed]"
+grep -E "Press enter|Telling cores|Accumulated forward|RX-packets:|Bye" "$WORK/bg.log"
 
 echo; echo "################ 4. pcap replay with macswap ################"
 python3 -I mkpcap.py "$WORK/in.pcap" 100 | sed "s#$WORK#\$WORK#"

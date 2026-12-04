@@ -44,6 +44,11 @@ EAL="--no-pci --no-huge"
 echo "=== 1. rss_lab: Toeplitz, symmetric RSS, RETA, adjust_tuple, port capabilities ==="
 run ./rss_lab -l 0 $EAL -m 128 --file-prefix=ch15-rss --vdev=net_null0
 
+echo "--- the GFNI line again, with the EAL SIMD limit raised to 512 bits ---"
+echo "\$ ./rss_lab -l 0 $EAL -m 128 --file-prefix=ch15-rss --force-max-simd-bitwidth=512 --vdev=net_null0 | grep GFNI"
+timeout -s INT -k 5 30 ./rss_lab -l 0 $EAL -m 128 --file-prefix=ch15-rss \
+	--force-max-simd-bitwidth=512 --vdev=net_null0 2>&1 | grep GFNI
+
 echo
 echo "=== 2. rss_fanout.sh: real steering with af_packet fanout_mode=hash ==="
 ./rss_fanout.sh
@@ -101,5 +106,5 @@ run "$E/dpdk-packet_ordering" -l 0-3 $EAL -m 256 --file-prefix=ch15-po2 \
 	--vdev=net_null0 --vdev=net_null1 -- -p 0x3
 
 echo
-echo "=== 8. compare.sh: the models side by side (median of 5) ==="
+echo "=== 8. compare.sh: the models side by side (median of 5; compression: 7 interleaved pairs) ==="
 ./compare.sh

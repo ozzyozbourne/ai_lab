@@ -81,7 +81,13 @@ restart_table(void)
 		rssc.rx_adv_conf.rss_conf.rss_hf = di.flow_type_rss_offloads;
 		if (di.flow_type_rss_offloads == 0)
 			rssc.rxmode.mq_mode = RTE_ETH_MQ_RX_NONE;
-		ch12_port_init(p, 1, 1, mp, &rssc, NULL, 1);
+		r = ch12_port_init(p, 1, 1, mp, &rssc, NULL, 1);
+		if (r < 0) {
+			printf("port %u: init -> %s, column skipped\n", p, rcname(r));
+			for (i = 0; i < RTE_DIM(pr); i++)
+				pr[i].rc[k] = r;
+			continue;
+		}
 		pr[0].rc[k] = rte_eth_dev_configure(p, 2, 2, &c);
 		c.rxmode.offloads = RTE_ETH_RX_OFFLOAD_SCATTER;
 		pr[1].rc[k] = rte_eth_dev_configure(p, 1, 1, &c);
@@ -166,10 +172,23 @@ outage(uint16_t port, const char *name)
 	static uint16_t arg;
 	double us[5], hz = rte_get_timer_hz();
 	uint64_t before, after;
+	struct rte_eth_conf saved;
 	unsigned i;
+	int rc;
 
 	arg = port;
-	ch12_port_init(port, 1, 1, mp, NULL, NULL, 1);
+	rc = ch12_port_init(port, 1, 1, mp, NULL, NULL, 1);
+	/* rte_eth_dev_conf_get(): the configuration ethdev stored at the
+	 * last rte_eth_dev_configure(). Each restart below re-applies it. */
+	if (rc == 0)
+		rc = rte_eth_dev_conf_get(port, &saved);
+	if (rc != 0) {
+		printf("  %-6s init/conf_get -> %s, skipped\n", name, rcname(rc));
+		return;
+	}
+	printf("  %-6s conf_get -> OK (mq_mode %d, rx offloads 0x%" PRIx64 "): "
+	       "the config each restart re-applies\n", name,
+	       (int)saved.rxmode.mq_mode, saved.rxmode.offloads);
 	atomic_store(&run_worker, 1);
 	rte_eal_remote_launch(worker, &arg, 1);
 	rte_delay_ms(50);
@@ -184,8 +203,10 @@ outage(uint16_t port, const char *name)
 		t0 = rte_get_timer_cycles();
 		/* 2. the restart itself */
 		rte_eth_dev_stop(port);
-		ch12_port_init(port, 1, 1, mp, NULL, NULL, 1);
+		rc = ch12_port_init(port, 1, 1, mp, &saved, NULL, 1);
 		t1 = rte_get_timer_cycles();
+		if (rc != 0)
+			printf("  restart %u -> %s\n", i, rcname(rc));
 		after = atomic_load(&fwd_pkts);
 		/* 3. let the data path go again */
 		atomic_store(&pause_req, 0);
@@ -295,8 +316,9 @@ main(int argc, char **argv)
 	outage(P_TAP, "tap");
 
 	printf("\n(Part 3 pipeline running until SIGINT)\n");
-	ch12_port_init(P_NULL, 1, 1, mp, NULL, NULL, 1);
-	ch12_port_init(P_RING, 1, 1, mp, NULL, NULL, 1);
+	if (ch12_port_init(P_NULL, 1, 1, mp, NULL, NULL, 1) < 0 ||
+	    ch12_port_init(P_RING, 1, 1, mp, NULL, NULL, 1) < 0)
+		rte_exit(EXIT_FAILURE, "Part 3: port init failed\n");
 	atomic_store(&run_worker, 1);
 	rte_eal_remote_launch(worker, &pipe_arg, 1);
 	while (!got_sigint)

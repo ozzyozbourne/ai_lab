@@ -44,7 +44,29 @@ printf "%-34s %8s %8s %8s\n" "model (lcores busy)" median min max
 run_model "RTC queue-per-lcore (2)"      rtc  rtc_multiqueue      0-2 --null --seconds "$SECS" --work "$WORK"
 run_model "pipeline RX/2W/TX (4)"        pipe pipeline_rings      0-3 --seconds "$SECS" --work "$WORK"
 run_model "distributor + 2 workers (3)"  dist distributor_reorder 0-2 --bench --seconds "$SECS" --work "$WORK"
+
+# Pointer compression: the two variants are run INTERLEAVED (ptr, cmp, ptr,
+# cmp, ...) so that a noisy neighbour on this shared VM hits both equally,
+# and with more repetitions. Even so, run-to-run spread is large here.
+PREPS=${PREPS:-7}
+one_pipe() {
+	timeout -s INT -k 5 20 ./pipeline_rings -l 0-3 --no-pci --no-huge -m 256 \
+		--file-prefix="ch15-cmp-$1" --vdev=net_null0,size=64 -- \
+		--seconds "$SECS" --work 0 "${@:2}" 2>/dev/null \
+		| sed -n 's/^RESULT .*mpps=\([0-9.]*\).*/\1/p'
+}
+summ() {
+	local label=$1; shift
+	printf '%s\n' "$@" | sort -g | awk -v l="$label" -v runs="$*" '
+		{ a[NR] = $1 }
+		END { printf "%-34s %8.2f %8.2f %8.2f   runs: %s\n", l, a[int((NR+1)/2)], a[1], a[NR], runs }'
+}
+ptr=(); cmp=()
+for r in $(seq 1 "$PREPS"); do
+	v=$(one_pipe pptr); ptr+=("${v:-0}")
+	v=$(one_pipe pcmp --compress); cmp+=("${v:-0}")
+done
 echo
-echo "Pointer compression on the pipeline rings, WORK=0:"
-run_model "pipeline, 8-byte pointers"    pptr pipeline_rings      0-3 --seconds "$SECS" --work 0
-run_model "pipeline, 4-byte compressed"  pcmp pipeline_rings      0-3 --seconds "$SECS" --work 0 --compress
+echo "Pointer compression on the pipeline rings, WORK=0, $PREPS interleaved pairs:"
+summ "pipeline, 8-byte pointers" "${ptr[@]}"
+summ "pipeline, 4-byte compressed" "${cmp[@]}"

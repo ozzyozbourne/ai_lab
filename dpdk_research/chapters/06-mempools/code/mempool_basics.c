@@ -9,7 +9,8 @@
  *      rte_mempool_from_obj() finds the pool from an object pointer.
  *   3. get/put of a single object and of a bulk, the counters
  *      rte_mempool_avail_count() / rte_mempool_in_use_count(), and the
- *      all-or-nothing rule of a bulk get (-ENOENT, nothing taken).
+ *      all-or-nothing rule of a bulk get (a negative errno from the
+ *      handler, -ENOBUFS for the ring; nothing taken).
  *   4. rte_mempool_mem_iter(): how many memory chunks back the pool, and a
  *      second, mbuf-sized (2304-byte) pool that shows how the page size (4 KB with
  *      --no-huge, 2 MB with hugepages) changes the bytes used per object.

@@ -42,16 +42,23 @@ int main(int argc, char **argv)
 		rte_exit(EXIT_FAILURE, "pool: %s\n", rte_strerror(rte_errno));
 
 	struct rte_mbuf *orig = rte_pktmbuf_alloc(mp);
-	memcpy(rte_pktmbuf_append(orig, 12), "ORIGINAL....", 12);
+	char *p = orig ? rte_pktmbuf_append(orig, 12) : NULL;
+	if (p == NULL)
+		rte_exit(EXIT_FAILURE, "alloc/append failed\n");
+	memcpy(p, "ORIGINAL....", 12);
 
 	printf("test 1: write through a clone\n");
 	struct rte_mbuf *cl = rte_pktmbuf_clone(orig, cp);
+	if (cl == NULL)
+		rte_exit(EXIT_FAILURE, "clone failed\n");
 	memcpy(rte_pktmbuf_mtod(cl, char *), "CLONE-WROTE!", 12);
 	int ok1 = same("original", orig, "ORIGINAL....");
 
 	printf("fix 1: rte_pktmbuf_copy, then write the copy\n");
 	memcpy(rte_pktmbuf_mtod(orig, char *), "ORIGINAL....", 12);   /* restore */
 	struct rte_mbuf *cpy = rte_pktmbuf_copy(orig, mp, 0, UINT32_MAX);
+	if (cpy == NULL)
+		rte_exit(EXIT_FAILURE, "copy failed\n");
 	memcpy(rte_pktmbuf_mtod(cpy, char *), "COPY-WROTE!!", 12);
 	int okf = same("original", orig, "ORIGINAL....");
 	same("copy", cpy, "COPY-WROTE!!");
@@ -61,8 +68,14 @@ int main(int argc, char **argv)
 
 	printf("test 2: prepend a header on two clones\n");
 	struct rte_mbuf *c2 = rte_pktmbuf_clone(orig, cp);
-	memcpy(rte_pktmbuf_prepend(cl, 4), "AAA:", 4);   /* dest A */
-	memcpy(rte_pktmbuf_prepend(c2, 4), "BBB:", 4);   /* dest B, same bytes! */
+	if (c2 == NULL)
+		rte_exit(EXIT_FAILURE, "clone failed\n");
+	char *ha = rte_pktmbuf_prepend(cl, 4);
+	char *hb = rte_pktmbuf_prepend(c2, 4);
+	if (ha == NULL || hb == NULL)
+		rte_exit(EXIT_FAILURE, "prepend failed\n");
+	memcpy(ha, "AAA:", 4);   /* dest A */
+	memcpy(hb, "BBB:", 4);   /* dest B, same bytes! */
 	int ok2 = same("clone A", cl, "AAA:");
 	same("clone B", c2, "BBB:");
 

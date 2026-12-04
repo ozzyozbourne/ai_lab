@@ -5,7 +5,8 @@
 # Read-only. Answers four questions about the CPUs a DPDK process polls on:
 #   1. Did the kernel isolate them?  (isolcpus, nohz_full, rcu_nocbs, irqaffinity)
 #   2. Which interrupts hit them?    (/proc/interrupts delta over N seconds)
-#   3. Which other threads run there? (ps -eLo psr: the CPU a thread last ran on)
+#   3. Which other threads run there? (per-thread CPU time delta over the same
+#      N seconds from /proc/*/task/*/stat, with the CPU each was on at the end)
 #   4. Does the hypervisor steal time? (/proc/stat "steal" column delta)
 #
 # Usage: ./isolation_check.sh [PID-of-DPDK-process] [seconds (default 5)]
@@ -38,12 +39,26 @@ else
 	CPUS=$(seq 0 $((NCPU - 1)) | tr '\n' ' ')
 fi
 
+# install the cleanup BEFORE the first snapshot, so Ctrl-C during the
+# sleep does not leave the temp files behind
+trap 'rm -f /tmp/.iso_*.$$' EXIT
+trap 'exit 130' INT TERM
 snap_irq()  { cat /proc/interrupts; }
 snap_stat() { grep '^cpu[0-9]' /proc/stat; }
-snap_irq > /tmp/.iso_irq1.$$; snap_stat > /tmp/.iso_stat1.$$
+# one line per thread: pid tid utime+stime(ticks) cpu-it-is-on comm
+# (comm may hold spaces, so split the line after the ") S " that ends it)
+snap_thr() {
+	awk '{
+		s = $0; i = match(s, /\) [A-Za-z] /); if (!i) next
+		comm = substr(s, index(s, "(") + 1, i - index(s, "(") - 1); gsub(/ /, "_", comm)
+		n = split(substr(s, i + 2), f, " ")
+		split(FILENAME, pp, "/")
+		print pp[3], pp[5], f[12] + f[13], f[37], comm
+	}' /proc/[0-9]*/task/[0-9]*/stat 2>/dev/null
+}
+snap_irq > /tmp/.iso_irq1.$$; snap_stat > /tmp/.iso_stat1.$$; snap_thr > /tmp/.iso_thr1.$$
 sleep "$SECS"
-snap_irq > /tmp/.iso_irq2.$$; snap_stat > /tmp/.iso_stat2.$$
-trap 'rm -f /tmp/.iso_*.$$' EXIT
+snap_irq > /tmp/.iso_irq2.$$; snap_stat > /tmp/.iso_stat2.$$; snap_thr > /tmp/.iso_thr2.$$
 
 echo
 echo "== 2. Interrupts per CPU during ${SECS}s (rows with any activity) =="
@@ -59,14 +74,19 @@ awk -v ncpu="$NCPU" '
 echo "  (LOC = local timer ticks: ~250/s or ~1000/s per busy CPU unless nohz_full stops them)"
 
 echo
-echo "== 3. Other threads that used CPU on the watched CPUs =="
+echo "== 3. Other threads that used CPU during the ${SECS}s window, on the watched CPUs =="
 printf "  %-5s %-8s %-8s %6s  %s\n" cpu pid tid "%cpu" command
+HZ=$(getconf CLK_TCK)
 for c in $CPUS; do
-	ps -eLo psr=,pid=,tid=,pcpu=,comm= | awk -v c="$c" -v me="$PID" \
-		'$1 == c && $4 > 0.0 && $2 != me {printf "  %-5s %-8s %-8s %6s  %s\n", $1, $2, $3, $4, $5}' \
-		| sort -k4 -gr | head -5
+	awk -v c="$c" -v me="$PID" -v hz="$HZ" -v secs="$SECS" '
+		NR == FNR { t[$2] = $3; next }
+		($2 in t) && $4 == c && $1 != me && $3 > t[$2] {
+			printf "  %-5s %-8s %-8s %6.1f  %s\n", $4, $1, $2, 100 * ($3 - t[$2]) / (hz * secs), $5
+		}' /tmp/.iso_thr1.$$ /tmp/.iso_thr2.$$ | sort -k4 -gr | head -5
 done
-echo "  (kernel threads such as kworker/N, ksoftirqd/N, rcuc/N belong to CPU N)"
+echo "  (%cpu = CPU time used in the window; cpu = where the thread was at the end of it,"
+echo "   so a thread that migrated away during the window is listed under its new CPU."
+echo "   Kernel threads such as kworker/N, ksoftirqd/N, rcuc/N belong to CPU N.)"
 
 echo
 echo "== 4. Steal time per CPU during ${SECS}s (time the hypervisor ran someone else) =="

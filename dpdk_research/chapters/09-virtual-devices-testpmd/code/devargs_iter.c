@@ -142,7 +142,11 @@ main(int argc, char **argv)
 	match_ports("net_null0,size=64");   /* old-syntax args are ignored ("+") */
 	match_ports("nosuch0");             /* no bus knows this name */
 	match_ports("class=crypto");        /* not an ethdev filter */
-	match_ports("bus=vdev/class=eth/driver=net_null");   /* parses, matches nothing */
+	/* Generic syntax with a driver layer: the ethdev iterator rebuilds the
+	 * bus part as "name=<bus-layer name>". Without name= that name is
+	 * empty and nothing matches; with name=net_null1 that port matches. */
+	match_ports("bus=vdev/class=eth/driver=net_null");   /* matches nothing */
+	match_ports("bus=vdev,name=net_null1/class=eth/driver=net_null");
 	printf("\nrte_devargs_parse() on -a / --vdev style strings\n");
 	parse_one("0000:02:00.0");
 	parse_one("02:00.0,txq_inline=128");

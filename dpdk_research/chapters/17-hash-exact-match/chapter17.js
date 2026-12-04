@@ -107,7 +107,7 @@
         draw(d);
       },
       steps: [
-        { caption: 'A small table: 8 buckets. Each slot holds a 16-bit signature and an index into the key store; we show the key\'s letter and its <em>alternative</em> bucket (→n). The keys themselves live in the key store on the right.',
+        { caption: 'A small table: 8 buckets. Each slot holds a 16-bit signature and an index into the key store; we show the key\'s letter and its <em>alternative</em> bucket (→n). The keys themselves live in the key store (the right-hand panel; on a narrow screen, scroll the picture sideways).',
           run: function (ctx) {
             ctx.data.info = [['Each entry knows its other bucket:'], ['alt = (bucket ^ sig) & mask', 'mono'], ['so moving it never re-reads the key.']];
             draw(ctx.data);

@@ -32,6 +32,15 @@
   .review-map td:first-child { white-space: nowrap; font-weight: 600; }
   .mini-steps { font-size: .86rem; }
   .bigbar { height: .9rem; border-radius: 3px; display: inline-block; vertical-align: middle; }
+  /* wide widgets: keep the SVG text readable on phones, scroll sideways instead */
+  .widget-body.wide { overflow-x: auto; }
+  .widget-body.wide > svg { min-width: 600px; }
+  .scroll-hint { display: none; font-size: .75rem; color: var(--text-muted); text-align: right; margin: .2rem 0 0; }
+  @media (max-width: 640px) {
+    .scroll-hint { display: block; }
+    .diagram .scroll-x, .widget-body.wide { scrollbar-width: thin; padding-bottom: .3rem;
+      background: linear-gradient(to left, var(--border), transparent 1.2rem) no-repeat right / 1.2rem 100%; }
+  }
 </style>
 </head>
 <body>
@@ -143,6 +152,7 @@
         <text class="svg-label small muted" x="470" y="225">egress: queues, delays, decides order</text>
       </svg>
       </div>
+      <p class="scroll-hint">&harr; scroll sideways</p>
       <figcaption><span class="fig-num"></span>Policing works at ingress and never queues; scheduling works at egress and decides order and timing. Both can drop, for different reasons.</figcaption>
     </figure>
 
@@ -228,6 +238,7 @@
         <text class="svg-label small" x="540" y="252"><tspan class="qy" font-weight="700">yellow</tspan>; else <tspan class="qr" font-weight="700">red</tspan> (rates add up)</text>
       </svg>
       </div>
+      <p class="scroll-hint">&harr; scroll sideways</p>
       <figcaption><span class="fig-num"></span>The three meters of <code>lib/meter</code>. srTCM has one rate: E only fills with tokens that C could not hold. The two-rate markers refill their second bucket at its own rate. In RFC 2698 a green packet takes tokens from <em>both</em> buckets, so PIR is a ceiling on the total; in RFC 4115 the buckets are independent, so EIR is extra on top of CIR.</figcaption>
     </figure>
 
@@ -334,9 +345,10 @@ Meters: srTCM CIR 1 MB/s CBS 15000 EBS 30000 | trTCM CIR 1 MB/s PIR 1.5 MB/s CBS
 
     <div class="widget" id="w-meter-step">
       <div class="widget-head"><span class="widget-title">srTCM step by step (the real numbers above)</span><span class="badge">predict, then step</span></div>
-      <div class="widget-body">
+      <div class="widget-body wide">
         <svg viewBox="0 0 640 200" role="img" aria-label="srTCM bucket levels C and E for packets 1 to 24"></svg>
       </div>
+      <p class="scroll-hint">&harr; scroll sideways</p>
     </div>
 
     <h3 id="meter-shares">What each meter does under sustained overload</h3>
@@ -484,7 +496,7 @@ policed.pcap: 5509 packets, 0 bad IPv4 checksums
     src 10.21.0.4  DSCP AF11  1009
     src 10.21.0.4  DSCP AF12  1000</pre>
 </div>
-    <p class="output-caption">Flows A and B (0.5 and 1 MB/s) are green. Flow C (2 MB/s = PIR) is half green, half yellow: 1009 green packets = 1 s at CIR plus the 10 kB in CBS, the rest re-marked AF12. Flow D (4 MB/s) is held to PIR: 2009 packets pass, 1991 are dropped. The pcap check confirms the re-marking and that every rewritten checksum is valid. Look at <code>src 10.21.0.3 DSCP AF13 4</code>: the generator pre-marked every 4th packet of flow C as AF13 (high drop precedence), and the colour-blind policer let 4 of them through as green, keeping their AF13 mark. Exercise 1 makes the policer respect incoming colours.</p>
+    <p class="output-caption">Flows A and B (0.5 and 1 MB/s) are green. Flow C (2 MB/s = PIR) is half green, half yellow: 1009 green packets = 1 s at CIR plus the 10 kB in CBS, the rest re-marked AF12. Flow D (4 MB/s) is held to PIR: 2009 packets pass, 1991 are dropped. The pcap check confirms the re-marking and that every rewritten checksum is valid. The generator pre-marks every 4th packet of flow B as AF12 and every 4th packet of flow C as AF13; green packets leave with their original DSCP, so flow B's <code>AF12 250</code> are input marks, not re-marks (the policer re-marked none of B's 1000 packets). Look at <code>src 10.21.0.3 DSCP AF13 4</code>: the generator pre-marked every 4th packet of flow C as AF13 (high drop precedence), and the colour-blind policer let 4 of them through as green, keeping their AF13 mark. Exercise 1 makes the policer respect incoming colours.</p>
 
     <h3 id="qos-meter-sample">The prebuilt sample: dpdk-qos_meter</h3>
     <p><code>examples/qos_meter</code> is the shipped version of the same idea: one srTCM or trTCM per flow (flow = byte 33 of the frame, the last byte of the destination IP), compile-time <code>APP_MODE</code> selecting the meter, and a 3x3 policy table indexed by input colour (read from byte 5, the last byte of the destination MAC) and output colour. It writes the resulting action back into byte 5, so you can read the colour of each forwarded packet with any sniffer. Its meter is srTCM colour-blind with CIR 46 MB/s, CBS 2048 and EBS 2048.</p>
@@ -520,7 +532,7 @@ sent 20000 frames of 1514 B in 0.163 s = 184.0 MB/s offered (qos_meter CIR = 46 
 received on ch21tap1: 15625 frames; colour byte: green 490, red 15135
 Core 1: port RX = 0, port TX = 1</pre>
 </div>
-    <p class="output-caption">At 2x CIR (92 MB/s) about half the packets are green, as theory says. But even at half the CIR 59 packets are red (425 at the CIR), and at 4x only 3% of the received frames are green instead of 25% (at 184 MB/s the kernel side also lost 4375 frames before DPDK saw them). Two details of the sample cause this. It meters a whole burst with <strong>one</strong> timestamp (<code>current_time = rte_rdtsc()</code> once per loop), and its CBS of 2048 bytes holds just one 1500-byte packet. So when the tap delivers several frames in one <code>rte_eth_rx_burst()</code>, all but the first find an empty bucket. <strong>CBS must be at least the largest burst you expect to see at once</strong>, in bytes. Also note: no packet was dropped. With green input, the table row <code>{GREEN, RED, RED}</code> only re-colours; drops happen only for packets that arrive yellow or red.</p>
+    <p class="output-caption">At 2x CIR (92 MB/s) about half the packets are green, as theory says. But even at half the CIR 59 packets are red (425 at the CIR), and at 4x only 3% of the received frames are green instead of 25% (at 184 MB/s, 4375 of the 20000 frames were also lost somewhere between the sending and the receiving socket: in the tap queues or in DPDK Rx/Tx at that rate; the count varies from run to run). Two details of the sample cause this. It meters a whole burst with <strong>one</strong> timestamp (<code>current_time = rte_rdtsc()</code> once per loop), and its CBS of 2048 bytes holds just one 1500-byte packet. So when the tap delivers several frames in one <code>rte_eth_rx_burst()</code>, all but the first find an empty bucket. <strong>CBS must be at least the largest burst you expect to see at once</strong>, in bytes. Also note: no packet was dropped. With green input, the table row <code>{GREEN, RED, RED}</code> only re-colours; drops happen only for packets that arrive yellow or red.</p>
 
     <!-- ============================================================ -->
     <h2 id="rte-sched"><span class="sec-num">5</span>The hierarchical scheduler: rte_sched</h2>
@@ -557,7 +569,7 @@ Core 1: port RX = 0, port TX = 1</pre>
         <rect class="svg-box c3" x="130" y="225" width="40" height="34"/><text class="svg-label center small" x="150" y="243">TC11</text>
         <rect class="svg-box c2" x="190" y="225" width="170" height="34"/><text class="svg-label center small" x="275" y="243">TC12 best effort</text>
         <path class="svg-line" d="M75,190 L37,225 M75,190 L75,225 M75,190 L150,225 M75,190 L275,225"/>
-        <text class="svg-label small" x="20" y="214">strict priority: TC0 first, TC12 last</text>
+        <text class="svg-label small" x="232" y="212">strict priority: TC0 first, TC12 last</text>
         <!-- queues -->
         <rect class="svg-slot full" x="27" y="280" width="20" height="30"/>
         <rect class="svg-slot full" x="65" y="280" width="20" height="30"/>
@@ -576,6 +588,7 @@ Core 1: port RX = 0, port TX = 1</pre>
         <text class="svg-label small muted" x="400" y="294">RTE_SCHED_BE_QUEUES_PER_PIPE = 4</text>
       </svg>
       </div>
+      <p class="scroll-hint">&harr; scroll sideways</p>
       <figcaption><span class="fig-num"></span>The five levels of <code>rte_sched</code> (<code>lib/sched/rte_sched.h</code>). Subports and pipes are shaped by token buckets; traffic classes are served in strict priority, each with its own rate limit per period; only the best-effort class has several queues, served by weighted round robin.</figcaption>
     </figure>
 
@@ -698,48 +711,64 @@ Core 1: port RX = 0, port TX = 1</pre>
 hierarchy: port 1000000 B/s, 1 subport, 4 pipes, 13 TCs, 16 queues/pipe, qsize 64
 
 --- A: no pacing (dequeue as fast as the CPU can) ---
-  pipe 0 (limit 100 kB/s): 249440984 B/s
-  pipe 1 (limit 400 kB/s): 748127953 B/s
-  pipe 2 (limit 400 kB/s): 748101953 B/s
-  pipe 3 (limit 400 kB/s): 748731953 B/s
-<span class="hl">  port total: 2494402843 B/s (port rate 1000000 B/s; payload only, the scheduler</span>
+  pipe 0 (limit 100 kB/s): 271696019 B/s
+  pipe 1 (limit 400 kB/s): 814856059 B/s
+  pipe 2 (limit 400 kB/s): 814830060 B/s
+  pipe 3 (limit 400 kB/s): 815573054 B/s
+<span class="hl">  port total: 2716955192 B/s (port rate 1000000 B/s; payload only, the scheduler</span>
               also counts 24 B framing overhead per packet)
-  by class:   TC0 1668344895 B/s   TC12(BE) 826057948 B/s
-  pipe 1 BE queues (WRR 1:1:1:1): 63487000 63488000 63488000 63489000 bytes
-  subport stats: TC0 enq 1668407 drop 308297 | BE enq 827068 drop 1149636
-  queue pipe1/TC0: enq 494176 dropped 0, length now 0
+  by class:   TC0 1817565749 B/s   TC12(BE) 899389443 B/s
+  pipe 0 by class: TC0 202413524 B/s   BE 69282495 B/s
+  pipe 0 TC0 credits per 40 ms period: 4000 B (one frame = 1024 B)
+  pipe 1 BE queues (WRR 1:1:1:1): 69117000 69119000 69119000 69119000 bytes
+  subport stats: TC0 enq 1817641 drop 335911 | BE enq 900414 drop 1253138
+  queue pipe1/TC0: enq 538388 dropped 0, length now 0
+  queue pipe0/TC0: enq 202477 dropped 335911, length now 62
 
 --- B: paced at 1 MB/s, TC0 may use 100% of the pipe ---
-<span class="hl">  pipe 0 (limit 100 kB/s):    99000 B/s</span>
-  pipe 1 (limit 400 kB/s):   293000 B/s
+<span class="hl">  pipe 0 (limit 100 kB/s):    98000 B/s</span>
+  pipe 1 (limit 400 kB/s):   294000 B/s
   pipe 2 (limit 400 kB/s):   292000 B/s
   pipe 3 (limit 400 kB/s):   292000 B/s
-<span class="hl">  port total: 976000 B/s (port rate 1000000 B/s; payload only, the scheduler</span>
+<span class="hl">  port total: 975999 B/s (port rate 1000000 B/s; payload only, the scheduler</span>
               also counts 24 B framing overhead per packet)
-<span class="hl">  by class:   TC0 874000 B/s   TC12(BE) 102000 B/s</span>
-  pipe 1 BE queues (WRR 1:1:1:1): 2000 3000 3000 3000 bytes
-  subport stats: TC0 enq 1130 drop 21898694 | BE enq 1126 drop 21898698
-  queue pipe1/TC0: enq 346 dropped 5474610, length now 64
+<span class="hl">  by class:   TC0 878999 B/s   TC12(BE) 97000 B/s</span>
+  pipe 0 by class: TC0 74000 B/s   BE 24000 B/s
+  pipe 0 TC0 credits per 40 ms period: 4000 B (one frame = 1024 B)
+  pipe 1 BE queues (WRR 1:1:1:1): 6000 6000 6000 7000 bytes
+  subport stats: TC0 enq 1135 drop 21780465 | BE enq 1121 drop 21780479
+  queue pipe1/TC0: enq 333 dropped 5445067, length now 64
+  queue pipe0/TC0: enq 138 dropped 5445262, length now 64
 
 --- C: paced, TC0 capped at 25% of the pipe, BE WRR 1:2:4:8 ---
   pipe 0 (limit 100 kB/s):    72000 B/s
   pipe 1 (limit 400 kB/s):   313000 B/s
   pipe 2 (limit 400 kB/s):   311000 B/s
   pipe 3 (limit 400 kB/s):   264000 B/s
-<span class="hl">  port total: 959999 B/s (port rate 1000000 B/s; payload only, the scheduler</span>
+  port total: 959999 B/s (port rate 1000000 B/s; payload only, the scheduler
               also counts 24 B framing overhead per packet)
-  by class:   TC0 218000 B/s   TC12(BE) 741999 B/s
+  by class:   TC0 218000 B/s   TC12(BE) 742000 B/s
+<span class="hl">  pipe 0 by class: TC0 0 B/s   BE 72000 B/s</span>
+<span class="hl">  pipe 0 TC0 credits per 40 ms period: 1000 B (one frame = 1024 B)</span>
 <span class="hl">  pipe 1 BE queues (WRR 1:2:4:8): 16000 32000 64000 127000 bytes</span>
-  subport stats: TC0 enq 474 drop 20838438 | BE enq 1766 drop 20837146
-  queue pipe1/TC0: enq 138 dropped 5209590, length now 64</pre>
+  subport stats: TC0 enq 474 drop 20898406 | BE enq 1766 drop 20897114
+  queue pipe1/TC0: enq 138 dropped 5224582, length now 64
+<span class="hl">  queue pipe0/TC0: enq 64 dropped 5224656, length now 64</span></pre>
 </div>
-    <p class="output-caption"><strong>A</strong>: without pacing a "1 MB/s" port sends 2.5 GB/s; only the proportions survive (pipe 0 gets a third of what pipes 1-3 get). <strong>B</strong>: with the link emulated, the port total is 976 kB/s of payload, which is exactly 1 MB/s once the 24 bytes of framing overhead per 1000-byte packet are added. Pipe 0 is held at its 100 kB/s limit; pipes 1-3 ask for 1.2 MB/s together and share what is left (about 293 kB/s each). Strict priority gives TC0 874 kB/s and best effort only the crumbs. <strong>C</strong>: with TC0 capped at 25% of each pipe's rate, best effort gets most of the port, and inside pipe 1 the four BE queues receive 16, 32, 64 and 127 kB: the 1:2:4:8 WRR weights, exactly. Pipe 0 ends below its limit (72 kB/s): its best-effort share is held down by the subport's best-effort oversubscription control (enabled by default, <code>rte_sched_subport_tc_ov_config()</code>), which limits TC12 of every pipe while the subport is congested.</p>
+    <p class="output-caption"><strong>A</strong>: without pacing a "1 MB/s" port sends 2.7 GB/s; only the proportions survive (pipe 0 gets a third of what pipes 1-3 get). <strong>B</strong>: with the link emulated, the port total is 976 kB/s of payload, which is exactly 1 MB/s once the 24 bytes of framing overhead per 1000-byte packet are added. Pipe 0 is held at its 100 kB/s limit (98 kB/s, of which 74 kB/s is TC0); pipes 1-3 ask for 1.2 MB/s together and share what is left (about 293 kB/s each). Strict priority gives TC0 879 kB/s and best effort only the crumbs. <strong>C</strong>: with TC0 capped at 25% of each pipe's rate, best effort gets most of the port, and inside pipe 1 the four BE queues receive 16, 32, 64 and 127 kB: the 1:2:4:8 WRR weights, exactly.</p>
+    <p>Phase C also hides the most surprising result of the run: <strong>pipe 0's TC0 sends nothing at all</strong> (<code>pipe 0 by class: TC0 0 B/s</code>; its queue filled to 64 packets, accepted nothing more and never drained). The cause is how traffic-class credits work. Every <code>tc_period</code> the scheduler <em>resets</em> each TC's credits to <code>tc_credits_per_period = tc_rate &times; tc_period</code> (<code>pipe-&gt;tc_credits[i] = params-&gt;tc_credits_per_period[i]</code> in <code>lib/sched/rte_sched.c</code>); unused credits are not carried over. A packet may leave only if the class holds at least <code>pkt_len + frame_overhead</code> credits. For pipe 0, 25% of 100 kB/s over 40 ms is <strong>1000 B</strong>, less than one 1024 B frame, so the voice class of the cheap pipe is silently starved. The other numbers follow from the same quantisation:</p>
+    <ul>
+      <li>Pipe 0's 72 kB/s is just its best-effort class: TC12 gets 100 kB/s &times; 40 ms = 4000 B per period, which is 3 whole frames (3072 B), i.e. 3 &times; 1000 B / 40 ms = 75 kB/s of payload (72 kB/s measured).</li>
+      <li>Pipes 1-3 have 25% of 400 kB/s = 100 kB/s for TC0, again 4000 B per period and 3 frames, so 75 kB/s each: 3 &times; 75 = 225 kB/s in total (218 kB/s measured), not the 325 kB/s that "25% of every pipe" would suggest.</li>
+    </ul>
+    <p>The rule to remember: <strong><code>tc_rate &times; tc_period</code> must be at least one maximum-size frame plus the framing overhead</strong>, and in practice several, because the remainder below one frame is lost every period. Raise <code>tc_period</code> (and the bucket size with it) for slow pipes, or raise the rate.</p>
 
     <div class="widget" id="w-sched">
       <div class="widget-head"><span class="widget-title">Scheduler hierarchy: strict priority, WRR and credits</span><span class="badge">interactive</span></div>
-      <div class="widget-body">
+      <div class="widget-body wide">
         <svg viewBox="0 0 640 330" role="img" aria-label="Four pipes with TC0 and four best-effort queues, credit bars, and a port that dequeues one packet per slot"></svg>
       </div>
+      <p class="scroll-hint">&harr; scroll sideways</p>
       <div class="ctl-grid">
         <label>TC0 cap <input type="range" id="sc-tc0" min="10" max="100" step="5" value="100"><output id="sc-tc0-o"></output></label>
         <label>BE WRR <select id="sc-wrr"><option value="1,1,1,1">1:1:1:1</option><option value="1,2,4,8" selected>1:2:4:8</option><option value="8,4,2,1">8:4:2:1</option></select></label>
@@ -747,7 +776,7 @@ hierarchy: port 1000000 B/s, 1 subport, 4 pipes, 13 TCs, 16 queues/pipe, qsize 6
         <label>TC0 load <select id="sc-load"><option value="full" selected>always backlogged</option><option value="light">light (20 kB/s per pipe)</option></select></label>
       </div>
       <div class="stat-row" id="sc-stats"></div>
-      <p class="w-note">A simplified model of <code>rte_sched</code>: port 1 MB/s (1000-byte packets, time 20 times slower), pipe buckets 3000 B, TC0 credits refilled every 40 ms, best effort split by WRR, pipes visited round robin like grinders. Bars show queue fill (8 packets max), the thin bar under each pipe its token bucket. Compare the long-run rates with phases B and C above.</p>
+      <p class="w-note">A simplified model of <code>rte_sched</code>: port 1 MB/s, 1000-byte packets that cost 1024 B (24 B framing overhead) of link time, pipe tokens and TC credits; time runs 20 times slower. Pipe buckets hold 3000 B. Every 40 ms the TC credits are <em>reset</em> (not added) to <code>tc_rate &times; 40 ms</code>, for TC0 the cap and for best effort the full pipe rate, and a class sends only whole frames: the tick on the orange bar marks one frame. Best effort is split by WRR and pipes are visited round robin like grinders. Bars show queue fill (8 packets max), the thin blue bar each pipe's token bucket. With a 25% cap it reproduces phase C (pipe 0's TC0 starves; pipe 0 gets 75 kB/s, TC0/BE about 225/751 kB/s against 218/742 measured). With 100% it reproduces phase B's pipe rates but gives TC0 nearly everything, because it serves TC0 whenever it has a packet; the real grinders let best effort through more often (97 kB/s in phase B).</p>
       <div class="controls"></div>
     </div>
 
@@ -944,12 +973,12 @@ RX port 0: rx: 25219008 err: 0 no_mbuf: 0
         <rect class="svg-box c5" x="200" y="66" width="140" height="36"/>
         <text class="svg-label center small" x="270" y="88">lib/sched (+RED/PIE)</text>
         <path class="svg-arrow" d="M170,84 L196,84"/>
-        <text class="svg-label small" x="40" y="126">+ any algorithm, any field, any NIC</text>
-        <text class="svg-label small" x="40" y="144">&minus; CPU cycles, a ring hop, latency</text>
+        <text class="svg-label small" x="64" y="126">+ any algorithm, any field, any NIC</text>
+        <text class="svg-label small" x="64" y="144">&minus; CPU cycles, a ring hop, latency</text>
         <rect class="svg-box c4" x="20" y="180" width="340" height="44"/>
         <text class="svg-label center small" x="190" y="206">NIC: plain RX/TX queues</text>
-        <path class="svg-arrow c4" d="M105,180 L105,104"/>
-        <path class="svg-arrow c4" d="M270,104 L270,178"/>
+        <path class="svg-arrow c4" d="M50,180 L50,104"/>
+        <path class="svg-arrow c4" d="M328,104 L328,178"/>
 
         <text class="svg-label bold" x="400" y="24">Hardware (rte_mtr, rte_tm)</text>
         <rect class="svg-box c1" x="400" y="36" width="340" height="70"/>
@@ -966,6 +995,7 @@ RX port 0: rx: 25219008 err: 0 no_mbuf: 0
         <path class="svg-arrow c1 dashed" d="M570,106 L570,128"/>
       </svg>
       </div>
+      <p class="scroll-hint">&harr; scroll sideways</p>
       <figcaption><span class="fig-num"></span>Same concepts, two places to run them. In hardware the CPU only configures; packets are metered and scheduled by the NIC.</figcaption>
     </figure>
 
@@ -1012,6 +1042,7 @@ RX port 0: rx: 25219008 err: 0 no_mbuf: 0
         <text class="svg-label small muted" x="410" y="246">leaves = TX queues (ids 0..nb_txq-1)</text>
       </svg>
       </div>
+      <p class="scroll-hint">&harr; scroll sideways</p>
       <figcaption><span class="fig-num"></span>A hardware hierarchy built with <code>rte_tm_node_add(port, node_id, parent_id, priority, weight, level_id, &amp;params, &amp;error)</code>. The same port/subport/pipe/TC shape as <code>rte_sched</code> is possible, but the levels, priorities and limits are whatever <code>rte_tm_capabilities_get()</code> and <code>rte_tm_level_capabilities_get()</code> report for that NIC.</figcaption>
     </figure>
 
@@ -1168,7 +1199,7 @@ port 1 (net_tap0)
         <div class="q-text">On a <code>net_tap</code> port you want hardware policing of one flow. What happens?</div>
         <div class="q-opts"><button class="q-opt">rte_mtr_* return -ENOSYS: meter in software instead</button><button class="q-opt">It works, net_tap emulates rte_mtr in the kernel</button><button class="q-opt">The flow rule is accepted and ignored</button></div>
       </div>
-      <div class="q" data-answer="1" data-explain="ch21: rte_sched's clock advances with the bytes it hands out. Without TX backpressure it believes the link is infinitely fast; only the ratios between pipes are kept (phase A of sched_mini: 2.5 GB/s on a 1 MB/s port).">
+      <div class="q" data-answer="1" data-explain="ch21: rte_sched's clock advances with the bytes it hands out. Without TX backpressure it believes the link is infinitely fast; only the ratios between pipes are kept (phase A of sched_mini: 2.7 GB/s on a 1 MB/s port).">
         <div class="q-text">You dequeue from <code>rte_sched</code> in a tight loop into a ring that never fills. The port is configured at 1 MB/s. What rate do you see?</div>
         <div class="q-opts"><button class="q-opt">1 MB/s, the shaper enforces it</button><button class="q-opt">Far more: absolute rates hold only if dequeue is paced by the real link</button><button class="q-opt">0: dequeue blocks until credits arrive</button></div>
       </div>
@@ -1197,16 +1228,16 @@ port 1 (net_tap0)
         <text class="svg-label center small bold" x="310" y="94">LPM</text><text class="svg-label center small" x="310" y="110">3 routes</text>
         <rect class="svg-box c5" x="366" y="70" width="100" height="56"/>
         <text class="svg-label center small bold" x="416" y="94">hash + srTCM</text><text class="svg-label center small" x="416" y="110">per 5-tuple</text>
-        <rect class="svg-box c1" x="482" y="70" width="90" height="56"/>
-        <text class="svg-label center small bold" x="527" y="94">rewrite</text><text class="svg-label center small" x="527" y="110">TTL, cksum, MAC</text>
-        <rect class="svg-box c4" x="600" y="40" width="72" height="44"/>
-        <text class="svg-label center small" x="636" y="66">out0.pcap</text>
-        <rect class="svg-box c4" x="600" y="112" width="72" height="44"/>
-        <text class="svg-label center small" x="636" y="138">out1.pcap</text>
+        <rect class="svg-box c1" x="482" y="70" width="112" height="56"/>
+        <text class="svg-label center small bold" x="538" y="94">rewrite</text><text class="svg-label center small" x="538" y="110">TTL, cksum, MAC</text>
+        <rect class="svg-box c4" x="624" y="40" width="80" height="44"/>
+        <text class="svg-label center small" x="664" y="66">out0.pcap</text>
+        <rect class="svg-box c4" x="624" y="112" width="80" height="44"/>
+        <text class="svg-label center small" x="664" y="138">out1.pcap</text>
         <path class="svg-arrow" d="M72,98 L84,98"/><path class="svg-arrow" d="M158,98 L170,98"/>
         <path class="svg-arrow" d="M254,98 L266,98"/><path class="svg-arrow" d="M350,98 L362,98"/>
         <path class="svg-arrow" d="M466,98 L478,98"/>
-        <path class="svg-arrow c3" d="M572,90 L596,66"/><path class="svg-arrow c3" d="M572,106 L596,130"/>
+        <path class="svg-arrow c3" d="M594,90 L620,66"/><path class="svg-arrow c3" d="M594,106 L620,130"/>
         <text class="svg-label small qr" x="96" y="150">not_ipv4, ttl</text>
         <text class="svg-label small qr" x="196" y="150">acl</text>
         <text class="svg-label small qr" x="282" y="150">no_route</text>
@@ -1214,10 +1245,11 @@ port 1 (net_tap0)
         <rect class="svg-box c7 dashed" x="250" y="176" width="300" height="44"/>
         <text class="svg-label center small" x="400" y="194">main lcore: delete/re-add 10.21.9.0/25 x2000</text>
         <text class="svg-label center small" x="400" y="210">RCU QSBR defer queue, only 8 tbl8 groups</text>
-        <path class="svg-arrow c7 dashed" d="M310,176 L310,130"/>
+        <path class="svg-arrow c7 dashed" d="M343,176 L343,130"/>
         <text class="svg-label small muted" x="88" y="30">lcore 1: every packet ends in exactly one bucket</text>
       </svg>
       </div>
+      <p class="scroll-hint">&harr; scroll sideways</p>
       <figcaption><span class="fig-num"></span>The band 3 forwarder. Drop counters below the stages; the first stage that rejects a packet wins.</figcaption>
     </figure>
 
@@ -1316,7 +1348,7 @@ PERF rx=12568992 secs=2.00 rate=6.284 Mpps (fwd 377690, meter_red 11607044, acl 
 PERF rx=12198144 secs=2.00 rate=6.099 Mpps (fwd 376656, meter_red 11254465, acl 378019)
 <span class="hl">median 6.099 Mpps (min 5.431, max 6.284), 5 runs, 1 data-path lcore</span></pre>
 </div>
-    <p class="output-caption">All 21 checks pass, and the meter result matches the model exactly: the 3 MB/s flow gets 1009 green packets (1 s at 1 MB/s plus the 10 kB in CBS), 10 yellow ones (the 10 kB EBS, which never refills under sustained overload, the srTCM lesson of section 3) and 1981 red. The route churn completed 4000 updates with only 8 tbl8 groups, which is possible only because freed groups are recycled after the data-path lcore's quiescent states. In throughput mode (<code>./run.sh perf</code>) the pcap is replayed endlessly and the meters see wall-clock time, so almost everything is red; the number is the cost of the whole pipeline on one lcore of this shared VM (median of 5 runs, min and max), not a NIC benchmark.</p>
+    <p class="output-caption">All 21 checks pass, and the meter result matches the model exactly: the 3 MB/s flow gets 1009 green packets (1 s at 1 MB/s plus the 10 kB in CBS), 10 yellow ones (the 10 kB EBS, which never refills under sustained overload, the srTCM lesson of section 3) and 1981 red. The route churn completed 4000 updates with only 8 tbl8 groups and no failures: each freed group was reclaimed from the RCU defer queue once the data-path lcore had reported a quiescent state, so it was never reused while a lookup could still read it. (Without RCU the churn would also succeed, because <code>rte_lpm_delete()</code> frees the group at once; it just would not be safe against a concurrent reader.) In throughput mode (<code>./run.sh perf</code>) the pcap is replayed endlessly and the meters see wall-clock time, so almost everything is red; the number is the cost of the whole pipeline on one lcore of this shared VM (median of 5 runs, min and max), not a NIC benchmark.</p>
 
     <!-- ============================================================ -->
     <h2 id="pitfalls">Common pitfalls</h2>
@@ -1327,6 +1359,7 @@ PERF rx=12198144 secs=2.00 rate=6.099 Mpps (fwd 376656, meter_red 11254465, acl 
       <li><strong>"srTCM gives no yellow".</strong> Correct under sustained overload: E only fills from C's overflow. If you want a rate band between two limits, use trTCM or RFC 4115.</li>
       <li><strong>Meter time going backwards.</strong> <code>rte_meter_*_config()</code> stamps the context with the current TSC; passing an earlier time makes <code>time - m-&gt;time</code> wrap to a huge number and refills the buckets. Start your synthetic or trace clock at or after the config time.</li>
       <li><strong>The scheduler ignores the configured port rate.</strong> Dequeue is not paced by the real TX capacity (section 5).</li>
+      <li><strong>A traffic class that never sends.</strong> TC credits are reset to <code>tc_rate &times; tc_period</code> every period, not accumulated. If that is below the largest frame plus <code>frame_overhead</code>, the class starves completely (phase C: pipe 0's TC0 at 25 kB/s &times; 40 ms = 1000 B &lt; 1024 B). Make <code>tc_rate &times; tc_period</code> several frames: raise <code>tc_period</code> or the rate.</li>
       <li><strong>"Lost" packets after <code>rte_sched_port_enqueue()</code>.</strong> They were dropped and freed by the scheduler (full queue or RED); the return value counts only the enqueued ones. Do not free them again; read <code>rte_sched_queue_read_stats()</code>.</li>
       <li><strong>All traffic in one pipe.</strong> The classifier wrote the same path for every packet (dpdk-qos_sched on net_null: 3450 pps). Check your <code>rte_sched_port_pkt_write()</code> arguments.</li>
       <li><strong><code>rte_red_config_init()</code> returns -2 or -3.</strong> <code>max_th</code> above <code>RTE_RED_MAX_TH_MAX</code> (1023), or <code>min_th &gt;= max_th</code>. Negative codes -1 to -7 each name one bad parameter (<code>lib/sched/rte_red.c</code>).</li>

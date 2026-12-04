@@ -35,6 +35,7 @@
 #include <rte_eventdev.h>
 #include <rte_event_crypto_adapter.h>
 #include <rte_service.h>
+#include <rte_pause.h>
 
 #define NOPS       64
 #define ADAPTER_ID 0
@@ -80,9 +81,23 @@ worker(void *arg)
 static void
 map_service(uint32_t id)
 {
-	rte_service_map_lcore_set(id, SVC_LCORE, 1);
-	rte_service_runstate_set(id, 1);
+	if (rte_service_map_lcore_set(id, SVC_LCORE, 1) < 0 ||
+	    rte_service_runstate_set(id, 1) < 0)
+		rte_exit(EXIT_FAILURE, "cannot map service %u\n", id);
 	printf("  service %-24s -> lcore %d\n", rte_service_get_name(id), SVC_LCORE);
+}
+
+/* Undo map_service(): disable the service, wait until the service lcore
+ * has noticed (it clears its "active" bit on its next pass over a disabled
+ * service), then take it off the lcore. Unmapping first would leave the bit
+ * set forever and rte_service_may_be_active() would never return 0. */
+static void
+unmap_service(uint32_t id)
+{
+	rte_service_runstate_set(id, 0);
+	while (rte_service_may_be_active(id) == 1)
+		rte_pause();
+	rte_service_map_lcore_set(id, SVC_LCORE, 0);
 }
 
 int
@@ -112,16 +127,20 @@ main(int argc, char **argv)
 	struct rte_event_queue_conf qconf;
 	rte_event_queue_default_conf_get(evdev, 0, &qconf);
 	qconf.schedule_type = RTE_SCHED_TYPE_ATOMIC;
-	rte_event_queue_setup(evdev, 0, &qconf);
+	if (rte_event_queue_setup(evdev, 0, &qconf) < 0)
+		rte_exit(EXIT_FAILURE, "event queue setup\n");
 	struct rte_event_port_conf pconf;
 	rte_event_port_default_conf_get(evdev, 0, &pconf);
-	rte_event_port_setup(evdev, 0, &pconf);
+	if (rte_event_port_setup(evdev, 0, &pconf) < 0)
+		rte_exit(EXIT_FAILURE, "event port setup\n");
 	uint8_t q0 = 0;
-	rte_event_port_link(evdev, 0, &q0, NULL, 1);
+	if (rte_event_port_link(evdev, 0, &q0, NULL, 1) != 1)
+		rte_exit(EXIT_FAILURE, "event port link\n");
 
 	/* ---- cryptodev ---- */
 	struct rte_cryptodev_config cc = { .socket_id = rte_socket_id(), .nb_queue_pairs = 1 };
-	rte_cryptodev_configure(cdev, &cc);
+	if (rte_cryptodev_configure(cdev, &cc) < 0)
+		rte_exit(EXIT_FAILURE, "cryptodev configure\n");
 	unsigned psz = rte_cryptodev_sym_get_private_session_size(cdev);
 	/* user data = room for the event metadata (needed by the SW adapter) */
 	struct rte_mempool *smp = rte_cryptodev_sym_session_pool_create("ch26_csess",
@@ -129,8 +148,11 @@ main(int argc, char **argv)
 	/* the "wrong" pool, for the demonstration below */
 	struct rte_mempool *smp0 = rte_cryptodev_sym_session_pool_create("ch26_csess0",
 			8, psz, 0, 0, rte_socket_id());
+	if (smp == NULL || smp0 == NULL)
+		rte_exit(EXIT_FAILURE, "session pool: %s\n", rte_strerror(rte_errno));
 	struct rte_cryptodev_qp_conf qp = { .nb_descriptors = 128, .mp_session = smp };
-	rte_cryptodev_queue_pair_setup(cdev, 0, &qp, rte_socket_id());
+	if (rte_cryptodev_queue_pair_setup(cdev, 0, &qp, rte_socket_id()) < 0)
+		rte_exit(EXIT_FAILURE, "qp setup\n");
 
 	/* ---- adapter: capabilities decide HW internal port vs SW service ---- */
 	uint32_t caps = 0;
@@ -156,11 +178,13 @@ main(int argc, char **argv)
 	/* Map the services only now: the -S lcore is already running (EAL
 	 * started it), so a mapped + enabled service would immediately poll
 	 * devices that are not started yet. */
-	uint32_t sid;
-	if (rte_event_crypto_adapter_service_id_get(ADAPTER_ID, &sid) == 0)
-		map_service(sid);
-	if (rte_event_dev_service_id_get(evdev, &sid) == 0)
-		map_service(sid);
+	uint32_t ad_sid, ev_sid;
+	int have_ad_sid = rte_event_crypto_adapter_service_id_get(ADAPTER_ID, &ad_sid) == 0;
+	int have_ev_sid = rte_event_dev_service_id_get(evdev, &ev_sid) == 0;
+	if (have_ad_sid)
+		map_service(ad_sid);
+	if (have_ev_sid)
+		map_service(ev_sid);
 
 	/* ---- session + response info ---- */
 	struct rte_crypto_sym_xform x;
@@ -176,6 +200,8 @@ main(int argc, char **argv)
 	md.response_info.event_type = RTE_EVENT_TYPE_CRYPTODEV;	/* adapter sets it anyway */
 
 	void *bad = rte_cryptodev_sym_session_create(cdev, &x, smp0);
+	if (bad == NULL)
+		rte_exit(EXIT_FAILURE, "session: %s\n", rte_strerror(rte_errno));
 	int ret = rte_cryptodev_session_event_mdata_set(cdev, bad,
 			RTE_CRYPTO_OP_TYPE_SYMMETRIC, RTE_CRYPTO_OP_WITH_SESSION, &md, sizeof(md));
 	printf("event mdata on a session from a pool with user_data_size=0 -> %d (%s)\n",
@@ -183,6 +209,8 @@ main(int argc, char **argv)
 	rte_cryptodev_sym_session_free(cdev, bad);
 
 	void *sess = rte_cryptodev_sym_session_create(cdev, &x, smp);
+	if (sess == NULL)
+		rte_exit(EXIT_FAILURE, "session: %s\n", rte_strerror(rte_errno));
 	ret = rte_cryptodev_session_event_mdata_set(cdev, sess,
 			RTE_CRYPTO_OP_TYPE_SYMMETRIC, RTE_CRYPTO_OP_WITH_SESSION, &md, sizeof(md));
 	printf("event mdata on a session with user data room            -> %d (%s)\n",
@@ -197,12 +225,17 @@ main(int argc, char **argv)
 			RTE_MBUF_DEFAULT_BUF_SIZE, rte_socket_id());
 	struct rte_mempool *opmp = rte_crypto_op_pool_create("ch26_cop",
 			RTE_CRYPTO_OP_TYPE_SYMMETRIC, 128, 0, 0, rte_socket_id());
+	if (mb == NULL || opmp == NULL)
+		rte_exit(EXIT_FAILURE, "pool create: %s\n", rte_strerror(rte_errno));
 	struct rte_crypto_op *ops[NOPS];
 	if (rte_crypto_op_bulk_alloc(opmp, RTE_CRYPTO_OP_TYPE_SYMMETRIC, ops, NOPS) != NOPS)
 		rte_exit(EXIT_FAILURE, "op alloc\n");
 	for (int i = 0; i < NOPS; i++) {
 		struct rte_mbuf *m = rte_pktmbuf_alloc(mb);
-		snprintf(rte_pktmbuf_append(m, 64), 64, "message %d", i);
+		char *p = m ? rte_pktmbuf_append(m, 64) : NULL;
+		if (p == NULL)
+			rte_exit(EXIT_FAILURE, "mbuf alloc/append\n");
+		snprintf(p, 64, "message %d", i);
 		rte_crypto_op_attach_sym_session(ops[i], sess);
 		ops[i]->sym->m_src = m;
 		ops[i]->sym->cipher.data.length = 64;
@@ -223,7 +256,14 @@ main(int argc, char **argv)
 	       " event_enq_retry_count=%" PRIu64 "\n",
 	       st.crypto_deq_count, st.event_enq_count, st.event_enq_retry_count);
 
-	/* teardown: stop the services' work first, then adapter, then devices */
+	/* teardown: stop the services' work first, then adapter, then devices.
+	 * Both services (adapter and event_sw scheduler) are disabled and
+	 * unmapped from the service lcore before the devices they poll stop. */
+	if (have_ad_sid)
+		unmap_service(ad_sid);
+	if (have_ev_sid)
+		unmap_service(ev_sid);
+	printf("services stopped and unmapped from lcore %d before device stop\n", SVC_LCORE);
 	rte_event_crypto_adapter_stop(ADAPTER_ID);
 	rte_event_crypto_adapter_queue_pair_del(ADAPTER_ID, cdev, -1);
 	rte_event_crypto_adapter_free(ADAPTER_ID);

@@ -313,6 +313,47 @@ parse_ipv6(const struct rte_mbuf *m, uint32_t off, int depth)
 
 		if (p == NULL)
 			break;
+		if (proto == IPPROTO_FRAGMENT) {
+			/* Like IPv4 fragments: only offset 0 holds the L4 header,
+			 * and no fragment alone can verify the L4 checksum. */
+			struct rte_ipv6_fragment_ext fbuf;
+			const struct rte_ipv6_fragment_ext *fh =
+				HDR(m, cur, struct rte_ipv6_fragment_ext, &fbuf);
+			uint16_t fd;
+			uint32_t foff;
+
+			if (fh == NULL) {
+				out("| DROP: truncated fragment header");
+				return;
+			}
+			fd = rte_be_to_cpu_16(fh->frag_data);
+			foff = RTE_IPV6_GET_FO(fd) * RTE_IPV6_EHDR_FO_ALIGN;
+			out("frag(id=%u off=%u M=%u) ", rte_be_to_cpu_32(fh->id),
+			    foff, RTE_IPV6_GET_MF(fd));
+			cur += sizeof(*fh);
+			if (cur > off + sizeof(*ip6) + plen) {
+				out("| DROP: fragment header overruns the payload");
+				return;
+			}
+			if (foff != 0) {
+				out("proto=%u, no L4 header in this fragment",
+				    fh->next_header);
+				return;
+			}
+			if (fh->next_header == IPPROTO_UDP) {
+				struct rte_udp_hdr ubuf;
+				const struct rte_udp_hdr *u =
+					HDR(m, cur, struct rte_udp_hdr, &ubuf);
+				if (u != NULL)
+					out(":%u -> :%u UDP l4csum=needs-reassembly",
+					    rte_be_to_cpu_16(u->src_port),
+					    rte_be_to_cpu_16(u->dst_port));
+			} else {
+				out("proto=%u, L4 checksum needs reassembly",
+				    fh->next_header);
+			}
+			return;
+		}
 		next = rte_ipv6_get_next_ext(p, proto, &ext_len);
 		if (next < 0)
 			break;                  /* proto is not an extension */
@@ -519,8 +560,11 @@ main(int argc, char **argv)
 			struct rte_mbuf *m = pkts[i];
 
 			n++;
-			/* keep a copy of the first IPv4 frame for segment_demo() */
-			if (first_len == 0 && rte_pktmbuf_data_len(m) <= sizeof(first) &&
+			/* keep a copy of the first IPv4 frame for segment_demo();
+			 * rule 1 applies here too: length check BEFORE the read */
+			if (first_len == 0 &&
+			    rte_pktmbuf_data_len(m) >= sizeof(struct rte_ether_hdr) &&
+			    rte_pktmbuf_data_len(m) <= sizeof(first) &&
 			    rte_pktmbuf_mtod(m, struct rte_ether_hdr *)->ether_type ==
 			    RTE_BE16(RTE_ETHER_TYPE_IPV4)) {
 				first_len = rte_pktmbuf_data_len(m);

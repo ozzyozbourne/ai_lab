@@ -8,8 +8,9 @@
 #
 # Generator and DUT: latency_hist (this folder). lcore 0 offers a paced,
 # constant rate into a net_ring port; lcore 1 is the DUT, which spends
-# --work 400 TSC cycles per packet (a stand-in for "routing"), so it can
-# sustain about 2.7 GHz / ~420 cycles = ~6.4 Mpps on average. A trial loses
+# --work 400 TSC cycles per packet (a stand-in for "routing") plus ~60 cycles
+# of rx/free overhead, so it can sustain about 2.7e9 / (400 + 60) = ~5.9 Mpps
+# when nothing interrupts it. A trial loses
 # packets when the 1024-entry ring (our "Rx descriptor ring") overflows.
 #
 # Why not two testpmd processes? testpmd cannot pace in software: 'set

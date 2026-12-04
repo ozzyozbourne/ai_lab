@@ -350,7 +350,14 @@ restart:
 		/* no fate action ran (PASSTHRU): keep looking in this group */
 	}
 	/* Miss. Normal mode: the port's RSS spreads it. Isolate mode: the
-	 * application only receives what a rule asked for, so it is dropped. */
+	 * application only receives what a rule asked for, so it is dropped.
+	 *
+	 * SIMPLIFICATION: we treat a miss in a non-zero group (after a JUMP)
+	 * the same as a miss in group 0. rte_flow does not: flow_offload.rst
+	 * (Action: JUMP) says such a miss is UNDEFINED and device-specific.
+	 * Real code gives every non-zero group a lowest-priority catch-all
+	 * rule (like g1:catch-all in our table) or sets the group's miss
+	 * actions with rte_flow_group_set_miss_actions(). */
 	if (isolate_mode) {
 		miss_dropped++;
 		return FATE_DROP;
@@ -460,6 +467,11 @@ try_hardware(uint16_t port)
 					 acts[i], 2);
 		}
 	}
+	/* NOTE: deliberately LATE. The port is already configured and
+	 * started here, only so that this demo can show the call failing.
+	 * Real code calls rte_flow_isolate() BEFORE rte_eth_dev_configure()
+	 * (rte_flow.h: "ideally before the first call to
+	 * rte_eth_dev_configure()"), see Figure 3 in the chapter. */
 	printf("rte_flow_isolate(port %u, 1): ", port);
 	ret = rte_flow_isolate(port, 1, &err);
 	if (ret == 0)

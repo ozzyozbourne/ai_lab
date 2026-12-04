@@ -6,8 +6,12 @@
 # ("rx_nombuf = 18 412 since start") and useless as they are: what pages
 # someone is a RATE ("rx_nombuf grows by 900/s") or a RATIO ("the pool is 99%
 # in use"). This script reads the DPDK telemetry socket every interval,
-# turns counters into per-second deltas, and evaluates the same rules as
-# alerts.yaml, printing the alert that would fire and the first thing to check.
+# turns counters into per-second deltas, and evaluates the runbook rules
+# (section 11 of the chapter), printing the alert that would fire and the
+# first thing to check. alerts.yaml has the same rules for Prometheus, except
+# "pool in use": the stock dpdk-telemetry-exporter.py has no mempool metric
+# (you would add an endpoint that reads /mempool/info). The time windows are
+# shortened to one sampling interval so the demo fits in a few seconds.
 import json
 import os
 import socket
@@ -24,7 +28,11 @@ RULES = [
      "Tx failing: next hop or Tx ring full -> tx retry counters, link state"),
     ("pool in use", lambda r: r["pool_used_pct"] > 90,
      "mempool almost empty -> if it only grows, it is a leak (ch13 mbuf history)"),
-    ("rx stalled", lambda r: r["ipackets/s"] == 0 and r["link"] == 1,
+    ("lcore saturated", lambda r: r["busy_pct"] > 85,
+     "polling core has no headroom -> expect rx_missed next; add queues/cores (ch22)"),
+    # only after traffic was flowing: an idle port that never saw a packet
+    # is not "stalled" (alerts.yaml: rate over 1h offset 5m > 0)
+    ("rx stalled", lambda r: r["ipackets/s"] == 0 and r["link"] == 1 and r["seen_traffic"],
      "link up but nothing received -> upstream, rx_nombuf, port stopped?"),
 ]
 
@@ -71,6 +79,8 @@ def main():
                                                 "txerr/s", "pool %", "busy %", "alerts"))
     prev = sample(t, pool)
     t0 = prev["t"]
+    seen = False
+    r = None
     for _ in range(n):
         time.sleep(interval)
         cur = sample(t, pool)
@@ -81,14 +91,19 @@ def main():
         r["link"] = cur["link"]
         dtot = cur["total"] - prev["total"]
         busy = 100.0 * (cur["busy"] - prev["busy"]) / dtot if dtot else 0.0
+        r["busy_pct"] = busy
+        r["seen_traffic"] = seen
+        seen = seen or r["ipackets/s"] > 0
         fired = [name for name, cond, _ in RULES if cond(r)]
         print("%-5.1f %9.0f %9.0f %11.0f %9.0f %8.1f %7.1f  %s" % (
             cur["t"] - t0, r["ipackets/s"], r["imissed/s"], r["rx_nombuf/s"],
             r["oerrors/s"], r["pool_used_pct"], busy, ", ".join(fired) or "-"))
         prev = cur
+    if r is None:            # samples=0: nothing to evaluate
+        return
     for name, cond, hint in RULES:
         if cond(r):
-            print("FIRING %-12s first step: %s" % (name, hint))
+            print("FIRING %-15s first step: %s" % (name, hint))
 
 
 if __name__ == "__main__":

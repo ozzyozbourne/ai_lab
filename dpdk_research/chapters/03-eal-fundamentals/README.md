@@ -15,7 +15,7 @@ WAIT/RUNNING state machine, EAL/control/non-EAL threads, logging with
 
 | File | What it shows |
 |---|---|
-| `eal_tour.c` | lcore table, launch + return values, `-EBUSY`, `CALL_MAIN`, per-lcore TLS, `rte_thread_register`, `rte_thread_create_control`, `rte_lcore_dump`; `-- --serve N` mode for the /proc thread anatomy and SIGINT handling |
+| `eal_tour.c` | lcore table (`rte_lcore_to_cpu_id()` next to the real `rte_lcore_cpuset()`), launch + return values, `-EBUSY`, `CALL_MAIN`, per-lcore TLS, `rte_thread_register`, `rte_thread_create_control`, `rte_lcore_dump`; `-- --serve N` mode for the /proc thread anatomy and SIGINT handling |
 | `log_lab.c` | custom logtypes `user.ch03app[.rx]`, levels, patterns, `rte_log_can_log`, `rte_openlog_stream` |
 | `tsc_lab.c` | TSC rate check, clock read costs, `rte_delay_us_block` vs `_sleep` (median/min/max of N=7) |
 | `solutions/reverse_wait.c` | exercise 1 |
@@ -36,3 +36,5 @@ cd code
 All runs use `--no-pci --no-huge -m 64` (except exercise 4, which uses `-m 64`
 hugepages on purpose), a unique `--file-prefix=ch03-*` and `timeout`. The exit
 trap removes `/var/run/dpdk/ch03-*` and `/dev/hugepages/ch03-*map_*`.
+Background runs (serve mode, exercise 4) are also bounded by `timeout`.
+The built binaries are listed in `code/.gitignore`; `make clean` removes them.

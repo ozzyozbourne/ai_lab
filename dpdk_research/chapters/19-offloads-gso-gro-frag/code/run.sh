@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: BSD-3-Clause
 # Chapter 19: build and run every example and both exercise solutions.
-# Needs root (net_tap and veth creation). Total run time ~70 seconds.
+# Needs root (net_tap and veth creation). Total run time ~25 seconds.
 # To refresh the captured output:
 #     ./run.sh 2>&1 | tee expected_output.txt
 #

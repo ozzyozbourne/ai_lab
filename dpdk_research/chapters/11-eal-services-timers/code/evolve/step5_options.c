@@ -151,8 +151,11 @@ ka_dead(void *data, const int core)
 /*
  * A command is an INSTRUCTION: a list of TOKENS plus a function. Each token
  * parses one word into a field of a result struct (at offsetof(field)).
- * cmdline tries every instruction in the context; the first one whose tokens
- * all match the line wins, and its function gets the filled result struct.
+ * cmdline tries every instruction in the context, and exactly one must match
+ * the whole line: its function then gets the filled result struct. No match
+ * gives "Bad arguments" or "Command not found"; two full matches give
+ * "Ambiguous command"
+ * (CMDLINE_PARSE_AMBIGUOUS in lib/cmdline/cmdline_parse.c), not "first wins".
  */
 
 /* ---- "show stats" / "show keepalive" ---- */
@@ -300,7 +303,12 @@ static struct rte_argparse app_args = {
 	.usage = "[EAL options] -- [--config FILE] [--burst N] [--shell] ...",
 	.descriptor = "Chapter 11 evolving app: l2fwd + timers + service core + keepalive + shell.",
 	.epilog = "Precedence: built-in default < --config FILE < command line.",
-	.exit_on_error = false,       /* we print the help and clean up ourselves */
+	/* false: on a bad option rte_argparse_parse() returns a negative errno
+	 * and we clean up ourselves. -h/--help is different: the library
+	 * prints the help and calls exit(0) itself, so that path skips our
+	 * rte_eal_cleanup() (fine here; if cleanup matters, look for -h in
+	 * argv yourself before calling rte_argparse_parse()). */
+	.exit_on_error = false,
 	.args = {
 		/* long, short, help, val_saver, val_set, value_required, value_type */
 		{ "--config", "-c", "INI file with [forward] [stats] [keepalive] sections",
@@ -343,13 +351,35 @@ ini_u32(struct rte_cfgfile *f, const char *sec, const char *key, uint32_t *out,
 	return 0;
 }
 
+/* Parse one port number for [forward] strictly, as ini_u32() does. */
+static int
+ini_port(const char *tok, unsigned long *out)
+{
+	char *end;
+
+	if (*tok == '\0')
+		return -1;                    /* "pair0 = ,1" */
+	*out = strtoul(tok, &end, 10);
+	if (*end != '\0' || *out >= NB_PORTS)
+		return -1;                    /* "a", "0x", "1z" or too big */
+	return 0;
+}
+
 /* [forward] pairN = rx,tx  ->  app_peer[rx] = tx, split with rte_strsplit() */
 static int
 ini_pairs(struct rte_cfgfile *f)
 {
 	struct rte_cfgfile_entry ent[8];
-	int n, i;
+	int total, n, i;
 
+	/* size check first: rte_cfgfile_section_entries() silently stops at
+	 * RTE_DIM(ent) entries */
+	total = rte_cfgfile_section_num_entries(f, "forward");
+	if (total > (int)RTE_DIM(ent)) {
+		printf("%s: [forward] has %d entries, only %zu supported\n",
+		       cli_config, total, RTE_DIM(ent));
+		return -1;
+	}
 	n = rte_cfgfile_section_entries(f, "forward", ent, RTE_DIM(ent));
 	for (i = 0; i < n; i++) {
 		char buf[CFG_VALUE_LEN], *tok[3];
@@ -360,9 +390,7 @@ ini_pairs(struct rte_cfgfile *f)
 		rte_strscpy(buf, ent[i].value, sizeof(buf));
 		if (rte_strsplit(buf, sizeof(buf), tok, RTE_DIM(tok), ',') != 2)
 			goto bad;
-		rx = strtoul(tok[0], NULL, 10);
-		tx = strtoul(tok[1], NULL, 10);
-		if (rx >= NB_PORTS || tx >= NB_PORTS)
+		if (ini_port(tok[0], &rx) < 0 || ini_port(tok[1], &tx) < 0)
 			goto bad;
 		app_peer[rx] = tx;
 		printf("config: %s = %s -> frames from port %lu go to port %lu\n",

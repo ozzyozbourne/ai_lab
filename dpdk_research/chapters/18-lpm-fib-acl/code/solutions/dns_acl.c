@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <stddef.h>
+#include <rte_errno.h>
 #include <rte_eal.h>
 #include <rte_acl.h>
 #include <rte_ip.h>
@@ -47,10 +48,17 @@ int main(int argc, char **argv)
 	};
 	struct rte_acl_param p = { "dns", SOCKET_ID_ANY, RTE_ACL_RULE_SZ(NF), 8 };
 	struct rte_acl_ctx *ctx = rte_acl_create(&p);
-	rte_acl_add_rules(ctx, (struct rte_acl_rule *)rules, RTE_DIM(rules));
+	if (ctx == NULL)
+		rte_exit(EXIT_FAILURE, "rte_acl_create: %s\n", rte_strerror(rte_errno));
+	int ret = rte_acl_add_rules(ctx, (struct rte_acl_rule *)rules, RTE_DIM(rules));
+	if (ret != 0)
+		rte_exit(EXIT_FAILURE, "rte_acl_add_rules: %s\n", rte_strerror(-ret));
 	struct rte_acl_config cfg = { .num_categories = 1, .num_fields = NF };
 	memcpy(cfg.defs, defs, sizeof(defs));
-	printf("build: %d\n", rte_acl_build(ctx, &cfg));
+	ret = rte_acl_build(ctx, &cfg);
+	printf("build: %d\n", ret);
+	if (ret != 0)
+		rte_exit(EXIT_FAILURE, "rte_acl_build: %s\n", rte_strerror(-ret));
 
 	static const struct { const char *d; uint8_t pr; uint32_t s; uint16_t dp; } t[] = {
 		{ "udp 203.0.113.5 -> :53", IPPROTO_UDP, RTE_IPV4(203, 0, 113, 5), 53 },

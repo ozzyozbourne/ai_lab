@@ -10,7 +10,7 @@
 #   - the Rx/Tx functions the virtio PMD picked (pmd.net.virtio.init log),
 #   - the Tx burst mode string (show txq info),
 #   - the feature bits the driver set (virtio_user_dev_set_features log),
-#   - Rx packets per second over a 1.5 s window.
+#   - Rx pps over 1.5 s (only one 32-packet burst in flight: latency-bound, noisy).
 # Each row runs RUNS times (default 5); we print median, min and max Mpps.
 #
 # Numbers are software-only (two DPDK processes on a 4-vCPU VM, shared with

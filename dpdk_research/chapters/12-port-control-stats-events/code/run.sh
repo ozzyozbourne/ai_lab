@@ -7,7 +7,7 @@
 # All runs: --no-pci, --no-huge -m <=256, a unique --file-prefix=ch12-*,
 # timeout -s INT. Ports are virtual: net_null, net_ring, net_tap (kernel
 # interfaces ch12tap*, removed by the PMD on close), net_pcap (pcap files
-# written by gen_pcap.py), net_vhost + virtio_user over a socket in a temp
+# written by gen_pcap.py into the temp dir), net_vhost + virtio_user over a socket in a temp
 # dir, net_bonding and net_failsafe. events.c creates and deletes a veth
 # pair ch12a/ch12b itself; the trap deletes it too if the run is cut short.
 set -u
@@ -29,14 +29,15 @@ cleanup() {
 		 ch12tap7 ch12tapb0 ch12tapb1; do
 		ip link del "$i" 2>/dev/null
 	done
-	rm -rf "$TMPD"
+	rm -rf "$TMPD"		# also holds the generated pcap files
+	make -s clean		# leave only sources behind
 }
 trap cleanup EXIT INT TERM
 
 make -s all || { echo "build failed"; exit 1; }
-python3 -I gen_pcap.py tiny.pcap 40 4
-python3 -I gen_pcap.py in.pcap 2000 8
-python3 -I gen_pcap.py big.pcap 5000 8
+python3 -I gen_pcap.py "$TMPD/tiny.pcap" 40 4
+python3 -I gen_pcap.py "$TMPD/in.pcap" 2000 8
+python3 -I gen_pcap.py "$TMPD/big.pcap" 5000 8
 
 # run <secs> <binary> <args...>: print the command, run it bounded, strip ANSI
 # and the vhost/virtio chatter of events.c (kept in $TMPD/vhost.log)
@@ -61,7 +62,7 @@ run 20 ./port_ctl -l 0 $EAL --file-prefix=ch12-ctl \
 echo; echo "########## 2. events: NEW / LSC / QUEUE_STATE / DESTROY, device monitor"
 run 20 ./events -l 0 $EAL --file-prefix=ch12-evt --vdev=net_null0 \
 	--log-level='lib.vhost.*:warning' --log-level='pmd.net.virtio.*:warning' \
-	-- tiny.pcap "$TMPD/vhost.sock"
+	-- "$TMPD/tiny.pcap" "$TMPD/vhost.sock"
 
 echo; echo "########## 3. rxtx_latency: RX/TX burst callbacks"
 run 20 ./rxtx_latency -l 0 $EAL --file-prefix=ch12-cb \
@@ -70,7 +71,7 @@ run 20 ./rxtx_latency -l 0 $EAL --file-prefix=ch12-cb \
 echo; echo "########## 4. queue_ctl: deferred start, queue start/stop, dev_capa"
 run 20 ./queue_ctl -l 0 $EAL --file-prefix=ch12-qc \
 	--vdev=net_tap0,iface=ch12tap2 \
-	--vdev=net_pcap0,rx_pcap=in.pcap,rx_pcap=in.pcap,tx_pcap=/dev/null \
+	--vdev=net_pcap0,rx_pcap=$TMPD/in.pcap,rx_pcap=$TMPD/in.pcap,tx_pcap=/dev/null \
 	--vdev=net_null0 --vdev=net_ring0 \
 	--vdev='net_failsafe0,dev(net_tap1,iface=ch12tap4)'
 
@@ -89,16 +90,16 @@ echo "\$ (show port info 0; start; sleep 2; stop; show port stats 0; show port x
 echo "  dpdk-testpmd -l 0-1 --no-pci --no-huge -m 256 --file-prefix=ch12-fs \\"
 echo "  --vdev='net_failsafe0,dev(net_null0,size=128),dev(net_ring0)' -- -i --total-num-mbufs=8192 --forward-mode=txonly"
 (echo "show port info 0"; echo "start"; sleep 2; echo "stop"; echo "show port stats 0"
- echo "show port xstats 0"; sleep 1; echo "quit") |
-	timeout -s INT -k 5 20 dpdk-testpmd -l 0-1 --no-pci --no-huge -m 256 \
+ echo "show port xstats 0"; sleep 2; echo "quit") |
+	timeout -s INT -k 5 20 stdbuf -oL dpdk-testpmd -l 0-1 --no-pci --no-huge -m 256 \
 	--file-prefix=ch12-fs --vdev='net_failsafe0,dev(net_null0,size=128),dev(net_ring0)' \
 	-- -i --total-num-mbufs=8192 --forward-mode=txonly 2>&1 | sed 's/\x1b\[[0-9;]*m//g'
 
 echo; echo "########## 8. failure_lab: four seeded faults"
 F="./failure_lab -l 0-1 $EAL"
 run 20 $F --file-prefix=ch12-fail-pool \
-	--vdev=net_pcap0,rx_pcap=big.pcap,tx_pcap=/dev/null \
-	--vdev=net_pcap1,rx_pcap=in.pcap,infinite_rx=1,tx_pcap=/dev/null -- --mode pool_dry
+	--vdev=net_pcap0,rx_pcap=$TMPD/big.pcap,tx_pcap=/dev/null \
+	--vdev=net_pcap1,rx_pcap=$TMPD/in.pcap,infinite_rx=1,tx_pcap=/dev/null -- --mode pool_dry
 run 20 $F --file-prefix=ch12-fail-tx -- --mode tx_full
 run 20 $F --file-prefix=ch12-fail-flap --vdev=net_tap0,iface=ch12tap5 -- --mode link_flap
 run 20 $F --file-prefix=ch12-fail-rst --vdev=net_null0 -- --mode reset

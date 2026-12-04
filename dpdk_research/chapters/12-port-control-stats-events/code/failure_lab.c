@@ -57,12 +57,19 @@ pool_dry_port(uint16_t port, const char *label, unsigned extra)
 	struct rte_eth_stats st;
 	unsigned nheld = 0, i, freed;
 	char pname[32];
+	int rc;
 
 	snprintf(pname, sizeof(pname), "dry%u", port);
 	/* deliberately tiny, no cache. infinite_rx keeps a private copy of
 	 * the whole file in mbufs from this pool, hence 'extra'. */
 	mp = pool(pname, 255 + extra, 0);
-	ch12_port_init(port, 1, 1, mp, NULL, NULL, 1);
+	rc = ch12_port_init(port, 1, 1, mp, NULL, NULL, 1);
+	if (rc < 0) {	/* e.g. infinite_rx refuses a pool too small for the file */
+		printf("\n%s (port %u): port init -> %s, skipped\n", label, port, rcname(rc));
+		rte_eth_dev_close(port);
+		rte_mempool_free(mp);
+		return;
+	}
 	printf("\n%s (port %u, pool of %u mbufs)\n", label, port, mp->size);
 	printf("  %-30s %9s %9s %10s %9s\n", "phase", "received", "ipackets",
 	       "rx_nombuf", "in_use");
@@ -148,8 +155,9 @@ mode_tx_full(void)
 	fast = rte_eth_from_ring(fast_wire);
 	if (slow < 0 || fast < 0)
 		rte_exit(EXIT_FAILURE, "from_ring\n");
-	ch12_port_init(slow, 1, 1, mp, NULL, NULL, 1);
-	ch12_port_init(fast, 1, 1, mp, NULL, NULL, 1);
+	if ((p = ch12_port_init(slow, 1, 1, mp, NULL, NULL, 1)) < 0 ||
+	    (p = ch12_port_init(fast, 1, 1, mp, NULL, NULL, 1)) < 0)
+		rte_exit(EXIT_FAILURE, "tx_full: port init -> %s\n", rcname(p));
 	printf("slow port %d (256-slot wire, consumer ~1 pkt / 2 us), fast port %d\n",
 	       slow, fast);
 	printf("one lcore sends a burst of 32 to EACH port per loop, for 300 ms\n\n");
@@ -402,7 +410,12 @@ mode_reset(void)
 	       "   PROACTIVE ones e.g. bnxt raise ERR_RECOVERING, recover, then\n"
 	       "   RECOVERY_SUCCESS or RECOVERY_FAILED)\n");
 	rte_eth_dev_callback_register(RTE_ETH_ALL, RTE_ETH_EVENT_INTR_RESET, on_reset, NULL);
-	ch12_port_init(port, 1, 1, mp, NULL, NULL, 1);
+	rc = ch12_port_init(port, 1, 1, mp, NULL, NULL, 1);
+	if (rc < 0) {
+		printf("port init -> %s, giving up\n", rcname(rc));
+		rte_mempool_free(mp);
+		return;
+	}
 	atomic_store(&cur_port, port);
 	atomic_store(&worker_run, 1);
 	rte_eal_remote_launch(fwd_worker, NULL, 1);
@@ -446,6 +459,14 @@ mode_reset(void)
 	 * on net_null it crashes, see ch08 lifecycle_rules) */
 	rc = ch12_port_init(port, 1, 1, mp, NULL, NULL, 1);	/* 4. */
 	printf("  4. configure + queue setup + start -> %s\n", rcname(rc));
+	if (rc < 0) {		/* recovery failed: keep the data path paused */
+		atomic_store(&worker_run, 0);
+		atomic_store(&pause_req, 0);
+		rte_eal_wait_lcore(1);
+		printf("  recovery FAILED: port %u stays out of service\n", port);
+		rte_mempool_free(mp);
+		return;
+	}
 	atomic_store(&cur_port, port);
 	atomic_store(&reset_pending, 0);
 	atomic_store(&pause_req, 0);		/* 5. resume */

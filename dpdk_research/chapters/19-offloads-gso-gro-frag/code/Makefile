@@ -13,9 +13,10 @@ $(error "no installation of DPDK found (is PKG_CONFIG_PATH set?)")
 endif
 endif
 
-# ALLOW_EXPERIMENTAL_API: rte_gro_ctx_create/rte_gro_reassemble/
-# rte_gro_timeout_flush and the ip_reassembly ethdev calls are experimental.
-CFLAGS += -O2 -g -Wall -Wextra -DALLOW_EXPERIMENTAL_API \
+# No -DALLOW_EXPERIMENTAL_API: lib/gro has no experimental symbols, and in
+# 26.11 the rte_eth_ip_reassembly_* and buffer-split ptype calls were
+# promoted to stable, so every program here builds with stable APIs only.
+CFLAGS += -O2 -g -Wall -Wextra \
 	  $(shell $(PKGCONF) --cflags libdpdk)
 LDLIBS  = $(shell $(PKGCONF) --libs --static libdpdk) -lpthread
 

@@ -13,6 +13,7 @@
 #include <rte_eal.h>
 #include <rte_thash.h>
 #include <rte_ip.h>
+#include <rte_random.h>
 
 struct used { uint16_t port[8]; int n; };
 
@@ -42,8 +43,12 @@ main(int argc, char **argv)
 
 	if (rte_eal_init(argc, argv) < 0)
 		return 1;
-	/* Start from the Microsoft key (pass NULL for a random one, which
-	 * makes the output differ per run); 7 = log2(128 RETA entries). */
+	/* Start from the Microsoft key; 7 = log2(128 RETA entries).
+	 * Even with a fixed key the result is NOT deterministic by itself:
+	 * rte_thash_add_helper() rewrites part of the key using a random
+	 * polynomial from rte_rand(). Seed the PRNG for repeatable output
+	 * (remove the rte_srand() call and the ports change every run). */
+	rte_srand(1515);
 	static uint8_t k[40] = {
 		0x6d, 0x5a, 0x56, 0xda, 0x25, 0x5b, 0x0e, 0xc2, 0x41, 0x67,
 		0x25, 0x3d, 0x43, 0xa3, 0x8f, 0xb0, 0xd0, 0xca, 0x2b, 0xcb,

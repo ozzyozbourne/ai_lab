@@ -115,7 +115,7 @@ if (unlikely(nb_tx &lt; nb_rx)) {
     <figure class="diagram">
       <div class="wide-svg"><svg viewBox="0 0 720 240" role="img" aria-labelledby="f-obj-t">
         <title id="f-obj-t">One element of a pktmbuf pool, measured by mbuf_anatomy with priv_size 16: struct rte_mbuf at offset 0 to 128, private area 128 to 144, headroom 144 to 272, data from 272, end of buffer at 2320</title>
-        <text class="svg-title" x="20" y="22">One pool element (mbuf_anatomy: priv_size 16, data room 2176, elt_size 2320)</text>
+        <text class="svg-title" x="20" y="22">One pool element (mbuf_anatomy: priv_size 16, data room 2176 = 128 + 2048, elt_size 2320)</text>
         <rect class="svg-box c7" x="20" y="60" width="50" height="56"/>
         <text class="svg-label small center" x="45" y="80">obj</text>
         <text class="svg-label small center" x="45" y="96">header</text>
@@ -132,7 +132,7 @@ if (unlikely(nb_tx &lt; nb_rx)) {
         <rect class="svg-slot full" x="354" y="60" width="110" height="56"/>
         <text class="svg-label small center bold" x="409" y="88">data</text>
         <rect class="svg-slot" x="464" y="60" width="236" height="56"/>
-        <text class="svg-label small center" x="582" y="88">tailroom (rest of the 2048-byte data room)</text>
+        <text class="svg-label small center" x="582" y="88">tailroom (rest of the 2048 bytes for the frame)</text>
         <path class="svg-line" d="M70,52 L230,52"/>
         <text class="svg-label small center" x="150" y="46">struct rte_mbuf, 128 B</text>
         <path class="svg-line" d="M264,52 L700,52"/>
@@ -477,7 +477,7 @@ app_hdr+text at [0x103ff4148], len=16
 
     <div class="code-block">
   <div class="code-head"><span class="file">code/chain_demo.c</span><span class="lang">C</span></div>
-<pre data-lines data-start="70" data-hl="69,77,82,87,94"><code class="language-c">	if (rte_pktmbuf_chain(hdr, p1) != 0 || rte_pktmbuf_chain(hdr, p2) != 0)
+<pre data-lines data-start="73" data-hl="72,80,85,90,97"><code class="language-c">	if (rte_pktmbuf_chain(hdr, p1) != 0 || rte_pktmbuf_chain(hdr, p2) != 0)
 		rte_exit(EXIT_FAILURE, "chain failed\n");
 	walk("after chaining", hdr);
 	printf("  (pkt_len/nb_segs in segments 1 and 2 are stale leftovers: only the head counts)\n");
@@ -585,12 +585,14 @@ chain onto a head with nb_segs=RTE_MBUF_MAX_NB_SEGS(65535) -&gt; -75 (-EOVERFLOW
 
     <div class="code-block">
   <div class="code-head"><span class="file">code/clone_extbuf.c</span><span class="lang">C</span></div>
-<pre data-lines data-start="78" data-hl="85,88"><code class="language-c">	struct rte_mbuf *pkt[NDEST];
+<pre data-lines data-start="90" data-hl="99,102"><code class="language-c">	struct rte_mbuf *pkt[NDEST];
 	for (int d = 0; d &lt; NDEST; d++) {
 		struct rte_mbuf *h = rte_pktmbuf_alloc(hdr_pool);
+		if (h == NULL)
+			rte_exit(EXIT_FAILURE, "header alloc failed\n");
 		char hb[16];
 		snprintf(hb, sizeof(hb), "DEST-%d: ", d);   /* 8 header bytes */
-		memcpy(rte_pktmbuf_append(h, 8), hb, 8);
+		memcpy(append_or_die(h, 8), hb, 8);
 
 		/* clone = allocate from clone_pool + rte_pktmbuf_attach() */
 		struct rte_mbuf *c = rte_pktmbuf_clone(payload, clone_pool);
@@ -641,7 +643,7 @@ free(pkt 1)        -&gt; payload refcnt=1
 
     <div class="code-block">
   <div class="code-head"><span class="file">code/clone_extbuf.c</span><span class="lang">C</span></div>
-<pre data-lines data-start="131" data-hl="136-138,146"><code class="language-c">	uint16_t buf_len = 1024;
+<pre data-lines data-start="145" data-hl="150-152,160"><code class="language-c">	uint16_t buf_len = 1024;
 	void *ext = rte_malloc("ch07_ext", buf_len, RTE_CACHE_LINE_SIZE);
 	if (ext == NULL)
 		rte_exit(EXIT_FAILURE, "rte_malloc\n");
@@ -657,9 +659,11 @@ free(pkt 1)        -&gt; payload refcnt=1
 	/* Any mbuf can carry an external buffer; the clone pool's 128 B
 	 * mbufs are perfect because their own buffer is empty anyway. */
 	struct rte_mbuf *em = rte_pktmbuf_alloc(clone_pool);
+	if (em == NULL)
+		rte_exit(EXIT_FAILURE, "em alloc failed\n");
 	rte_pktmbuf_attach_extbuf(em, ext, rte_malloc_virt2iova(ext), buf_len, shinfo);
 	rte_pktmbuf_reset_headroom(em);  /* data_off = min(headroom, buf_len) */
-	memcpy(rte_pktmbuf_append(em, 16), "external data!!!", 16);
+	memcpy(append_or_die(em, 16), "external data!!!", 16);
 	printf("em: EXTERNAL=%d buf_addr==ext %d data_off=%u data_len=%u mbuf refcnt=%u\n",
 	       RTE_MBUF_HAS_EXTBUF(em) ? 1 : 0, em-&gt;buf_addr == ext,
 	       em-&gt;data_off, em-&gt;data_len, rte_mbuf_refcnt_read(em));</code></pre>
@@ -792,7 +796,7 @@ packet_type 0x01113211 = L2_ETHER L3_IPV4 L4_UDP TUNNEL_VXLAN INNER_L2_ETHER INN
 <span class="hl">l2_len=14 l3_len=20 l4_len=8 -&gt; tx_offload=0x0000000000080a0e (l2 in bits 0-6, l3 in 7-15, l4 in 16-23)</span>
 <span class="dim">[... 3 more lines in expected_output.txt ...]</span></pre>
 </div>
-    <p class="output-caption"><code>rte_get_rx_ol_flag_list()</code> also names <code>RX_OUTER_L4_CKSUM_UNKNOWN</code>: its value is 0, so it "matches" every mbuf. That is the 2-bit-field trap in miniature: test multi-bit statuses with their mask, never with a plain <code>&amp;</code>.</p>
+    <p class="output-caption"><code>rte_get_rx_ol_flag_list()</code> also names <code>RX_OUTER_L4_CKSUM_UNKNOWN</code>. That is correct, not a bug: the library keeps a <code>{flag, mask}</code> pair for every name and prints it only when <code>(ol_flags &amp; mask) == flag</code> (<code>lib/mbuf/rte_mbuf.c</code>). No outer-L4 bits (21-22) were set, so that 2-bit field's status really is UNKNOWN (value 0), and the library says so. <code>RX_IP_CKSUM_UNKNOWN</code> and <code>RX_L4_CKSUM_UNKNOWN</code> are not printed because those fields hold GOOD. Your code must test the same way: <code>(ol_flags &amp; MASK) == VALUE</code>, never a plain <code>&amp;</code>.</p>
 
     <!-- ===================================================================== -->
     <h2 id="dynfields"><span class="sec-num">11</span>Dynamic fields and flags</h2>
@@ -844,7 +848,7 @@ lookup("ch07_latency_tsc")      -&gt; 96 (size 8)
 lookup("no_such_field")         -&gt; -1, rte_errno=No such file or directory
 
 == 5. use them on an mbuf ==
-sampled packet: 194338 TSC cycles since stamp (~72 us at 2700000000 Hz)
+sampled packet: 135198 TSC cycles since stamp (~50 us at 2700000000 Hz)
 rx timestamp field = 123456789
 <span class="hl">after reset: sampled flag=0, field bytes still hold the old value (stale!)</span>
 
@@ -905,11 +909,11 @@ build default               : ring_mp_mc
 rte_pktmbuf_pool_create() pool uses ops "ring_mp_mc"
 
 == 2. rte_pktmbuf_pool_create_by_ops (cache_size=0) ==
-  ring_mp_mc   -&gt; pool ops "ring_mp_mc", avail=1023, alloc+free  20.2 ns/mbuf (median of 5, min 20.1 max 21.1)
-  ring_sp_sc   -&gt; pool ops "ring_sp_sc", avail=1023, alloc+free  19.2 ns/mbuf (median of 5, min 19.2 max 19.4)
-  stack        -&gt; pool ops "stack", avail=1023, alloc+free   6.8 ns/mbuf (median of 5, min 6.8 max 6.8)
-  lf_stack     -&gt; pool ops "lf_stack", avail=1023, alloc+free   9.9 ns/mbuf (median of 5, min 9.9 max 10.3)
-  bucket       -&gt; pool ops "bucket", avail=1023, alloc+free   9.4 ns/mbuf (median of 5, min 9.2 max 9.8)
+  ring_mp_mc   -&gt; pool ops "ring_mp_mc", avail=1023, alloc+free  21.8 ns/mbuf (median of 5, min 21.7 max 23.2)
+  ring_sp_sc   -&gt; pool ops "ring_sp_sc", avail=1023, alloc+free  20.9 ns/mbuf (median of 5, min 20.3 max 22.5)
+  stack        -&gt; pool ops "stack", avail=1023, alloc+free   6.6 ns/mbuf (median of 5, min 6.4 max 7.5)
+  lf_stack     -&gt; pool ops "lf_stack", avail=1023, alloc+free  10.5 ns/mbuf (median of 5, min 9.6 max 11.1)
+  bucket       -&gt; pool ops "bucket", avail=1023, alloc+free  10.7 ns/mbuf (median of 5, min 9.9 max 11.4)
 <span class="dim">MBUF: error setting mempool handler</span>
   no_such_ops  -&gt; NULL, rte_errno=22 (Invalid argument)
 <span class="dim">[... 15 more lines in expected_output.txt ...]</span></pre>
@@ -958,7 +962,7 @@ build default               : ring_mp_mc
     <p>How does the TX driver give mbufs back? When the NIC reports descriptors done, the driver calls <code>rte_pktmbuf_prefree_seg(m)</code> on each transmitted segment. It returns <code>m</code> if this was the last reference (and has already reset the invariant fields), or NULL if someone else still holds it (a clone, a retransmit queue). The driver collects the returned mbufs and puts them back with one <code>rte_mempool_put_bulk()</code>; <code>rte_pktmbuf_free_seg()</code> is the one-at-a-time version. This is segment-level: the driver frees each descriptor's segment, not whole chains. You will write such a loop in ch23.</p>
     <div class="code-block">
   <div class="code-head"><span class="file">code/pool_ops.c</span><span class="lang">C</span></div>
-<pre data-lines data-start="163"><code class="language-c">	void *back[32];   /* roomy: rte_memcpy inside put_bulk copies in 32 B chunks */
+<pre data-lines data-start="165"><code class="language-c">	void *back[32];   /* room for a full TX burst (put_bulk reads only nb entries) */
 	unsigned nb = 0;
 	for (int i = 0; i &lt; 4; i++) {
 		struct rte_mbuf *m = rte_pktmbuf_prefree_seg(done[i]);
@@ -992,7 +996,7 @@ build default               : ring_mp_mc
 
     <div class="code-block">
   <div class="code-head"><span class="file">code/debug_aids.c</span><span class="lang">C</span></div>
-<pre data-lines data-start="85" data-hl="89,92,95-96"><code class="language-c">	struct rte_mbuf *busy[4];
+<pre data-lines data-start="86" data-hl="90,93,96-97"><code class="language-c">	struct rte_mbuf *busy[4];
 	if (rte_pktmbuf_alloc_bulk(mp, busy, 4) != 0)
 		rte_exit(EXIT_FAILURE, "alloc_bulk\n");
 	printf("m=%p, in_use=%u (m + 4 other packets)\n", (void *)m,
@@ -1005,6 +1009,8 @@ build default               : ring_mp_mc
 	       rte_mempool_in_use_count(mp), rte_mempool_avail_count(mp));
 	struct rte_mbuf *a = rte_pktmbuf_alloc(mp);
 	struct rte_mbuf *b = rte_pktmbuf_alloc(mp);
+	if (a == NULL || b == NULL)
+		rte_exit(EXIT_FAILURE, "alloc failed\n");
 	printf("alloc -&gt; a=%p\nalloc -&gt; b=%p   %s\n", (void *)a, (void *)b,
 	       a == b ? "SAME mbuf handed out twice: two owners, silent corruption"</code></pre>
 </div>

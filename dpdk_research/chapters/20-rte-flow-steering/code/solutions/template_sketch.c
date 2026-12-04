@@ -21,6 +21,7 @@
  * the first call and says so; on mlx5 or another template-capable PMD the
  * same code inserts NB_RULES rules. Build: make template_sketch
  */
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -35,6 +36,8 @@
 #define NB_RULES   (1u << 20)   /* 1M rules */
 #define FLOW_QUEUE 0            /* this lcore's flow queue */
 #define BURST      64           /* push every 64 enqueues */
+#define MAX_RETRY  1000         /* give up on one rule after this many
+				 * "queue full" retries */
 
 static int
 step(const char *what, int ret, const struct rte_flow_error *err)
@@ -53,6 +56,12 @@ main(int argc, char **argv)
 	struct rte_flow_error err;
 	struct rte_mempool *mp;
 	uint16_t port = 0;
+	int started = 0;
+	uint32_t done = 0;
+	struct rte_flow_pattern_template *ptmpl = NULL;
+	struct rte_flow_actions_template *atmpl = NULL;
+	struct rte_flow_template_table *tbl = NULL;
+	struct rte_flow *jump = NULL;
 
 	if (rte_eal_init(argc, argv) < 0)
 		rte_exit(EXIT_FAILURE, "EAL init failed\n");
@@ -87,8 +96,7 @@ main(int argc, char **argv)
 		{ .type = RTE_FLOW_ITEM_TYPE_UDP, .mask = &udp_m },
 		{ .type = RTE_FLOW_ITEM_TYPE_END },
 	};
-	struct rte_flow_pattern_template *ptmpl =
-		rte_flow_pattern_template_create(port, &ptattr, pt, &err);
+	ptmpl = rte_flow_pattern_template_create(port, &ptattr, pt, &err);
 	if (step("rte_flow_pattern_template_create", ptmpl ? 0 : -rte_errno, &err))
 		goto out;
 
@@ -103,28 +111,49 @@ main(int argc, char **argv)
 		{ .type = RTE_FLOW_ACTION_TYPE_QUEUE, .conf = NULL },
 		{ .type = RTE_FLOW_ACTION_TYPE_END },
 	};
-	struct rte_flow_actions_template *atmpl =
-		rte_flow_actions_template_create(port, &atattr, at, am, &err);
+	atmpl = rte_flow_actions_template_create(port, &atattr, at, am, &err);
 	if (step("rte_flow_actions_template_create", atmpl ? 0 : -rte_errno, &err))
 		goto out;
 
-	/* 4. A table sized for all rules, in group 1 (group 0 JUMPs to it). */
+	/* 4. A table sized for all rules, in group 1. Group 1 is only reached
+	 *    through a JUMP, so step 4b installs "eth -> jump group 1" in
+	 *    group 0 once the port is started. (Alternatively put the table
+	 *    in group 0 and skip the jump.) */
 	const struct rte_flow_template_table_attr tattr = {
 		.flow_attr = { .group = 1, .ingress = 1 },
 		.nb_flows = NB_RULES,
 	};
-	struct rte_flow_template_table *tbl = rte_flow_template_table_create(
+	tbl = rte_flow_template_table_create(
 		port, &tattr, &ptmpl, 1, &atmpl, 1, &err);
 	if (step("rte_flow_template_table_create", tbl ? 0 : -rte_errno, &err))
 		goto out;
 
 	if (rte_eth_dev_start(port) < 0)
 		goto out;
+	started = 1;
+
+	/* 4b. Without this rule group 1 is never consulted and none of the
+	 *     1M rules would ever be hit. A synchronous rule is fine here;
+	 *     the PMD may also require it to be a template rule in group 0. */
+	const struct rte_flow_attr jattr = { .group = 0, .ingress = 1 };
+	const struct rte_flow_item jp[] = {
+		{ .type = RTE_FLOW_ITEM_TYPE_ETH },
+		{ .type = RTE_FLOW_ITEM_TYPE_END },
+	};
+	const struct rte_flow_action_jump jconf = { .group = 1 };
+	const struct rte_flow_action ja[] = {
+		{ .type = RTE_FLOW_ACTION_TYPE_JUMP, .conf = &jconf },
+		{ .type = RTE_FLOW_ACTION_TYPE_END },
+	};
+	jump = rte_flow_create(port, &jattr, jp, ja, &err);
+	if (step("group 0: eth -> jump group 1", jump ? 0 : -rte_errno, &err))
+		goto out;
 
 	/* 5. Data path: enqueue rules, push in batches, pull completions. */
 	const struct rte_flow_op_attr op = { .postpone = 1 };
 	struct rte_flow_op_result res[BURST];
-	uint32_t i, done = 0, failed = 0;
+	uint32_t i, failed = 0, enqueued = 0;
+	unsigned int retry = 0;
 	for (i = 0; i < NB_RULES; i++) {
 		struct rte_flow_item_ipv4 ip = {
 			.hdr.dst_addr = rte_cpu_to_be_32(RTE_IPV4(10, 0, 0, 0) + i) };
@@ -145,7 +174,19 @@ main(int argc, char **argv)
 		 * only once the op completed successfully. */
 		if (rte_flow_async_create(port, FLOW_QUEUE, &op, tbl, p, 0, a, 0,
 					  (void *)(uintptr_t)i, &err) == NULL) {
-			/* queue full: drain completions, then retry */
+			int e = rte_errno;
+			/* Only a full flow queue is worth retrying. The API
+			 * does not fix the errno for that case; PMDs use
+			 * EAGAIN, ENOMEM or EBUSY. Anything else (EINVAL,
+			 * ENOTSUP, table full ...) is permanent: stop. */
+			if ((e != EAGAIN && e != ENOMEM && e != EBUSY) ||
+			    ++retry > MAX_RETRY) {
+				printf("rule %u: async_create failed: %s \"%s\"\n",
+				       i, rte_strerror(e),
+				       err.message ? err.message : "");
+				break;
+			}
+			/* queue full: drain completions, then retry rule i */
 			rte_flow_push(port, FLOW_QUEUE, &err);
 			int n = rte_flow_pull(port, FLOW_QUEUE, res, BURST, &err);
 			for (int k = 0; k < n; k++)
@@ -153,11 +194,13 @@ main(int argc, char **argv)
 			i--;
 			continue;
 		}
+		retry = 0;
+		enqueued++;
 		if ((i % BURST) == BURST - 1)
 			rte_flow_push(port, FLOW_QUEUE, &err);
 	}
 	rte_flow_push(port, FLOW_QUEUE, &err);
-	while (done + failed < NB_RULES) {
+	while (done + failed < enqueued) {
 		int n = rte_flow_pull(port, FLOW_QUEUE, res, BURST, &err);
 		if (n < 0)
 			break;
@@ -166,6 +209,20 @@ main(int argc, char **argv)
 	}
 	printf("inserted %u rules, %u failed\n", done, failed);
 out:
+	/* Teardown in reverse order. A table may be destroyed only when no
+	 * rule references it: flush removes every rule of the port (or keep
+	 * the handles and call rte_flow_async_destroy() on each). */
+	if (jump != NULL || done > 0)
+		rte_flow_flush(port, &err);
+	if (tbl != NULL)
+		rte_flow_template_table_destroy(port, tbl, &err);
+	if (atmpl != NULL)
+		rte_flow_actions_template_destroy(port, atmpl, &err);
+	if (ptmpl != NULL)
+		rte_flow_pattern_template_destroy(port, ptmpl, &err);
+	/* 26.11: rte_eth_dev_close() refuses a started port (-EINVAL). */
+	if (started)
+		rte_eth_dev_stop(port);
 	rte_eth_dev_close(port);
 	rte_eal_cleanup();
 	return 0;

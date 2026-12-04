@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <inttypes.h>
+#include <rte_errno.h>
 #include <rte_eal.h>
 #include <rte_ip.h>
 #include <rte_lpm.h>
@@ -63,6 +64,8 @@ int main(int argc, char **argv)
 	size_t m = heap();
 	struct rte_lpm_config lc = { .max_rules = NR, .number_tbl8s = TBL8 };
 	struct rte_lpm *lpm = rte_lpm_create("r100k_lpm", SOCKET_ID_ANY, &lc);
+	if (lpm == NULL)
+		rte_exit(EXIT_FAILURE, "rte_lpm_create(r100k_lpm): %s\n", rte_strerror(rte_errno));
 	t = rte_rdtsc();
 	for (int i = 0; i < NR; i++)
 		if (rte_lpm_add(lpm, rip[i], rdep[i], 1 + i % 1000) < 0)
@@ -82,6 +85,8 @@ int main(int argc, char **argv)
 	struct rte_fib_conf fc = { .type = RTE_FIB_DIR24_8, .max_routes = NR,
 		.dir24_8 = { .nh_sz = RTE_FIB_DIR24_8_4B, .num_tbl8 = TBL8 } };
 	struct rte_fib *fib = rte_fib_create("r100k_fib", SOCKET_ID_ANY, &fc);
+	if (fib == NULL)
+		rte_exit(EXIT_FAILURE, "rte_fib_create(r100k_fib): %s\n", rte_strerror(rte_errno));
 	t = rte_rdtsc();
 	for (int i = 0; i < NR; i++)
 		if (rte_fib_add(fib, rip[i], rdep[i], 1 + i % 1000) < 0)

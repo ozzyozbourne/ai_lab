@@ -81,7 +81,7 @@ def excerpts(sec):
     x = {}
     x["hs"] = between(s["1"], "--- process A (vhost side)", "virtio is now ready")
     x["hs_end"] = between(s["1"], "virtio is now ready", "--- process A: 'show port xstats")[1:-1]
-    x["xstats"] = between(s["1"], "--- process A: 'show port xstats", "TX-total", include_end=True)
+    x["xstats"] = between(s["1"], "--- process A: 'show port xstats", "--- process B", include_end=False)
     x["vside"] = between(s["1"], "--- process B (virtio side)")
     x["decode"] = s["2"][1:]
     x["matrix"] = s["3"][1:]

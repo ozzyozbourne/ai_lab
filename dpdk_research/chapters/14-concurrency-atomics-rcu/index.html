@@ -27,6 +27,11 @@
   .mig td:first-child, .mig td:nth-child(2) { font-family: var(--font-mono); font-size: .85rem; }
   .verdict-ok { color: var(--tip); font-weight: 600; }
   .verdict-bad { color: var(--pitfall); font-weight: 600; }
+  /* small screens: keep figure text readable, scroll sideways instead of shrinking */
+  .scroll-x.fig > svg { min-width: 680px; }
+  /* section 2 atomics table: let long macro names wrap so the x86 column fits */
+  table.atomics-tbl td:nth-child(2) code { white-space: normal; overflow-wrap: anywhere; word-break: break-word; }
+  table.atomics-tbl td:nth-child(3) { white-space: normal; }
 </style>
 </head>
 <body>
@@ -82,7 +87,7 @@
     <section class="tools-box">
       <div class="box-title">Tools for this chapter</div>
       <ul>
-        <li><code>code/run.sh</code>: builds and runs all seven programs, two objdump listings and the static lock check (about 16 s). <code>code/expected_output.txt</code> is its real output on this machine.</li>
+        <li><code>code/run.sh</code>: builds and runs all eight programs (six examples and two exercise solutions), two objdump listings and the static lock check (about 16 s). <code>code/expected_output.txt</code> is its real output on this machine.</li>
         <li>No ports at all: this chapter is about cores and memory. Every run uses <code>--no-pci --no-huge -m 64</code> and <code>-l 0-3</code> (four lcores; the VM has four vCPUs shared with other jobs, so the benchmarks print median, min and max of 5 runs).</li>
         <li><code>objdump</code> (x86-64) and <code>clang --target=aarch64-linux-gnu</code> + <code>llvm-objdump</code>: to read what the compiler did. The AArch64 code is only compiled, never run: there is no Arm machine here.</li>
         <li><code>clang -Wthread-safety</code> with <code>-DRTE_ANNOTATE_LOCKS</code>: static lock checking.</li>
@@ -104,8 +109,8 @@
     <h2 id="atomics"><span class="sec-num">2</span>The 26.11 atomics API</h2>
     <p>DPDK 26.11 has one atomics API: thin macros in <code>lib/eal/include/rte_stdatomic.h</code> that follow C11 <code>&lt;stdatomic.h&gt;</code> names. The old <code>rte_atomic16/32/64_t</code> types and functions, deprecated since 21.05, were removed in this release, together with the <code>rte_smp_mb/rmb/wmb</code> barriers (release notes, <code>doc/guides/rel_notes/release_26_11.rst</code>).</p>
     <div class="code-block">
-      <div class="code-head"><span class="file">lib/eal/include/rte_stdatomic.h (the branch used by this build)</span><span class="lang">C</span></div>
-<pre data-lines data-start="173"><code class="language-c">#else /* !RTE_ENABLE_STDATOMIC */
+      <div class="code-head"><span class="file">lib/eal/include/rte_stdatomic.h (the branch used by this build, abridged)</span><span class="lang">C</span></div>
+<pre><code class="language-c">#else /* !RTE_ENABLE_STDATOMIC */      /* line 192; abridged */
 
 #define RTE_ATOMIC(type) type
 ...
@@ -119,7 +124,7 @@
     <p>Two builds exist. With the meson option <code>-Denable_stdatomic=true</code>, <code>RTE_ATOMIC(T)</code> is <code>_Atomic(T)</code> and the macros call the C11 functions. By default (and in our install: <code>rte_build_config.h</code> has <code>#undef RTE_ENABLE_STDATOMIC</code>) <code>RTE_ATOMIC(T)</code> is plain <code>T</code> and the macros call GCC's <code>__atomic</code> builtins. Generated code is the same. Write <code>RTE_ATOMIC(uint32_t) x;</code> anyway: in the stdatomic build the compiler then refuses plain <code>x++</code> on it, which is a good bug catcher.</p>
 
     <div class="table-wrap">
-      <table class="compact">
+      <table class="compact atomics-tbl">
         <thead><tr><th>Operation</th><th>26.11 macro</th><th>x86-64 code</th></tr></thead>
         <tbody>
           <tr><td>load / store</td><td><code>rte_atomic_load_explicit(p, mo)</code>, <code>rte_atomic_store_explicit(p, v, mo)</code></td><td>plain <code>mov</code> (a seq_cst store is <code>xchg</code>)</td></tr>
@@ -168,7 +173,7 @@
     <p>Why would a CPU reorder at all? A store has to wait until the core owns the cache line (it may need to fetch it from another core, which takes hundreds of cycles). Rather than stall, the core puts the store in a <span class="key-term">store buffer</span> and keeps executing. Later loads are served from the cache straight away, even though older stores are still waiting. To the current thread this is invisible: if it loads an address it stored to, the load is served from its own store buffer (store-to-load forwarding). To other cores it is visible: they see the stores late.</p>
 
     <figure class="diagram">
-      <svg viewBox="0 0 720 250" role="img" aria-labelledby="f-sb-t">
+      <div class="scroll-x fig"><svg viewBox="0 0 720 250" role="img" aria-labelledby="f-sb-t">
         <title id="f-sb-t">Two cores, each with a FIFO store buffer between the core and the coherent caches</title>
         <rect class="svg-box c1" x="30" y="20" width="250" height="56"/>
         <text class="svg-label center bold" x="155" y="42">core 0</text>
@@ -191,7 +196,7 @@
         <rect class="svg-box c2" x="200" y="188" width="320" height="48"/>
         <text class="svg-label center bold" x="360" y="206">L1/L2/L3 + coherence (MESI)</text>
         <text class="svg-label center small mono" x="360" y="225">x = 0   y = 0   (until the buffers drain)</text>
-      </svg>
+      </svg></div>
       <figcaption><span class="fig-num"></span>The x86 store buffer. Stores leave it in program order (FIFO), so other cores always see one core's stores in order. Loads do not wait for it, so a load can complete before an older store to a different address is visible: the one reordering x86 allows (store then load).</figcaption>
     </figure>
 
@@ -391,7 +396,7 @@ cc:      	ret</pre>
     <h2 id="device"><span class="sec-num">4</span>CPU-to-CPU vs CPU-to-device ordering</h2>
     <p>Everything so far ordered memory accesses between CPUs, through coherent caches. A NIC is a different observer. A driver writes descriptors in ordinary memory, which the NIC reads by DMA, then writes a <span class="key-term">doorbell</span>: a register in the device's PCI BAR, mapped as uncached I/O memory. If the doorbell write overtakes the descriptor writes, the NIC fetches stale descriptors.</p>
     <figure class="diagram">
-      <svg viewBox="0 0 720 220" role="img" aria-labelledby="f-io-t">
+      <div class="scroll-x fig"><svg viewBox="0 0 720 220" role="img" aria-labelledby="f-io-t">
         <title id="f-io-t">CPU writes descriptors to RAM, then a doorbell to the NIC BAR; the NIC then reads the descriptors by DMA</title>
         <rect class="svg-box c1" x="20" y="70" width="150" height="80"/>
         <text class="svg-label center bold" x="95" y="98">lcore (driver)</text>
@@ -410,7 +415,7 @@ cc:      	ret</pre>
         <path class="svg-arrow c4 dashed" d="M560,70 L462,50"/>
         <text class="svg-label small" x="470" y="36">4. DMA read</text>
         <text class="svg-label small muted" x="20" y="196">rte_write32(v, addr) = rte_io_wmb() + rte_write32_relaxed(v, addr)   (lib/eal/include/generic/rte_io.h)</text>
-      </svg>
+      </svg></div>
       <figcaption><span class="fig-num"></span>The doorbell pattern. The barrier between step 1 and 3 orders cached memory writes against an I/O write: an I/O barrier. ch23 builds a real descriptor ring around it.</figcaption>
     </figure>
     <div class="table-wrap">
@@ -458,7 +463,7 @@ cc:      	ret</pre>
         <svg viewBox="0 0 680 290" role="img" aria-label="Three cores, a lock word and the protected data"></svg>
         </div>
         <div class="w-out" aria-live="polite"></div>
-        <p class="w-note">Red dashed arrows: a waiter polling the shared lock line (every release invalidates it in all of them). Orange: an MCS waiter polling its own queue node. Green: the holder working on the protected data. Seqlock: C1 is the writer, C2 and C3 are readers.</p>
+        <p class="w-note">Red dashed arrows: a waiter polling the shared lock line (every release invalidates it in all of them). Orange: an MCS waiter polling its own queue node. Green: the holder working on the protected data. Seqlock: C1 is the writer, C2 and C3 are readers; a reader that begins while sn is odd does not wait, it copies anyway and then retries.</p>
       </div>
     </div>
 
@@ -508,10 +513,10 @@ rte_pflock (read)      1       24.0       23.9       24.7   100.0%              
 rte_pflock (read)      2      486.0      352.0      495.9   60.8% 39.2%              ok
 rte_pflock (read)      3      790.4      766.9      809.5   36.1% 27.4% 36.5%        ok</pre>
     </div>
-    <p class="output-caption">Uncontended (1 thread), every lock costs 20 to 60 cycles: one or two atomic instructions. The ticketlock is cheapest because unlock is a plain release store. With 2 or 3 threads the cost jumps 30 to 100 times: the cache line holding the lock (and the counter) must move between cores on every hand-off. The spinlock is not fair (37/37/26%), the ticket, MCS and phase-fair locks give exactly a third each, and fairness costs: strict FIFO means the lock always moves to another core, never staying with the core that just released it.</p>
+    <p class="output-caption">Uncontended (1 thread), every lock costs 20 to 60 cycles: one or two atomic instructions. The ticketlock is cheapest because unlock is a plain release store. With 2 or 3 threads the cost jumps roughly 35 to 140 times (one to two orders of magnitude): the cache line holding the lock (and the counter) must move between cores on every hand-off. The spinlock is not fair (37/37/26%), the ticket, MCS and phase-fair locks give exactly a third each, and fairness costs: strict FIFO means the lock always moves to another core, never staying with the core that just released it.</p>
     <p>Three results deserve a comment:</p>
     <ul>
-      <li><strong>MCS is the slowest here</strong>. MCS wins when many waiters would all hammer one line; with three vCPUs that advantage is small, and each acquisition does more atomic operations plus a hand-off write to a line owned by another core. On a 64-core socket the picture reverses (exercise 3).</li>
+      <li><strong>MCS is slower than the plain spinlock here</strong> (exercise 3 asks why). The contended order between the ticketlock, MCS and the pflock writer changes from run to run on this shared VM, so do not read much into it. MCS wins when many waiters would all hammer one line; with three vCPUs that advantage is small, and each acquisition does more atomic operations plus a hand-off write to a line owned by another core. On a 64-core socket the picture reverses (exercise 3).</li>
       <li><strong>Read locks do not scale for tiny sections</strong>. <code>rte_rwlock_read_lock</code> with 3 readers costs 711 cycles, not 35: every reader writes the lock word (reader count +4), so the line still ping-pongs. A read lock helps only when the read section is long. For short reads of shared data, use RCU (section 9) or a seqlock (section 6): readers write nothing shared.</li>
       <li><strong>pthread_mutex looks fast with 3 threads</strong> (221 cycles). It sleeps waiters in the kernel (futex) and the thread that releases the lock usually takes it again many times before a sleeper wakes up, so the line stays put. Throughput is good; the latency for the sleeper is a system call and a wake-up (microseconds), which is why it is not used on a data-plane lcore.</li>
     </ul>
@@ -521,7 +526,7 @@ rte_pflock (read)      3      790.4      766.9      809.5   36.1% 27.4% 36.5%   
     <h2 id="seqlock"><span class="sec-num">6</span>Seqlocks: readers retry instead of waiting</h2>
     <p>The data plane reads a 64-byte config millions of times per second; the control plane changes it a few times per second. A lock makes every reader pay. A seqlock makes the writer pay a little and readers pay only when they actually overlapped a write.</p>
     <figure class="diagram">
-      <svg viewBox="0 0 720 190" role="img" aria-labelledby="f-seq-t">
+      <div class="scroll-x fig"><svg viewBox="0 0 720 190" role="img" aria-labelledby="f-seq-t">
         <title id="f-seq-t">Sequence number timeline: even, odd during a write, even again; one reader succeeds, one overlaps and retries</title>
         <line class="svg-line" x1="40" y1="60" x2="700" y2="60"/>
         <text class="svg-label small bold" x="40" y="30">writer</text>
@@ -543,24 +548,24 @@ rte_pflock (read)      3      790.4      766.9      809.5   36.1% 27.4% 36.5%   
         <text class="svg-label center small" x="500" y="160">begin=6 copy end=6</text>
         <text class="svg-label small verdict-ok" x="566" y="164">keep</text>
         <path class="svg-arrow dashed" d="M392,160 L438,160"/>
-      </svg>
-      <figcaption><span class="fig-num"></span>The seqlock protocol. <code>rte_seqlock_read_begin()</code> returns the sequence number (and waits while it is odd); <code>rte_seqlock_read_retry()</code> returns true if it is odd or has changed, meaning the copy may be torn and must be thrown away.</figcaption>
+      </svg></div>
+      <figcaption><span class="fig-num"></span>The seqlock protocol. <code>rte_seqlock_read_begin()</code> returns the current sequence number; it does not wait (it is one acquire load, <code>lib/eal/include/rte_seqcount.h</code>). If that number was odd, or it changed during the copy, <code>rte_seqlock_read_retry()</code> returns true and the copy is discarded. A reader that starts during a write therefore still does the whole copy and then retries. An application may spin until the number is even before copying, but the API does not do that for you.</figcaption>
     </figure>
     <div class="code-block">
       <div class="code-head"><span class="file">code/seqlock_cfg.c</span><span class="lang">C</span></div>
-<pre data-lines data-start="111"><code class="language-c">                case SEQLOCK:
+<pre data-lines data-start="112"><code class="language-c">                case SEQLOCK:
                         do {
                                 sn = rte_seqlock_read_begin(&amp;lock.sl);
                                 memcpy(&amp;copy, &amp;config, sizeof(copy));
                                 if (!rte_seqlock_read_retry(&amp;lock.sl, sn))
                                         break;</code></pre>
-<pre data-lines data-start="171"><code class="language-c">                        case SEQLOCK:
+<pre data-lines data-start="172"><code class="language-c">                        case SEQLOCK:
                                 rte_seqlock_write_lock(&amp;lock.sl);       /* sn becomes odd */
                                 write_fields(++v);
                                 rte_seqlock_write_unlock(&amp;lock.sl);     /* sn even again */
                                 break;</code></pre>
     </div>
-    <p>The first excerpt is the reader, the second the writer (between them, <code>write_fields()</code> stores <code>version</code> into all eight fields with small pauses, so a write takes about a microsecond). The protected data may be read with plain loads, as <code>rte_seqlock.h</code>'s own example does; the copy may be garbage, but it is never used unless the sequence number proves it is not.</p>
+    <p>The first excerpt is the reader, the second the writer (between them, <code>write_fields()</code> stores <code>version</code> into all eight fields with small pauses, so a write takes a few hundred nanoseconds: about 760 to 2,000 TSC cycles in the output below). The protected data may be read with plain loads, as <code>rte_seqlock.h</code>'s own example does; the copy may be garbage, but it is never used unless the sequence number proves it is not.</p>
     <div class="terminal" data-copy>
       <div class="term-bar"><span class="title">code/expected_output.txt</span></div>
 <pre><span class="prompt">$ </span><span class="cmd">./seqlock_cfg -l 0-2 --no-pci --no-huge -m 64 --file-prefix=ch14-seq</span>
@@ -621,7 +626,7 @@ thread_safety/counter_ts.c:39:2: note: spinlock acquired here
         <div class="ctl-row"><span>CAS compares:</span>
           <span class="seg-btns" role="group" aria-label="CAS mode"><button class="btn small" type="button" data-aba-mode="ptr">pointer only (64-bit)</button><button class="btn small" type="button" data-aba-mode="cnt">{pointer, counter} (128-bit)</button></span>
         </div>
-        <svg viewBox="0 0 680 330" role="img" aria-label="Stack head, list, three threads and the elements they hold"></svg>
+        <div class="scroll-x fig"><svg viewBox="0 0 680 330" role="img" aria-label="Stack head, list, three threads and the elements they hold"></svg></div>
         <p class="w-note">Owned by <a href="../06-mempools/index.html#aba">chapter 6</a> and embedded here unchanged.</p>
       </div>
     </div>
@@ -634,8 +639,7 @@ thread_safety/counter_ts.c:39:2: note: spinlock acquired here
         struct head old = h;                    /* T1 reads {A, 0} */
         struct head nh  = { old.top-&gt;next, old.cnt + 1 };       /* wants {B, 1} */
         /* the same history; every push/pop bumps the counter */
-        struct head t;
-        t = h; h.top = &amp;B; h.cnt++; (void)t;    /* pop A  -&gt; {B, 1} */
+        h.top = &amp;B; h.cnt++;                    /* pop A  -&gt; {B, 1} */
         h.top = &amp;C; h.cnt++;                    /* pop B  -&gt; {C, 2} */
         A.next = &amp;C; h.top = &amp;A; h.cnt++;       /* push A -&gt; {A, 3} */
         ok = rte_atomic128_cmp_exchange((rte_int128_t *)&amp;h, (rte_int128_t *)&amp;old,
@@ -658,7 +662,7 @@ sizeof(struct head) = 16, alignof = 16</pre>
     <h2 id="rcu"><span class="sec-num">9</span>RCU: readers that never wait</h2>
     <p>Locks, seqlocks and CAS loops all make readers do something shared. The data plane mostly <em>reads</em> shared tables (routes, ACL rules, configs), and they change rarely. <span class="key-term">RCU</span> (read-copy-update) makes reading free: readers follow a pointer and use what they find, with no lock and no shared write. The writer never modifies an object readers can see. It builds a new copy, swaps the pointer atomically, and frees the old copy only when no reader can still hold it.</p>
     <figure class="diagram">
-      <svg viewBox="0 0 720 200" role="img" aria-labelledby="f-rcu-t">
+      <div class="scroll-x fig"><svg viewBox="0 0 720 200" role="img" aria-labelledby="f-rcu-t">
         <title id="f-rcu-t">RCU in three phases: unlink with a pointer swap, wait for a grace period, then reclaim</title>
         <rect class="svg-box c5" x="20" y="30" width="110" height="44"/>
         <text class="svg-label center small mono" x="75" y="52">cur</text>
@@ -681,7 +685,7 @@ sizeof(struct head) = 16, alignof = 16</pre>
         <path class="svg-arrow" d="M552,64 L588,64"/>
         <text class="svg-label small muted" x="20" y="160">Readers that loaded cur before the swap may still use v1 until their next quiescent state.</text>
         <text class="svg-label small muted" x="20" y="180">Readers that load cur after the swap see v2. Nobody ever sees a half-written config.</text>
-      </svg>
+      </svg></div>
       <figcaption><span class="fig-num"></span>Delete = unlink + reclaim later. The hard part is knowing when "later" is.</figcaption>
     </figure>
     <p>DPDK's <code>lib/rcu</code> implements <span class="key-term">QSBR</span> (quiescent-state-based reclamation). A <span class="key-term">quiescent state</span> is a point where a reader holds no references to shared data. For a poll-mode lcore there is a natural one: the top of its <code>while (1)</code> loop. Each reader announces it there; the writer waits until every registered, online reader has announced one after the swap. That wait is the <span class="key-term">grace period</span>.</p>
@@ -702,7 +706,7 @@ sizeof(struct head) = 16, alignof = 16</pre>
           <label><input type="checkbox" data-rcu="broken"> free immediately (broken)</label>
           <button class="btn small" type="button" data-rcu="reset">Reset</button>
         </div>
-        <svg viewBox="0 0 680 236" role="img" aria-label="Three reader lanes of critical sections with quiescent ticks, and the writer's swap and free times"></svg>
+        <div class="scroll-x fig"><svg viewBox="0 0 680 236" role="img" aria-label="Three reader lanes of critical sections with quiescent ticks, and the writer's swap and free times"></svg></div>
         <div class="w-out" aria-live="polite"></div>
         <p class="w-note">Drag the red writer line (or use the Left/Right keys) to move the swap. Drag any reader block sideways to make that loop iteration longer or shorter. Each blue block is one loop iteration that uses the config; the green tick at its end is <code>rte_rcu_qsbr_quiescent()</code>.</p>
       </div>
@@ -795,12 +799,13 @@ grace period: median 0.66 us, min 0.35 us, p99 0.94 us, max 71.78 us
 
     <h3 id="rcu-dq">The defer queue: do not wait, free later</h3>
     <p><code>rte_rcu_qsbr_synchronize()</code> blocks the writer for a grace period per update. With the <span class="key-term">defer queue</span> the writer enqueues the old object together with a new token and returns; the queue frees entries whose grace period is over, automatically inside later enqueues or explicitly with <code>rte_rcu_qsbr_dq_reclaim()</code>.</p>
-<pre><code class="language-c">struct rte_rcu_qsbr_dq_parameters p = {
+<pre><code class="language-c">#define NSLOTS 256   /* NOT the 4 of rcu_swap.c: see below */
+struct rte_rcu_qsbr_dq_parameters p = {
 	.name = "ch14_dq",
 	.flags = RTE_RCU_QSBR_DQ_MT_UNSAFE,   /* only one writer uses it */
-	.size = NSLOTS,                      /* max objects waiting */
+	.size = NSLOTS,                      /* max objects waiting: 256 in solutions/rcu_dq.c */
 	.esize = sizeof(struct cfg *),       /* what we enqueue: the pointer (multiple of 4 B) */
-	.trigger_reclaim_limit = 32,         /* auto-reclaim when >= 32 wait */
+	.trigger_reclaim_limit = 32,         /* auto-reclaim when >= 32 wait; must be <= size */
 	.max_reclaim_size = 32,
 	.free_fn = dq_free,                  /* void (*)(void *p, void *e, unsigned int n) */
 	.v = qs,
@@ -809,6 +814,7 @@ struct rte_rcu_qsbr_dq *dq = rte_rcu_qsbr_dq_create(&amp;p);
 ...
 old = rte_atomic_exchange_explicit(&amp;cur, n, rte_memory_order_acq_rel);
 rte_rcu_qsbr_dq_enqueue(dq, &amp;old);     /* returns at once */</code></pre>
+    <p>Two sizing rules from <code>lib/rcu/rte_rcu_qsbr.h</code>: <code>trigger_reclaim_limit</code> must be no larger than <code>size</code>, otherwise auto-reclamation is never triggered; and the pool the objects come from must be larger than the number of objects that can wait in the queue, or the writer runs out of objects to fill. That is why this snippet uses 256 slots: pasted into <code>rcu_swap.c</code> with its pool of 4 configs, it would stall the writer or make enqueues fail.</p>
     <p>Exercise 2's solution (<code>code/solutions/rcu_dq.c</code>) runs both styles against the same readers. The flag name to remember is <code>RTE_RCU_QSBR_DQ_MT_UNSAFE</code> (the default is multi-thread safe).</p>
     <p>You will not usually write this by hand for tables: <code>rte_hash_rcu_qsbr_add()</code> (ch17), <code>rte_lpm_rcu_qsbr_add()</code> and <code>rte_fib_rcu_qsbr_add()</code> (ch18) attach a QSBR variable to the table, which then frees deleted entries through a defer queue or with synchronize, as you choose.</p>
 
@@ -821,7 +827,7 @@ rte_rcu_qsbr_dq_enqueue(dq, &amp;old);     /* returns at once */</code></pre>
       <li><strong>Lcore variables</strong> (24.11+, <code>lib/eal/include/rte_lcore_var.h</code>, experimental: build with <code>-DALLOW_EXPERIMENTAL_API</code>). <code>static RTE_LCORE_VAR_HANDLE(struct foo, h);</code> declares a typed handle; <code>RTE_LCORE_VAR_ALLOC(h)</code> allocates one zeroed instance per lcore id; <code>RTE_LCORE_VAR(h)</code> is a pointer to the calling lcore's instance; <code>RTE_LCORE_VAR_LCORE(id, h)</code> to any lcore's; <code>RTE_LCORE_VAR_FOREACH(id, ptr, h)</code> iterates over all. There is no <code>RTE_LCORE_VAR_VALUE</code>. Instances are never freed.</li>
     </ul>
     <figure class="diagram">
-      <svg viewBox="0 0 720 210" role="img" aria-labelledby="f-lv-t">
+      <div class="scroll-x fig"><svg viewBox="0 0 720 210" role="img" aria-labelledby="f-lv-t">
         <title id="f-lv-t">Lcore variable storage: one slice of RTE_MAX_LCORE_VAR bytes per lcore id; all modules' variables for one lcore are packed together inside its slice</title>
         <text class="svg-label small bold" x="20" y="22">lcore-variable buffer (RTE_MAX_LCORE x 128 KiB, ordinary memory, not hugepages)</text>
         <rect class="svg-box c1" x="20" y="34" width="160" height="70"/>
@@ -845,7 +851,7 @@ rte_rcu_qsbr_dq_enqueue(dq, &amp;old);     /* returns at once */</code></pre>
         <text class="svg-label small" x="20" y="166">handle h = address of the lcore 0 instance; lcore i's instance = h + i * RTE_MAX_LCORE_VAR (rte_lcore_var_lcore())</text>
         <text class="svg-label small" x="20" y="186">ctr, A, B: variables from three different modules. One lcore's variables are adjacent (good locality for the owner);</text>
         <text class="svg-label small" x="20" y="202">different lcores are 128 KiB apart (no false sharing, so no padding needed: lcore_var.rst says not to add any).</text>
-      </svg>
+      </svg></div>
       <figcaption><span class="fig-num"></span>How lcore variables are laid out (<code>doc/guides/prog_guide/lcore_var.rst</code>, <code>lib/eal/common/eal_common_lcore_var.c</code>). counters.c prints the 131072-byte distance between two instances.</figcaption>
     </figure>
 
@@ -853,7 +859,7 @@ rte_rcu_qsbr_dq_enqueue(dq, &amp;old);     /* returns at once */</code></pre>
       <div class="widget-head"><span class="widget-title">Per-lcore data layouts</span><span class="badge">interactive</span></div>
       <div class="widget-body">
         <div class="lc-btns" role="group" aria-label="choose an lcore"></div>
-        <svg viewBox="0 0 680 290" role="img" aria-label="Three layouts of eight per-lcore counters"></svg>
+        <div class="scroll-x fig"><svg viewBox="0 0 680 290" role="img" aria-label="Three layouts of eight per-lcore counters"></svg></div>
         <div class="w-out" aria-live="polite"></div>
       </div>
     </div>
@@ -867,7 +873,7 @@ rte_rcu_qsbr_dq_enqueue(dq, &amp;old);     /* returns at once */</code></pre>
           <span>layout:</span><span class="seg-btns" role="group" aria-label="layout"><button class="btn small" type="button" data-layout="packed">packed (same line)</button><button class="btn small" type="button" data-layout="padded">padded (own lines)</button></span>
           <span>increment:</span><span class="seg-btns" role="group" aria-label="increment"><button class="btn small" type="button" data-inc="fa">locked fetch_add</button><button class="btn small" type="button" data-inc="ls">plain load + store</button></span>
         </div>
-        <svg viewBox="0 0 680 250" role="img" aria-label="Two cores with their L1 copies of the counter lines and the interconnect"></svg>
+        <div class="scroll-x fig"><svg viewBox="0 0 680 250" role="img" aria-label="Two cores with their L1 copies of the counter lines and the interconnect"></svg></div>
         <div class="w-out" aria-live="polite"></div>
         <div class="bars" aria-label="measured cycles per increment"></div>
       </div>
@@ -877,7 +883,7 @@ rte_rcu_qsbr_dq_enqueue(dq, &amp;old);     /* returns at once */</code></pre>
     <h3 id="counters">counters.c: four layouts, measured</h3>
     <div class="code-block">
       <div class="code-head"><span class="file">code/counters.c (declarations)</span><span class="lang">C</span></div>
-<pre data-lines data-start="47"><code class="language-c">/* Layout 1: one shared counter */
+<pre data-lines data-start="50"><code class="language-c">/* Layout 1: one shared counter */
 static struct __rte_cache_aligned { RTE_ATOMIC(uint64_t) v; } shared;
 
 /* Layout 2: packed array (false sharing between neighbouring lcores) */
@@ -899,14 +905,14 @@ static RTE_LCORE_VAR_HANDLE(struct lv_ctr, lv);</code></pre>
     </div>
     <div class="code-block">
       <div class="code-head"><span class="file">code/counters.c (the single-writer increment and the reader)</span><span class="lang">C</span></div>
-<pre data-lines data-start="91"><code class="language-c">static inline void
+<pre data-lines data-start="96"><code class="language-c">static inline void
 inc_owned(RTE_ATOMIC(uint64_t) *p)
 {
         rte_atomic_store_explicit(p,
                 rte_atomic_load_explicit(p, rte_memory_order_relaxed) + 1,
                 rte_memory_order_relaxed);
 }</code></pre>
-<pre data-lines data-start="131"><code class="language-c">/* The reader side: sum everything (the stats thread / telemetry does this). */
+<pre data-lines data-start="146"><code class="language-c">/* The reader side: sum everything (the stats thread / telemetry does this). */
 static uint64_t
 aggregate(enum layout l)
 {
@@ -940,24 +946,27 @@ aggregate(enum layout l)
 <pre><span class="prompt">$ </span><span class="cmd">./counters -l 0-3 --no-pci --no-huge -m 64 --file-prefix=ch14-cnt</span>
 counters: 3 workers x 5000000 increments, median of 5 runs
 layout addresses (lcore slot 0 and 1):
-  packed   0x55696cba9e80 0x55696cba9e88  (distance 8 B)
-  padded   0x55696cba5e80 0x55696cba5f00  (distance 128 B)
-  lcorevar 0x7fb98da1d8c0 0x7fb98da3d8c0  (distance 131072 B = RTE_MAX_LCORE_VAR)
+  packed   0x558e3ac9ae80 0x558e3ac9ae88  (distance 8 B)
+  padded   0x558e3ac96e80 0x558e3ac96f00  (distance 128 B)
+  lcorevar 0x7f201b81d8c0 0x7f201b83d8c0  (distance 131072 B = RTE_MAX_LCORE_VAR)
 
-layout          increment poller     median      min      max      total check
-                                    cyc/inc  cyc/inc  cyc/inc
-shared atomic   fetch_add no         165.29   163.82   228.43   15000000 ok
-packed array    ld+st     no           0.74     0.73     0.76   15000000 ok
-padded+GUARD    ld+st     no           0.71     0.70     0.72   15000000 ok
-lcore variable  ld+st     no           0.71     0.70     0.86   15000000 ok
-packed array    ld+st     yes          0.74     0.72     0.74   15000000 ok
-padded+GUARD    ld+st     yes          0.74     0.73     0.74   15000000 ok
-lcore variable  ld+st     yes          0.74     0.73     0.74   15000000 ok
-packed array    fetch_add no         236.32   229.36   241.94   15000000 ok
-padded+GUARD    fetch_add no          12.81    12.73    13.10   15000000 ok
-lcore variable  fetch_add no          12.81    12.74    13.07   15000000 ok</pre>
+layout          increment  poller     median      min      max      total check
+                                     cyc/inc  cyc/inc  cyc/inc
+shared atomic   fetch_add  no         201.09   198.15   208.42   15000000 ok
+packed array    ld+st      no           0.75     0.74     0.83   15000000 ok
+padded+GUARD    ld+st      no           0.71     0.70     0.72   15000000 ok
+lcore variable  ld+st      no           0.71     0.70     0.73   15000000 ok
+packed array    ld+st      yes          0.73     0.73     0.74   15000000 ok
+padded+GUARD    ld+st      yes          0.74     0.73     0.76   15000000 ok
+lcore variable  ld+st      yes          0.75     0.74     0.76   15000000 ok
+packed array    fetch_add  no         186.87   173.88   188.47   15000000 ok
+padded+GUARD    fetch_add  no          12.72    12.71    13.01   15000000 ok
+lcore variable  fetch_add  no          12.75    12.70    12.80   15000000 ok
+packed array    work+ld+st no          32.36    32.29    32.80   15000000 ok
+padded+GUARD    work+ld+st no          22.80    22.64    23.29   15000000 ok
+lcore variable  work+ld+st no          22.64    22.59    23.44   15000000 ok</pre>
     </div>
-    <p class="output-caption">One shared atomic counter costs 165 cycles per increment with three writers: every increment drags the line across. A locked <code>fetch_add</code> on a <em>private</em> counter in a packed array is even worse (236 cycles): false sharing, with no shared data at all. Padding or an lcore variable brings the same locked add to 12.8 cycles, the uncontended cost of a locked instruction. The plain load+store increment costs about 0.7 cycles in <em>every</em> layout on this CPU, even packed, even with a reader polling: the store buffer (and store-to-load forwarding) absorbs repeated stores to one address, so the line does not have to move on every increment. Do not rely on that: it depends on the microarchitecture and on the loop doing nothing else; a locked operation, or real work between increments, exposes the false sharing again. The rule stays: one writer per counter, no lock prefix, counters on their own lines (or in lcore variables), and correctness is the same in all ten rows (<code>total</code> = 15,000,000).</p>
+    <p class="output-caption">All "cycles" in this chapter are TSC ticks read with <code>rte_rdtsc()</code> (2.7 GHz here), not core clock cycles: under turbo the core runs faster than the TSC, so a TSC "cycle" covers more than one core cycle. One shared atomic counter costs about 200 cycles per increment with three writers: every increment drags the line across. A locked <code>fetch_add</code> on a <em>private</em> counter in a packed array costs about the same (187 cycles; in other runs it was 190 to 260, sometimes worse than the shared counter): false sharing, with no shared data at all. Padding or an lcore variable brings the same locked add to 12.7 cycles, the uncontended cost of a locked instruction. The tight plain load+store loop costs about 0.7 cycles per increment in <em>every</em> layout, even packed, even with a reader polling. The likely reason is that the core keeps the counter in flight (store-to-load forwarding, and on recent cores memory renaming, which makes a dependent load from a just-stored address almost free) and the store buffer merges the stream of stores to one address, so the line need not move on every increment; we have not measured this directly. Do not rely on it: the last three rows put eight dependent multiplies ("packet work") before each plain increment, and the packed array is then clearly slower than padded or lcore-variable counters (32.4 vs 22.7 cycles, about 40% more, in this run). The rule stays: one writer per counter, no lock prefix, counters on their own lines (or in lcore variables), and correctness is the same in all thirteen rows (<code>total</code> = 15,000,000).</p>
 
     <h3 id="thread-safety">Which DPDK APIs are thread-safe?</h3>
     <p><code>doc/guides/prog_guide/thread_safety.rst</code> sums it up; the short version:</p>
@@ -993,8 +1002,8 @@ lcore variable  fetch_add no          12.81    12.74    13.07   15000000 ok</pre
       <li><strong>RCU reader blocks while online</strong>: grace periods grow to the blocking time (50 &micro;s reader: 49.45 &micro;s grace periods). Call <code>rte_rcu_qsbr_thread_offline()</code> around blocking calls.</li>
       <li><strong>RCU reader never went online</strong>, or reports a quiescent state while still holding a pointer: use-after-free.</li>
       <li><strong>Freeing right after unlinking from a lock-free table</strong>: the "broken" mode. Free after a grace period (synchronize or defer queue).</li>
-      <li><strong>Per-lcore counters in a packed array</strong>, or per-lcore structs without <code>__rte_cache_aligned</code>: false sharing (236 vs 12.8 cycles for a locked add). Align and guard, or use lcore variables (and do not pad those).</li>
-      <li><strong>Atomic RMW on a counter only one lcore writes</strong>: 12.8 cycles instead of 0.7. A relaxed load + store is enough.</li>
+      <li><strong>Per-lcore counters in a packed array</strong>, or per-lcore structs without <code>__rte_cache_aligned</code>: false sharing (about 190 vs 12.7 cycles for a locked add; 32 vs 23 cycles for a plain increment with some work in the loop). Align and guard, or use lcore variables (and do not pad those).</li>
+      <li><strong>Atomic RMW on a counter only one lcore writes</strong>: 12.7 cycles instead of 0.7. A relaxed load + store is enough.</li>
       <li><strong><code>RTE_LCORE_VAR</code> from an unregistered non-EAL thread</strong>: <code>rte_lcore_id()</code> is <code>LCORE_ID_ANY</code> and the pointer is invalid. Register the thread or use <code>RTE_LCORE_VAR_LCORE()</code>.</li>
       <li><strong>Compiling <code>rte_lcore_var.h</code> users without <code>-DALLOW_EXPERIMENTAL_API</code></strong>: errors about the experimental <code>rte_lcore_var_alloc</code>.</li>
     </ul>
@@ -1035,7 +1044,7 @@ lcore variable  fetch_add no          12.81    12.74    13.07   15000000 ok</pre
           <button class="q-opt">It waits about 50 &micro;s each time, until that reader reaches its next quiescent state.</button>
         </div>
       </div>
-      <div class="q" data-answer="1" data-explain="Each lcore writes only its own counter, but 8 counters share one 64-byte line. A write needs the line in Modified state, which invalidates it in the other cores: false sharing. Padding to a line (plus a guard) or lcore variables fix it (236 to 12.8 cycles for a locked add).">
+      <div class="q" data-answer="1" data-explain="Each lcore writes only its own counter, but 8 counters share one 64-byte line. A write needs the line in Modified state, which invalidates it in the other cores: false sharing. Padding to a line (plus a guard) or lcore variables fix it (about 190 to 12.7 cycles for a locked add).">
         <div class="q-text">Three lcores each do a locked add on their own element of <code>uint64_t c[RTE_MAX_LCORE]</code>. Why is it as slow as one shared counter?</div>
         <div class="q-opts">
           <button class="q-opt">Locked adds always lock the whole memory bus.</button>

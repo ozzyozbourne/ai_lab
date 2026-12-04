@@ -29,7 +29,8 @@ review quiz (ch14 to ch21) and the band 3 project.
 
 ```sh
 source <course env script>        # sets PKG_CONFIG_PATH, DPDK_SRC, PATH
-cd code && ./run.sh               # builds and runs everything (about 1 minute)
+cd code && ./run.sh               # builds and runs everything (about 1 minute); binaries are removed on exit
+KEEP_BIN=1 ./run.sh               # same, but keep the built programs
 ./run.sh 2>&1 | tee expected_output.txt   # refresh the captured output
 cd band3_project && make mine && BIN=./my_l3fwd_qos ./run.sh   # test your own forwarder
 ```

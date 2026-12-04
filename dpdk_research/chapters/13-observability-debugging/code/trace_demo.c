@@ -8,9 +8,9 @@
  *   - configures one net_null port and fires the slow-path tracepoint
  *     ch13.port_cfg (port, nb_desc, driver name)
  *   - runs 1000 RX bursts and fires the fast-path tracepoint ch13.burst
- *     for each one (compiled out in trace_demo, compiled in in trace_demo_fp,
- *     which is the same source built with -DRTE_ENABLE_TRACE_FP)
- *   - fires the EAL's generic string tracepoint (lib.eal.generic.str)
+ *     for each one (compiled out in trace_demo, compiled in in trace_demo_fp:
+ *     the same source built with -include trace_fp_on.h, see that file)
+ *   - fires the EAL's generic string tracepoint (lib.eal.generic.string)
  *   - disables ch13.port_cfg at run time and fires it again: not recorded
  *   - rte_trace_save() writes the CTF trace into --trace-dir
  *

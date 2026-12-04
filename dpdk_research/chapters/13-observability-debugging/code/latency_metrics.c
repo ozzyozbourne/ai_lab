@@ -47,12 +47,20 @@
 
 static unsigned int seconds = 3;
 static uint64_t work_ns;
-static int app_key;            /* key of our own metric "ch13_work_ns" */
+/* our own metrics: registered as ONE set with rte_metrics_reg_names(), so
+ * they get consecutive keys and can be written together with
+ * rte_metrics_update_values() (an update may not cross a set's border) */
+static const char * const app_names[] = {
+	"ch13_work_ns", "ch13_rx_pkts", "ch13_tx_pkts"
+};
+#define N_APP RTE_DIM(app_names)
+static int app_key;            /* key of app_names[0]; the others follow */
 
 /* ---- /ch13/latency: the metrics table as JSON ------------------------ */
 /* One dict per metrics row ("global", "port0", "port1"), skipping zeros
- * so the reply stays short. Runs on the telemetry thread; the metrics
- * library protects its table with a spinlock, so this is safe. */
+ * so the reply stays short. Runs on a telemetry thread (one per client
+ * connection, so two clients can be in here at the same time); the metrics
+ * library protects its table with a spinlock. */
 static void
 add_row(struct rte_tel_data *d, const char *row, int port,
 	const struct rte_metric_name *names, int nnames)
@@ -76,12 +84,20 @@ static int
 tel_latency(const char *cmd __rte_unused, const char *params __rte_unused,
 	    struct rte_tel_data *d)
 {
-	static struct rte_metric_name names[MAX_M];
-	int n = rte_metrics_get_names(names, MAX_M);
+	/* 16 KB of names: too big for comfort on the stack, and NOT a static
+	 * buffer either - two connections would fill it at the same time.
+	 * Each call gets its own copy. */
+	struct rte_metric_name *names = malloc(sizeof(*names) * MAX_M);
+	int n;
 	uint16_t p;
 
-	if (n < 0)
+	if (names == NULL)
+		return -ENOMEM;
+	n = rte_metrics_get_names(names, MAX_M);
+	if (n < 0) {
+		free(names);
 		return n;
+	}
 	rte_tel_data_start_dict(d);
 	add_row(d, "global", RTE_METRICS_GLOBAL, names, n);
 	RTE_ETH_FOREACH_DEV(p) {
@@ -90,6 +106,7 @@ tel_latency(const char *cmd __rte_unused, const char *params __rte_unused,
 		snprintf(row, sizeof(row), "port%u", p);
 		add_row(d, row, p, names, n);
 	}
+	free(names);
 	return 0;
 }
 
@@ -135,6 +152,7 @@ main(int argc, char **argv)
 	struct rte_mempool *pool;
 	struct rte_mbuf *pkts[BURST];
 	uint64_t hz, next_lat, next_br, end;
+	uint64_t app_vals[N_APP] = {0};   /* work_ns, rx_pkts, tx_pkts */
 	uint16_t p;
 	int ret, c;
 
@@ -165,7 +183,11 @@ main(int argc, char **argv)
 
 	/* 1. the metrics table must exist before anybody registers names */
 	rte_metrics_init(rte_socket_id());
-	app_key = rte_metrics_reg_name("ch13_work_ns");
+	app_key = rte_metrics_reg_names(app_names, N_APP);
+	printf("rte_metrics_reg_names(%u names) -> first key %d\n",
+	       (unsigned int)N_APP, app_key);
+	if (app_key < 0)
+		rte_exit(EXIT_FAILURE, "metrics registration failed\n");
 
 	/* 2. latency stats: sample one packet every 10 us. Call it AFTER the
 	 * queues are set up: it adds callbacks to the queues that exist now. */
@@ -178,8 +200,14 @@ main(int argc, char **argv)
 		rte_exit(EXIT_FAILURE, "bitrate init failed\n");
 
 	rte_telemetry_register_cmd("/ch13/latency", tel_latency,
-		"rte_metrics table (latency, bitrate, ch13_work_ns). No parameters");
-	rte_metrics_update_value(RTE_METRICS_GLOBAL, app_key, work_ns);
+		"rte_metrics table (latency, bitrate, ch13_*). No parameters");
+	app_vals[0] = work_ns;
+	rte_metrics_update_values(RTE_METRICS_GLOBAL, app_key, app_vals, N_APP);
+	/* one value too many crosses the set's border: refused */
+	printf("rte_metrics_update_values(count %u) -> %d (-ERANGE = %d)\n",
+	       (unsigned int)N_APP + 1,
+	       rte_metrics_update_values(RTE_METRICS_GLOBAL, app_key,
+					 app_vals, N_APP + 1), -ERANGE);
 
 	{
 		struct rte_eth_dev_info di;
@@ -210,12 +238,16 @@ main(int argc, char **argv)
 			if (work_ns)
 				spin_ns(work_ns);     /* "processing" */
 			s = rte_eth_tx_burst(p ^ 1, 0, pkts, n);
+			app_vals[1] += n;
+			app_vals[2] += s;
 			if (s < n)
 				rte_pktmbuf_free_bulk(&pkts[s], n - s);
 		}
 		now = rte_rdtsc();
-		if (now >= next_lat) {        /* 10 Hz: publish latency */
+		if (now >= next_lat) {        /* 10 Hz: publish latency + ours */
 			rte_latencystats_update();
+			rte_metrics_update_values(RTE_METRICS_GLOBAL, app_key,
+						  app_vals, N_APP);
 			next_lat = now + hz / 10;
 		}
 		if (now >= next_br) {         /* 1 Hz: bitrate per port */
@@ -225,6 +257,7 @@ main(int argc, char **argv)
 		}
 	}
 	rte_latencystats_update();
+	rte_metrics_update_values(RTE_METRICS_GLOBAL, app_key, app_vals, N_APP);
 	print_metrics();
 
 	/* the typed getter of lib/latencystats, same numbers */

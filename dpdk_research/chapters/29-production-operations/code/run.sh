@@ -16,7 +16,7 @@ ENV_SH=${ENV_SH:-/tmp/claude-0/-home-user-ai-lab/fae9d2b5-bcbe-5be9-a4f0-08ae6c8
 export ENV_SH
 TMP=$(mktemp -d)
 
-PREFIXES="ch29-hello ch29-nr ch29-svc ch29-ctr ch29-perm ch29-mon ch29-rb"
+PREFIXES="ch29-hello ch29-nr ch29-svc ch29-svc2 ch29-ctr ch29-perm ch29-mon ch29-rb"
 cleanup() {
 	for p in $PREFIXES; do
 		rm -rf "/run/dpdk/$p" "/tmp/dpdk/$p"

@@ -307,7 +307,7 @@ CourseJS.ready(function () {
     var cur = S.line(svg, X0, 26, X0, 78, 'svg-stroke-c3', { 'stroke-width': 3 });
     S.text(svg, X0, 126, 'output (bytes produced per op)', 'svg-label small bold');
     var outG = S.group(svg);
-    var legend = S.text(svg, X0, 236, '', 'svg-label small muted');
+    var legend = S.text(svg, X0, 240, '', 'svg-label small muted');
     var OX = X0, OW = W, OSCALE = OW / 3600;   /* 3600 B fills the bar */
     var st;
     function sizes() { return mode === 'indep' ? IND : CON; }
@@ -316,7 +316,7 @@ CourseJS.ready(function () {
       S.clear(arcG); S.clear(outG);
       legend.textContent = mode === 'indep'
         ? 'each op: FLUSH_FINAL on a fresh private_xform state -> history restarts at every chunk boundary'
-        : 'ops 0-2: FLUSH_SYNC keeps the 32 KB window; op 3: FLUSH_FINAL ends the stream';
+        : 'zlib quirk, breaks the stateless contract: ops 0-2 FLUSH_SYNC keep the 32 KB window; op 3 FINAL';
       draw();
     }
     function histStart(p) { return mode === 'indep' ? Math.floor(p / CH) * CH : Math.max(0, p - 32768); }
@@ -337,11 +337,18 @@ CourseJS.ready(function () {
         S.rect(outG, ox, 136, b * OSCALE, 34, 'svg-box ' + (k % 2 ? 'c2' : 'c3'), { rx: 2 });
         if (b * OSCALE > 40) S.text(outG, ox + b * OSCALE / 2, 153, String(b), 'svg-label small center');
         ox += b * OSCALE;
+        if (k < chunk || p >= TOT) {
+          /* block boundary that ends this op's output: BFINAL=1 block, or the
+           * empty stored block (00 00 FF FF) that a SYNC flush appends */
+          var fin = mode === 'indep' || k === 3;
+          S.rect(outG, ox - 1, 132, 2, 42, fin ? 'svg-fill-c4' : 'svg-fill-c5', { rx: 0 });
+          S.text(outG, ox - 2, 184, fin ? 'BFINAL=1' : 'SYNC: 00 00 FF FF', 'svg-label small', { 'text-anchor': 'end', style: 'font-size:10px' });
+        }
       }
       var other = mode === 'indep' ? CON : IND, tot = sz[0] + sz[1] + sz[2] + sz[3], otot = other[0] + other[1] + other[2] + other[3];
       S.rect(outG, OX + otot * OSCALE, 132, 2, 42, 'svg-fill-c7', { rx: 0 });
-      S.text(outG, Math.min(OX + otot * OSCALE + 4, X1 - 150), 190, (mode === 'indep' ? 'one-stream total ' : 'independent total ') + otot + ' B', 'svg-label small muted');
-      if (p >= TOT) S.text(outG, OX, 210, 'final: ' + tot + ' B for 16384 B (' + (100 * tot / TOT).toFixed(1) + '%)', 'svg-label small bold');
+      S.text(outG, Math.min(OX + otot * OSCALE + 4, X1 - 150), 202, (mode === 'indep' ? 'one-stream total ' : 'independent total ') + otot + ' B', 'svg-label small muted');
+      if (p >= TOT) S.text(outG, OX, 220, 'final: ' + tot + ' B for 16384 B (' + (100 * tot / TOT).toFixed(1) + '%)', 'svg-label small bold');
       setText('df-cons', CJ.fmt(Math.min(p, TOT)));
       setText('df-prod', CJ.fmt(prod));
       setText('df-hist', CJ.fmt(p - hs));
@@ -358,7 +365,8 @@ CourseJS.ready(function () {
         var hs = histStart(st.pos), span = st.pos - hs;
         if (span > 200) {
           var from = st.pos, to = from - (60 + Math.random() * Math.min(span - 60, 9000));
-          var a = S.curve(arcG, xOf(from), 30, xOf(to), 30, 24, 'c5');
+          /* drawn BELOW the chunk bar so the input label stays readable */
+          var a = S.curve(arcG, xOf(from), 74, xOf(to), 74, -24, 'c5');
           a.setAttribute('opacity', 0.9);
           a._life = 1.2;
         }

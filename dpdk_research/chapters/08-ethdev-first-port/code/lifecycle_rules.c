@@ -12,12 +12,20 @@
  *                   so the queue-id check passes, but data->rx_queues is still
  *                   NULL until configure allocates it. Lesson: configure first.
  *
+ * Without options it also shows what "start without queue setup" really
+ * means: start returns 0, but rte_eth_fp_ops[port].rxq.data is NULL, so the
+ * first rte_eth_rx_burst() calls eth_null_rx(NULL, ...) and crashes. That
+ * burst is done in a forked child so this program survives to print it.
+ *
  * Run here (with lib.ethdev at INFO so its explanations are printed):
  *   ./lifecycle_rules -l 0 --no-pci --no-huge -m 64 --file-prefix=ch08-rules \
  *       --vdev=net_null0 --log-level=lib.ethdev:info
  */
+#include <signal.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 #include <rte_eal.h>
 #include <rte_errno.h>
@@ -69,6 +77,25 @@ main(int argc, char **argv)
 	show("rte_eth_rx_queue_setup(q1)  [only 1 rxq]", rte_eth_rx_queue_setup(port, 1, 512, SOCKET_ID_ANY, NULL, mp));
 	/* ethdev itself does not check that every queue was set up: */
 	show("rte_eth_dev_start  [no queues!]", rte_eth_dev_start(port));
+	/* ...but the queue pointer the fast path now uses is NULL. Try one
+	 * burst in a child process and report how the child ended. */
+	pid_t pid = fork();
+	if (pid == 0) {
+		struct rte_mbuf *pkts[32];
+		uint16_t n = rte_eth_rx_burst(port, 0, pkts, 32);
+		_exit(n == 0 ? 0 : 1);
+	} else if (pid > 0) {
+		int st = 0;
+		waitpid(pid, &st, 0);
+		if (WIFSIGNALED(st))
+			printf("  %-40s -> child killed by signal %d (%s)\n",
+			       "rte_eth_rx_burst  [no queues!]", WTERMSIG(st),
+			       strsignal(WTERMSIG(st)));
+		else
+			printf("  %-40s -> child exited with %d\n",
+			       "rte_eth_rx_burst  [no queues!]", WEXITSTATUS(st));
+		fflush(stdout);
+	}
 	show("rte_eth_dev_stop", rte_eth_dev_stop(port));
 
 	show("rte_eth_rx_queue_setup(q0)", rte_eth_rx_queue_setup(port, 0, 512, SOCKET_ID_ANY, NULL, mp));

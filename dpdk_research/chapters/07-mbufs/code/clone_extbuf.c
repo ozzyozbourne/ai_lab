@@ -31,6 +31,16 @@
 
 static struct rte_mempool *data_pool, *hdr_pool, *clone_pool;
 
+/* rte_pktmbuf_append() returns NULL when the tailroom is too small.
+ * Never write through its result unchecked. */
+static char *append_or_die(struct rte_mbuf *m, uint16_t len)
+{
+	char *p = rte_pktmbuf_append(m, len);
+	if (p == NULL)
+		rte_exit(EXIT_FAILURE, "append %u failed\n", len);
+	return p;
+}
+
 static void pools(const char *when)
 {
 	printf("  %-34s in_use: data=%u hdr=%u clone=%u\n", when,
@@ -71,16 +81,20 @@ int main(int argc, char **argv)
 	/* ================= Part A: clones ================================ */
 	printf("\n== Part A: one payload, %d destinations ==\n", NDEST);
 	struct rte_mbuf *payload = rte_pktmbuf_alloc(data_pool);
-	memcpy(rte_pktmbuf_append(payload, 32), "shared payload, written once....", 32);
+	if (payload == NULL)
+		rte_exit(EXIT_FAILURE, "payload alloc failed\n");
+	memcpy(append_or_die(payload, 32), "shared payload, written once....", 32);
 	printf("payload refcnt=%u\n", rte_mbuf_refcnt_read(payload));
 	pools("after payload alloc");
 
 	struct rte_mbuf *pkt[NDEST];
 	for (int d = 0; d < NDEST; d++) {
 		struct rte_mbuf *h = rte_pktmbuf_alloc(hdr_pool);
+		if (h == NULL)
+			rte_exit(EXIT_FAILURE, "header alloc failed\n");
 		char hb[16];
 		snprintf(hb, sizeof(hb), "DEST-%d: ", d);   /* 8 header bytes */
-		memcpy(rte_pktmbuf_append(h, 8), hb, 8);
+		memcpy(append_or_die(h, 8), hb, 8);
 
 		/* clone = allocate from clone_pool + rte_pktmbuf_attach() */
 		struct rte_mbuf *c = rte_pktmbuf_clone(payload, clone_pool);
@@ -144,15 +158,19 @@ int main(int argc, char **argv)
 	/* Any mbuf can carry an external buffer; the clone pool's 128 B
 	 * mbufs are perfect because their own buffer is empty anyway. */
 	struct rte_mbuf *em = rte_pktmbuf_alloc(clone_pool);
+	if (em == NULL)
+		rte_exit(EXIT_FAILURE, "em alloc failed\n");
 	rte_pktmbuf_attach_extbuf(em, ext, rte_malloc_virt2iova(ext), buf_len, shinfo);
 	rte_pktmbuf_reset_headroom(em);  /* data_off = min(headroom, buf_len) */
-	memcpy(rte_pktmbuf_append(em, 16), "external data!!!", 16);
+	memcpy(append_or_die(em, 16), "external data!!!", 16);
 	printf("em: EXTERNAL=%d buf_addr==ext %d data_off=%u data_len=%u mbuf refcnt=%u\n",
 	       RTE_MBUF_HAS_EXTBUF(em) ? 1 : 0, em->buf_addr == ext,
 	       em->data_off, em->data_len, rte_mbuf_refcnt_read(em));
 
 	struct rte_mbuf *c1 = rte_pktmbuf_clone(em, clone_pool);
 	struct rte_mbuf *c2 = rte_pktmbuf_clone(em, clone_pool);
+	if (c1 == NULL || c2 == NULL)
+		rte_exit(EXIT_FAILURE, "clone of em failed\n");
 	printf("2 clones: shinfo refcnt=%u, em mbuf refcnt=%u (clones of an extbuf "
 	       "count in shinfo, not in em)\n",
 	       rte_mbuf_ext_refcnt_read(shinfo), rte_mbuf_refcnt_read(em));

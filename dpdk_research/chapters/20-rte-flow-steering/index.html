@@ -29,6 +29,8 @@
   .es-rule { font-size: .78rem; display: block; overflow-wrap: anywhere; }
   .es-rule code { font-size: .74rem; }
   .api-grid td:first-child { white-space: nowrap; }
+  /* widget SVGs keep a readable size on phones and scroll sideways instead */
+  .w-svg > svg { min-width: 660px; }
   @media (max-width: 600px) { .rb-table input.rb-txt { min-width: 9em; } }
 </style>
 </head>
@@ -142,7 +144,7 @@
         <path class="svg-arrow c4" d="M484,205 L518,205"/>
       </svg>
       </div>
-      <figcaption><span class="fig-num"></span>The rules run in the NIC, before any queue. Group 0 is always consulted; other groups only through a JUMP. A packet that no rule claims (a <em>miss</em>) gets the port's normal RSS from ch15, unless the port is in <em>isolate mode</em>.</figcaption>
+      <figcaption><span class="fig-num"></span>The rules run in the NIC, before any queue. Group 0 is always consulted; other groups only through a JUMP. A packet that no group-0 rule claims (a <em>miss</em>) gets the port's normal RSS from ch15, unless the port is in <em>isolate mode</em>. A miss after a JUMP is device-specific, so group 1 ends with a catch-all rule (p1).</figcaption>
     </figure>
 
     <p>Three things make this worth learning even though no driver on this VM can install a rule:</p>
@@ -300,7 +302,7 @@
     <div class="widget" id="w-mask">
       <div class="widget-head"><span class="widget-title">Masked compare: spec, mask, last and the default mask</span><span class="badge">predict, then step</span></div>
       <div class="widget-body">
-        <svg viewBox="0 0 690 250" role="img" aria-label="Byte grid of packet, spec, mask, last and the masked comparison for the IPv4 source and destination addresses"></svg>
+        <div class="scroll-x w-svg"><svg viewBox="0 0 690 250" role="img" aria-label="Byte grid of packet, spec, mask, last and the masked comparison for the IPv4 source and destination addresses"></svg></div>
         <div class="mask-verdict" aria-live="polite"></div>
       </div>
     </div>
@@ -312,7 +314,7 @@
       <table class="api-grid">
         <thead><tr><th>Call</th><th>What it does</th><th>Returns</th></tr></thead>
         <tbody>
-          <tr><td><code>rte_flow_validate(port, attr, pattern, actions, err)</code></td><td>Asks the PMD "could you install this?" Nothing is installed. Checks the rule against the <em>current</em> device state (queue count, mode), not against other rules.</td><td>0 or -errno</td></tr>
+          <tr><td><code>rte_flow_validate(port, attr, pattern, actions, err)</code></td><td>Asks the PMD "could you install this?" Nothing is installed. Checks the rule against the <em>current</em> device state (queue count, mode). It is not required to check resources or other rules (some PMDs do, and return <code>-EEXIST</code> on a collision), so a 0 is no guarantee that create will succeed.</td><td>0 or -errno</td></tr>
           <tr><td><code>rte_flow_create(...)</code></td><td>Installs the rule.</td><td><code>struct rte_flow *</code> handle, or NULL with <code>rte_errno</code> set</td></tr>
           <tr><td><code>rte_flow_query(port, flow, action, data, err)</code></td><td>Reads an action&apos;s state, e.g. a COUNT into <code>struct rte_flow_query_count</code> (hits, bytes, optional reset).</td><td>0 or -errno</td></tr>
           <tr><td><code>rte_flow_destroy(port, flow, err)</code> / <code>rte_flow_flush(port, err)</code></td><td>Remove one rule / all rules of the port.</td><td>0 or -errno</td></tr>
@@ -462,7 +464,7 @@
 
 <span class="ok">2 of 14 rules validated on net_tap</span></pre>
 </div>
-    <p class="output-caption">Each failure names the part that is wrong, and the index comes from <code>error.cause</code>. Rule 2: tap&apos;s parser (<span class="src-path">drivers/net/tap/tap_flow.c</span>) only knows ETH, VLAN, IPV4, IPV6, UDP and TCP, so <code>pattern[3]</code> (VXLAN) fails. Rule 3: <code>ERANGE</code>, there is no queue 7. Rules 4, 5, 10: tap implements only QUEUE, DROP and PASSTHRU (RSS needs a BPF build option that is not built here). Rule 6: TC flower has no ranges, so tap rejects <code>last</code>. Rule 8: tap&apos;s supported IPv4 mask has no TTL bits. Rule 9: tap&apos;s pattern must start with ETH; other PMDs accept a pattern that starts at L3. Rule 13 never reaches the PMD: <span class="src-path">lib/ethdev/rte_flow.c</span> rejects transfer + ingress itself, and <code>cause</code> points at your attr ("other object").</p>
+    <p class="output-caption">Each failure names the part that is wrong, and the index comes from <code>error.cause</code>. Rule 2: tap&apos;s parser (<span class="src-path">drivers/net/tap/tap_flow.c</span>) only knows ETH, VLAN, IPV4, IPV6, UDP and TCP, so <code>pattern[3]</code> (VXLAN) fails. Rule 3: <code>ERANGE</code>, there is no queue 7. Rules 4, 5, 10: tap implements only QUEUE, DROP and PASSTHRU (tap&apos;s RSS action is compiled in only when libbpf, bpftool and clang with the BPF target are all found at build time, which they were not here). Rule 6: tap&apos;s flow translator does not implement ranges; its validator rejects any spec/last pair that differs after masking. Rule 8: tap&apos;s supported IPv4 mask has no TTL bits. Rule 9: tap&apos;s pattern must start with ETH; other PMDs accept a pattern that starts at L3. Rule 13 never reaches the PMD: <span class="src-path">lib/ethdev/rte_flow.c</span> rejects transfer + ingress itself, and <code>cause</code> points at your attr ("other object").</p>
 
     <div class="callout note"><div class="callout-title">Validate is necessary, not sufficient</div>
       <p><code>rte_flow_validate()</code> answering 0 means "this rule is well formed and the hardware supports this shape". <code>rte_flow_create()</code> can still fail: tables fill up, a resource (counter, qdisc) is missing, or the rule conflicts with another one. Section 7 shows the clearest example: on this VM both rules validate and creation fails.</p>
@@ -474,7 +476,8 @@
     <ul>
       <li><strong>Priority ties are undefined.</strong> Two overlapping rules with the same group and priority may be evaluated in any order, and the order may change after a restart. Validation does not warn you, because it looks at one rule at a time (exercise 3 shows it).</li>
       <li><strong>PASSTHRU</strong> makes a rule non-terminating: its other actions (COUNT, MARK) apply, then the lookup continues with lower-priority rules.</li>
-      <li><strong>A miss</strong> (no terminating rule) falls back to the port&apos;s default behaviour: RSS over the configured queues, as in ch15.</li>
+      <li><strong>A miss in group 0</strong> (no terminating rule) falls back to the port&apos;s default behaviour: RSS over the configured queues, as in ch15.</li>
+      <li><strong>A miss after a JUMP</strong> is different. <span class="src-path">doc/guides/prog_guide/ethdev/flow_offload.rst</span> (Action: JUMP) says that if the target group has no matching rule, &quot;the behavior is undefined and the resulting behavior is up to the specific device&quot;. Some NICs drop the packet, some fall back to RSS. The fix is to give every non-zero group a lowest-priority catch-all rule (like <code>g1:catch-all</code> in section 7), or to declare the group&apos;s miss behaviour with <code>rte_flow_group_set_miss_actions(port, group, &amp;attr, actions, &amp;err)</code> where the PMD supports it. The software matcher and the rule builder below send a group-1 miss to RSS; that is a modelling choice, not what rte_flow promises.</li>
       <li><strong>Isolate mode</strong> (<code>rte_flow_isolate(port, 1, &amp;err)</code>) changes the default: only traffic that a rule explicitly directs reaches the application; everything else is left to the kernel or dropped, depending on the device. It is meant for bifurcated drivers (mlx5) where the kernel netdev keeps the rest. Set it before <code>rte_eth_dev_configure()</code>; afterwards promiscuous/MAC/RSS settings stop mattering.</li>
       <li><strong>Persistence.</strong> Whether rules survive <code>rte_eth_dev_stop()</code>/<code>start()</code> depends on <code>RTE_ETH_DEV_CAPA_FLOW_RULE_KEEP</code> in <code>dev_info.dev_capa</code>. Without it, flush before stop and re-create after start.</li>
     </ul>
@@ -484,7 +487,7 @@
     <div class="widget" id="w-builder">
       <div class="widget-head"><span class="widget-title">rte_flow rule builder and lookup</span><span class="badge">interactive</span></div>
       <div class="widget-body">
-        <svg viewBox="0 0 710 250" role="img" aria-label="Packets travel from Rx through group 0, optionally group 1, to an Rx queue, the port RSS or drop"></svg>
+        <div class="scroll-x w-svg"><svg viewBox="0 0 710 250" role="img" aria-label="Packets travel from Rx through group 0, optionally group 1, to an Rx queue, the port RSS or drop"></svg></div>
         <div class="rb-wrap">
           <table class="rb-table">
             <thead><tr><th>#</th><th>group</th><th>prio</th><th>pattern (testpmd syntax, no "end")</th><th>actions</th><th>COUNT hits</th><th></th></tr></thead>
@@ -509,7 +512,7 @@
         <label><input type="checkbox" id="rb-tap"> validate as net_tap</label>
       </div>
     </div>
-    <p class="small muted">Fields the widget knows: <code>eth type</code>, <code>vlan vid</code>, <code>ipv4 src|dst|proto|ttl</code>, <code>udp|tcp src|dst</code>, <code>vxlan vni</code>. Actions: <code>queue index N</code>, <code>rss queues A B end</code>, <code>drop</code>, <code>count</code>, <code>mark id N</code>, <code>flag</code>, <code>jump group 1</code>, <code>passthru</code>. Its RSS uses a simple stand-in hash, not Toeplitz.</p>
+    <p class="small muted">Fields the widget knows: <code>eth type</code>, <code>vlan vid</code>, <code>ipv4 src|dst|proto|ttl</code>, <code>udp|tcp src|dst</code>, <code>vxlan vni</code>. Actions: <code>queue index N</code>, <code>rss queues A B end</code>, <code>drop</code>, <code>count</code>, <code>mark id N</code>, <code>flag</code>, <code>jump group 1</code>, <code>passthru</code>. Its RSS uses a simple stand-in hash, not Toeplitz. A packet that JUMPs to group 1 and matches nothing there is sent to port RSS here; that is a simplification, since rte_flow leaves such a miss undefined (section 5).</p>
 
     <!-- ============================================================ -->
     <h2 id="metadata"><span class="sec-num">6</span>MARK, FLAG and Rx metadata</h2>
@@ -644,11 +647,11 @@ static struct sw_rule rules[] = {
 }</code></pre>
 </div>
 
-    <p>The lookup itself follows section 5: rules sorted by group and priority, COUNT and MARK applied as they are met, QUEUE/RSS/DROP terminate, JUMP restarts in another group, PASSTHRU continues, and a miss goes to RSS (or is dropped in isolate mode):</p>
+    <p>The lookup itself follows section 5: rules sorted by group and priority, COUNT and MARK applied as they are met, QUEUE/RSS/DROP terminate, JUMP restarts in another group, PASSTHRU continues, and a miss goes to RSS (or is dropped in isolate mode). For a miss in group 1 that is a simplification: real devices are free to do anything there (section 5), which is why our table has <code>g1:catch-all</code>:</p>
 
     <div class="code-block">
   <div class="code-head"><span class="file">code/flow_steer_sw.c</span><span class="lang">C</span></div>
-<pre data-lines data-start="302" data-hl="344,345,350,354,358"><code class="language-c">classify(struct rte_mbuf *m, const struct layer *l, int n)
+<pre data-lines data-start="302" data-hl="344,345,350,361,365"><code class="language-c">classify(struct rte_mbuf *m, const struct layer *l, int n)
 {
 	uint32_t group = 0;
 	int hops = 0;
@@ -699,7 +702,14 @@ restart:
 		/* no fate action ran (PASSTHRU): keep looking in this group */
 	}
 	/* Miss. Normal mode: the port's RSS spreads it. Isolate mode: the
-	 * application only receives what a rule asked for, so it is dropped. */
+	 * application only receives what a rule asked for, so it is dropped.
+	 *
+	 * SIMPLIFICATION: we treat a miss in a non-zero group (after a JUMP)
+	 * the same as a miss in group 0. rte_flow does not: flow_offload.rst
+	 * (Action: JUMP) says such a miss is UNDEFINED and device-specific.
+	 * Real code gives every non-zero group a lowest-priority catch-all
+	 * rule (like g1:catch-all in our table) or sets the group's miss
+	 * actions with rte_flow_group_set_miss_actions(). */
 	if (isolate_mode) {
 		miss_dropped++;
 		return FATE_DROP;
@@ -746,7 +756,7 @@ The software rule table, checked by tap's validate():
 
 == Step 2: software matcher, same rte_flow arrays ==</pre>
 </div>
-    <p class="output-caption">Validation passes and creation fails with <code>ENOTSUP</code> and error type 2 (<code>HANDLE</code>): "can&apos;t create rule, qdisc not initialized". The <code>TAP:</code> lines show the cause: the kernel does not know the <code>multiq</code> qdisc. Isolate mode fails the same way (it is implemented with TC rules too). Tap refuses every rule of the software table because each one uses COUNT, MARK, JUMP or RSS, or a range.</p>
+    <p class="output-caption">Validation passes and creation fails with <code>ENOTSUP</code> and error type 2 (<code>HANDLE</code>): "can&apos;t create rule, qdisc not initialized". The <code>TAP:</code> lines show the cause: the kernel does not know the <code>multiq</code> qdisc. Isolate mode fails the same way (it is implemented with TC rules too). Note that the program calls <code>rte_flow_isolate()</code> deliberately late, on a port that is already configured and started, only to show the failure; real code calls it <em>before</em> <code>rte_eth_dev_configure()</code>, as in Figure 3. Tap refuses every rule of the software table because each one uses COUNT, MARK, JUMP or RSS, or a range.</p>
 
     <div class="terminal" data-copy>
   <div class="term-bar"><span class="title">code/expected_output.txt (section 2)</span></div>
@@ -897,7 +907,7 @@ per-rule COUNT (what rte_flow_query(COUNT) would return):
       <figcaption><span class="fig-num"></span>The header says it plainly: "Requesting a specific RSS level on unrecognized traffic results in undefined behavior." So write <code>eth / ipv4 / udp dst is 4789 / vxlan / end actions rss level 2 ...</code>, not <code>eth / end actions rss level 2</code>. (Hash types and port-level RSS levels are in ch15; tunnel UDP port registration is in ch19.)</figcaption>
     </figure>
 
-    <p>In testpmd: <code>flow create 0 ingress pattern eth / ipv4 / udp / vxlan / end actions rss level 2 types ipv4-udp end queues 0 1 2 3 end / end</code>. On this VM tap answers "action not supported" (output in section 11), because its RSS action needs the <code>enable_tap_rss</code> BPF build option.</p>
+    <p>In testpmd: <code>flow create 0 ingress pattern eth / ipv4 / udp / vxlan / end actions rss level 2 types ipv4-udp end queues 0 1 2 3 end / end</code>. On this VM tap answers "action not supported" (output in section 11), because tap&apos;s RSS action is only built when libbpf (&ge; 1.0), bpftool and clang with the BPF target are found at build time (<span class="src-path">drivers/net/tap/bpf/meson.build</span>), and they were not here.</p>
 
     <!-- ============================================================ -->
     <h2 id="advanced"><span class="sec-num">9</span>Advanced and indirect actions</h2>
@@ -926,7 +936,7 @@ per-rule COUNT (what rte_flow_query(COUNT) would return):
     <div class="widget" id="w-indirect">
       <div class="widget-head"><span class="widget-title">Indirect actions: one COUNT and one QUEUE shared by three rules</span><span class="badge">animation</span></div>
       <div class="widget-body">
-        <svg viewBox="0 0 710 225" role="img" aria-label="Three rules reference one shared counter and one shared queue action; packets hitting any rule increment the single counter"></svg>
+        <div class="scroll-x w-svg"><svg viewBox="0 0 710 225" role="img" aria-label="Three rules reference one shared counter and one shared queue action; packets hitting any rule increment the single counter"></svg></div>
       </div>
       <div class="w-msg ind-readout" aria-live="polite">Each rule&apos;s action list is: INDIRECT(#1) / INDIRECT(#2) / END.</div>
       <div class="controls">
@@ -997,13 +1007,14 @@ per-rule COUNT (what rte_flow_query(COUNT) would return):
     </div>
     <p class="small muted">The bar lengths are illustrative, not measured: no PMD on this VM implements the template API. The shape is the point: in the sync lane the core waits for every rule; in the async lane it enqueues while the NIC works, the NIC becomes the bottleneck, and the core spends the waiting time on other work instead of blocking. Move the slider to 1 rule per push: the push overhead then eats the CPU lane.</p>
 
-    <p>The solution to exercise 4 is a complete template-API program for one million rules (<code>solutions/template_sketch.c</code>). Its data-path loop:</p>
+    <p>The solution to exercise 4 is a complete template-API program for one million rules (<code>solutions/template_sketch.c</code>). Its table lives in group 1, so it also installs a group-0 <code>eth &rarr; jump group 1</code> rule after start (without it none of the rules would ever be hit), and at the end it flushes the rules, destroys the table and templates, and stops the port before closing it (26.11&apos;s <code>rte_eth_dev_close()</code> refuses a started port). Its data-path loop retries only on a full flow queue and gives up on any other error:</p>
     <div class="code-block">
   <div class="code-head"><span class="file">code/solutions/template_sketch.c</span><span class="lang">C</span></div>
-<pre data-lines data-start="124" data-hl="146,149,150,157,159,161"><code class="language-c">	/* 5. Data path: enqueue rules, push in batches, pull completions. */
+<pre data-lines data-start="152" data-hl="175,182,190,191,200,202,204"><code class="language-c">	/* 5. Data path: enqueue rules, push in batches, pull completions. */
 	const struct rte_flow_op_attr op = { .postpone = 1 };
 	struct rte_flow_op_result res[BURST];
-	uint32_t i, done = 0, failed = 0;
+	uint32_t i, failed = 0, enqueued = 0;
+	unsigned int retry = 0;
 	for (i = 0; i &lt; NB_RULES; i++) {
 		struct rte_flow_item_ipv4 ip = {
 			.hdr.dst_addr = rte_cpu_to_be_32(RTE_IPV4(10, 0, 0, 0) + i) };
@@ -1024,7 +1035,19 @@ per-rule COUNT (what rte_flow_query(COUNT) would return):
 		 * only once the op completed successfully. */
 		if (rte_flow_async_create(port, FLOW_QUEUE, &amp;op, tbl, p, 0, a, 0,
 					  (void *)(uintptr_t)i, &amp;err) == NULL) {
-			/* queue full: drain completions, then retry */
+			int e = rte_errno;
+			/* Only a full flow queue is worth retrying. The API
+			 * does not fix the errno for that case; PMDs use
+			 * EAGAIN, ENOMEM or EBUSY. Anything else (EINVAL,
+			 * ENOTSUP, table full ...) is permanent: stop. */
+			if ((e != EAGAIN &amp;&amp; e != ENOMEM &amp;&amp; e != EBUSY) ||
+			    ++retry &gt; MAX_RETRY) {
+				printf("rule %u: async_create failed: %s \"%s\"\n",
+				       i, rte_strerror(e),
+				       err.message ? err.message : "");
+				break;
+			}
+			/* queue full: drain completions, then retry rule i */
 			rte_flow_push(port, FLOW_QUEUE, &amp;err);
 			int n = rte_flow_pull(port, FLOW_QUEUE, res, BURST, &amp;err);
 			for (int k = 0; k &lt; n; k++)
@@ -1032,11 +1055,13 @@ per-rule COUNT (what rte_flow_query(COUNT) would return):
 			i--;
 			continue;
 		}
+		retry = 0;
+		enqueued++;
 		if ((i % BURST) == BURST - 1)
 			rte_flow_push(port, FLOW_QUEUE, &amp;err);
 	}
 	rte_flow_push(port, FLOW_QUEUE, &amp;err);
-	while (done + failed &lt; NB_RULES) {
+	while (done + failed &lt; enqueued) {
 		int n = rte_flow_pull(port, FLOW_QUEUE, res, BURST, &amp;err);
 		if (n &lt; 0)
 			break;
@@ -1106,7 +1131,7 @@ testpmd&gt; flow configure 0 queues_number 1 queues_size 64
 testpmd&gt; flow flush 0
 testpmd&gt; quit</pre>
 </div>
-    <p class="output-caption">Same verdicts as the C program, plus the template/indirect calls: <code>flow indirect_action</code> gets <code>ENOSYS</code> (tap has no callback), <code>flow info</code> <code>ENOTSUP</code>, and <code>flow configure</code> on a started port <code>EINVAL</code> with "already started". The two TCP rules at priority 1 overlap (every TCP/80 packet matches both) and both validate: validate never compares rules (exercise 3).</p>
+    <p class="output-caption">Same verdicts as the C program, plus the template/indirect calls: <code>flow indirect_action</code> gets <code>ENOSYS</code> (tap has no callback; the &quot;Indirect action #1 destroyed&quot; line just before it is testpmd freeing its own placeholder entry after the failed create, see <code>port_action_handle_create()</code> in <span class="src-path">app/test-pmd/config.c</span>: no action ever existed), <code>flow info</code> <code>ENOTSUP</code>, and <code>flow configure</code> on a started port <code>EINVAL</code> with "already started". The two TCP rules at priority 1 overlap (every TCP/80 packet matches both) and both validate: validate never compares rules (exercise 3).</p>
 
     <p>net_null is the opposite: no <code>flow_ops</code> at all, but it stores a 128-entry RETA, so the ch15 RETA commands work. Only RETA entries 0-3 are kept in the capture:</p>
     <div class="terminal" data-copy>
@@ -1179,7 +1204,7 @@ testpmd&gt; quit</pre>
   9 rte_flow_dev_dump(all)                     -38 Function not implemented | type=UNSPECIFIED "Function not implemented"
   10 rte_flow_flush                            -38 Function not implemented | type=UNSPECIFIED "Function not implemented"</pre>
 </div>
-    <p class="output-caption">Both PMDs refuse DCB and VMDq with <code>-EINVAL</code> and a clear ethdev log line. Port RSS with 2 queues is accepted on both because both report RSS hash types (tap <code>0x3afbc</code>, null <code>0x2003ffffc</code>), but tap has <code>reta_size=0</code>: it can only do RSS through the rte_flow RSS action. Neither PMD negotiates Rx metadata or implements the template API, indirect actions or <code>dev_dump</code>. Note the two failure codes: <code>-ENOSYS</code> ("Function not implemented") means the PMD has no such callback at all (null has no <code>flow_ops</code>); <code>-ENOTSUP</code> means the PMD knows the call but does not support it. Portable code must treat both as "unsupported".</p>
+    <p class="output-caption">Both PMDs refuse DCB and VMDq with <code>-EINVAL</code> and a clear ethdev log line. Port RSS with 2 queues is accepted on both because both report RSS hash types (tap <code>0x3afbc</code>, null <code>0x2003ffffc</code>), but tap has <code>reta_size=0</code>: it can only do RSS through the rte_flow RSS action. Neither PMD negotiates Rx metadata or implements the template API, indirect actions or <code>dev_dump</code>. Note the two failure codes. Tap has <code>flow_ops</code> but none of the <code>info_get</code>, <code>get_aged_flows</code>, <code>action_handle_create</code> or <code>dev_dump</code> callbacks, yet the first two return <code>-ENOTSUP</code> and the last two <code>-ENOSYS</code>. The PMD is missing the callback in all four cases; which code comes back is decided by the generic wrapper for that function in <span class="src-path">lib/ethdev/rte_flow.c</span> (<code>rte_flow_info_get()</code> and <code>rte_flow_get_aged_flows()</code> return <code>ENOTSUP</code> for a NULL op, <code>rte_flow_action_handle_create()</code>, <code>rte_flow_dev_dump()</code> and <code>rte_flow_flush()</code> return <code>ENOSYS</code>). On a port with no <code>flow_ops</code> at all (net_null) every call returns <code>-ENOSYS</code>. Portable code must treat both codes as "unsupported".</p>
 
     <!-- ============================================================ -->
     <h2 id="switch"><span class="sec-num">13</span>Switch representation: representors and transfer rules</h2>
@@ -1199,12 +1224,12 @@ testpmd&gt; quit</pre>
         </tbody>
       </table>
     </div>
-    <p>Transfer rules must be created through the port that owns the switch, the <span class="key-term">transfer proxy</span>. <code>rte_flow_pick_transfer_proxy(port, &amp;proxy, &amp;err)</code> tells you which; if the PMD has no opinion it returns the port itself. The older <code>PORT_ID</code>, <code>VF</code>, <code>PF</code> and <code>PHY_PORT</code> items/actions are deprecated in favour of these two.</p>
+    <p>Transfer rules must be created through the port that owns the switch, the <span class="key-term">transfer proxy</span>. <code>rte_flow_pick_transfer_proxy(port, &amp;proxy, &amp;err)</code> tells you which; if the PMD has no opinion it returns the port itself. The older port addressing is on its way out: the <code>PHY_PORT</code> item/action and the <code>PF</code>/<code>VF</code> items have been removed, and the <code>PORT_ID</code> item plus the <code>PORT_ID</code>, <code>PF</code> and <code>VF</code> actions remain only as <code>@deprecated</code> in favour of <code>REPRESENTED_PORT</code> and <code>PORT_REPRESENTOR</code>.</p>
 
     <div class="widget" id="w-eswitch">
       <div class="widget-head"><span class="widget-title">The e-switch model: representors, transfer rules and OVS-style offload</span><span class="badge">interactive</span></div>
       <div class="widget-body">
-        <svg viewBox="0 0 720 340" role="img" aria-label="A NIC e-switch connecting two VFs and the uplink, with a DPDK application holding the PF and two representor ports"></svg>
+        <div class="scroll-x w-svg"><svg viewBox="0 0 720 340" role="img" aria-label="A NIC e-switch connecting two VFs and the uplink, with a DPDK application holding the PF and two representor ports"></svg></div>
       </div>
       <div class="w-msg" aria-live="polite">Send a packet. With no transfer rules, every packet is a miss and goes through the application.</div>
       <div class="es-rules"></div>
@@ -1301,9 +1326,9 @@ ret=-1
         <tbody>
           <tr><td><code>rte_flow_validate</code></td><td>yes (ETH, VLAN, IPV4, IPV6, UDP, TCP; QUEUE, DROP, PASSTHRU)</td><td>ENOSYS</td><td>only tap has <code>flow_ops_get</code></td></tr>
           <tr><td><code>rte_flow_create</code>, <code>isolate</code></td><td>ENOTSUP</td><td>ENOSYS</td><td>tap needs the <code>multiq</code> qdisc and TC flower/skbedit; this kernel lacks <code>sch_multiq</code></td></tr>
-          <tr><td>RSS action</td><td>"action not supported"</td><td>ENOSYS</td><td>tap RSS needs the <code>enable_tap_rss</code> BPF option (not built)</td></tr>
+          <tr><td>RSS action</td><td>"action not supported"</td><td>ENOSYS</td><td>tap RSS is built only when libbpf, bpftool and clang-BPF are found (not here)</td></tr>
           <tr><td>Port RSS, RETA</td><td>RSS types yes, RETA size 0</td><td>yes, RETA 128 (stored, not used to hash)</td><td>ch15</td></tr>
-          <tr><td>Template API, indirect actions, dump, aged flows</td><td>ENOTSUP / ENOSYS</td><td>ENOSYS</td><td>no callbacks</td></tr>
+          <tr><td>Template API, indirect actions, dump, aged flows</td><td>ENOTSUP / ENOSYS</td><td>ENOSYS</td><td>no callbacks; the code depends on the ethdev wrapper (section 12)</td></tr>
           <tr><td>Transfer rules, representors</td><td>ATTR_TRANSFER ENOTSUP</td><td>ENOSYS</td><td>no e-switch</td></tr>
           <tr><td>DCB, VMDq</td><td>EINVAL</td><td>EINVAL</td><td>26.11 validation</td></tr>
         </tbody>
@@ -1350,9 +1375,10 @@ SRC_IP       SPORT    DST_IP       DPORT    QUEUE
     <ul>
       <li><strong>A rule that validates, installs, and matches nothing.</strong> Spec without mask: the default mask covers fields you never set (both IPv4 addresses, both L4 ports). Pass explicit masks, or use testpmd&apos;s <code>is</code>.</li>
       <li><strong>Host byte order in specs.</strong> <code>.hdr.dst_port = 5001</code> matches port 35091. Use <code>RTE_BE16()</code>/<code>RTE_BE32()</code> or <code>rte_cpu_to_be_*()</code>.</li>
-      <li><strong>"Validated, so it will work."</strong> Validate checks shape and current state, not resources or other rules. Always check <code>rte_flow_create()</code> for NULL and print <code>rte_errno</code> and <code>error.message</code>.</li>
+      <li><strong>"Validated, so it will work."</strong> Validate checks shape and current state; it is not required to check resources or other rules (a few PMDs do, returning <code>-EEXIST</code> on a collision). Always check <code>rte_flow_create()</code> for NULL and print <code>rte_errno</code> and <code>error.message</code>.</li>
       <li><strong>Overlapping rules at the same priority.</strong> Undefined order; may differ between NICs and between restarts. Give overlapping rules different priorities.</li>
       <li><strong>Rules in group 1 that never hit.</strong> Nothing reaches a non-zero group without a JUMP from group 0.</li>
+      <li><strong>Assuming a miss after a JUMP falls back to RSS.</strong> It is undefined and device-specific. End every non-zero group with a lowest-priority catch-all rule, or set its miss actions with <code>rte_flow_group_set_miss_actions()</code>.</li>
       <li><strong>No fate action.</strong> COUNT or MARK alone is undefined behaviour. Add QUEUE, RSS, DROP, JUMP or PASSTHRU.</li>
       <li><strong>Marks never appear in mbufs.</strong> Call <code>rte_eth_rx_metadata_negotiate()</code> with <code>RTE_ETH_RX_METADATA_USER_MARK</code> before <code>rte_eth_dev_configure()</code>, and test <code>RTE_MBUF_F_RX_FDIR_ID</code> before reading <code>hash.fdir.hi</code>.</li>
       <li><strong>Rules gone after a port restart.</strong> Without <code>RTE_ETH_DEV_CAPA_FLOW_RULE_KEEP</code> the PMD may drop them; destroy before stop and re-create after start. The same for indirect actions and <code>FLOW_SHARED_OBJECT_KEEP</code>.</li>
@@ -1382,12 +1408,12 @@ SRC_IP       SPORT    DST_IP       DPORT    QUEUE
           <button class="q-opt">The rule is well formed, but the device could not install it (here: a missing kernel qdisc)</button>
         </div>
       </div>
-      <div class="q" data-answer="0" data-explain="The TCP rule in group 0 jumps to group 1, where no rule matches port 22, so the lookup ends in a miss and the port default (RSS) applies. In isolate mode the packet would not reach the application.">
+      <div class="q" data-answer="1" data-explain="flow_offload.rst (Action: JUMP): when a packet is redirected to a group that has no matching rule, the behavior is undefined and up to the device. Some NICs drop it, some RSS it. Give group 1 a lowest-priority catch-all rule, or use rte_flow_group_set_miss_actions(), so the result is defined.">
         <div class="q-text">Group 0 has <code>tcp -&gt; jump group 1</code>; group 1 has only <code>tcp dst is 80 -&gt; queue 2</code>. Where does a TCP packet to port 22 go (no isolate mode)?</div>
         <div class="q-opts">
-          <button class="q-opt">It is a miss: the port&apos;s RSS picks a queue</button>
+          <button class="q-opt">It is a miss, so the port&apos;s RSS always picks a queue</button>
+          <button class="q-opt">Undefined: a miss after a JUMP is device-specific, unless group 1 has a catch-all rule or miss actions</button>
           <button class="q-opt">Queue 2</button>
-          <button class="q-opt">It loops between the groups</button>
         </div>
       </div>
       <div class="q" data-answer="1" data-explain="PORT_REPRESENTOR(1) delivers to ethdev port 1 itself, i.e. to the application. REPRESENTED_PORT(1) would deliver to the entity port 1 represents (the VM).">
@@ -1463,7 +1489,7 @@ item           pattern                tap verdict / default mask
         <li>A rule is attr (group, priority, ingress/egress/transfer) + pattern items (spec/last/mask, outermost first, END-terminated) + actions (one fate, END-terminated). Values are in network byte order.</li>
         <li>A spec without a mask uses the item&apos;s default mask, which often covers more fields than you set. 26.11&apos;s <code>rte_flow_conv(RTE_FLOW_CONV_OP_ITEM_DEFAULT_MASK_PTR / _ITEM_SIZE)</code> shows it.</li>
         <li><code>struct rte_flow_error</code> gives the type, a message, and a <code>cause</code> pointer into your own arrays. Validate checks one rule&apos;s shape; create can still fail.</li>
-        <li>Group 0 is always searched, others only through JUMP; same-priority overlaps are undefined; PASSTHRU continues; misses get port RSS, or nothing in isolate mode.</li>
+        <li>Group 0 is always searched, others only through JUMP; same-priority overlaps are undefined; PASSTHRU continues; group-0 misses get port RSS, or nothing in isolate mode; a miss after a JUMP is undefined, so give every non-zero group a catch-all rule (or <code>rte_flow_group_set_miss_actions()</code>).</li>
         <li>MARK puts an id in <code>hash.fdir.hi</code> (negotiate Rx metadata first). The RSS action spreads one class of traffic, and <code>level</code> chooses outer or inner headers of tunnels.</li>
         <li>Indirect actions share one object between many rules; the template/async API moves validation to setup time and inserts rules through per-lcore flow queues with push/pull.</li>
         <li>DCB and VMDq still exist, but 26.11 rejects them on PMDs that cannot do them.</li>

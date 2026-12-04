@@ -20,9 +20,9 @@ endif
 DPDK_CFLAGS := $(shell $(PKGCONF) --cflags libdpdk 2>/dev/null)
 DPDK_LDLIBS := $(shell $(PKGCONF) --libs --static libdpdk 2>/dev/null)
 
-# rte_vhost_get_negotiated_protocol_features and a few ethdev calls are
-# still marked experimental in 26.11
-CFLAGS += -O2 -g -Wall $(DPDK_CFLAGS) -DALLOW_EXPERIMENTAL_API
+# No -DALLOW_EXPERIMENTAL_API: every call used here is stable API in 26.11
+# (in rte_vhost.h only rte_vhost_notify_guest is __rte_experimental).
+CFLAGS += -O2 -g -Wall $(DPDK_CFLAGS)
 LDLIBS += $(DPDK_LDLIBS)
 
 APPS = vhostapp vhostapp_tel desc_status_vhost

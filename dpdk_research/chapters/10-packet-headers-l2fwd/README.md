@@ -12,7 +12,7 @@ Page widgets live in `ch10.js`.
 
 | File | What it does |
 |---|---|
-| `gen_pcaps.py` | writes `mixed.pcap` (15 test frames, 3 deliberately broken), `in.pcap` (100 UDP frames), `empty.pcap` |
+| `gen_pcaps.py` | writes `mixed.pcap` (17 test frames incl. IPv4 and IPv6 fragments, 3 deliberately broken), `in.pcap` (100 UDP frames), `empty.pcap` |
 | `parse_pcap.c` | bounds-checked parser over net_pcap; verifies checksums; compares with `rte_net_get_ptype()`; 2-segment `rte_pktmbuf_read()` demo |
 | `build_packets.c` | builds 8 frames (ARP, ICMP, IPv4/UDP, IPv6/UDP, VXLAN, packed toy header, 802.1Q, QinQ) into `built.pcap`, plus CRC32 into `built.crc` |
 | `verify.py` | independent Python check of every checksum and CRC in `built.pcap` |
@@ -26,6 +26,9 @@ Page widgets live in `ch10.js`.
 ## Run
 
 ```sh
+# run.sh needs pkg-config to find libdpdk (PKG_CONFIG_PATH) and the prebuilt
+# dpdk-l2fwd: set DPDK_SRC=<dpdk tree with build/examples> or L2FWD=<binary>.
+# It stops with a clear message if either is missing.
 source <path>/dpdk-env.sh        # sets PKG_CONFIG_PATH and DPDK_SRC
 cd code
 ./run.sh 2>&1 | tee my_output.txt # builds and runs everything, about 25 s
@@ -40,5 +43,7 @@ runs; they come from a software loopback, not a NIC.
 
 Notes: `build_packets.c` and `cksum_lab.c` use experimental APIs
 (`rte_vlan_insert_tpid`, `rte_ipv4_cksum_simple`), so the Makefile passes
-`-DALLOW_EXPERIMENTAL_API`. `parse_pcap` flags a real 26.11 quirk:
+`-DALLOW_EXPERIMENTAL_API`. `run.sh` passes `--force-max-simd-bitwidth=512` to
+`build_packets` so its AVX-512 CRC context is really AVX-512 (the x86 EAL
+default limit is 256 bits, which silently turns it into SSE4.2). `parse_pcap` flags a real 26.11 quirk:
 `rte_net_get_ptype()` classifies IPv4/ICMP as `L2_ETHER L3_IPV4 INNER_L4_FRAG`.

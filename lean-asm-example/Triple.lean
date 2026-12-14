@@ -99,6 +99,46 @@ theorem tripleShl_correct (x junk : BitVec 64) :
   simp only [run, tripleShl, List.foldl, step, State.get, State.set, spec]
   bv_omega
 
+/-! ## PART 3b: Paste-style assembly. Teach Lean to read `mov rax, rdi` as an `Instr`.
+    (After this, `rax` is a keyword, so the theorem below writes the state as ⟨rax, rdi⟩.) -/
+declare_syntax_cat reg
+syntax "rax" : reg
+syntax "rdi" : reg
+declare_syntax_cat instr
+syntax "mov " reg ", " reg : instr
+syntax "add " reg ", " reg : instr
+syntax "shl " reg ", " num : instr
+syntax "asm[" instr* "]" : term
+
+open Lean in
+def regTerm : TSyntax `reg → MacroM Term
+  | `(reg| rax) => `(Reg.rax)
+  | `(reg| rdi) => `(Reg.rdi)
+  | _ => Macro.throwUnsupported
+
+open Lean in
+macro_rules
+  | `(asm[ $is* ]) => do
+      let items ← is.mapM fun i => match i with
+        | `(instr| mov $d:reg, $s:reg) => do `(Instr.mov $(← regTerm d) $(← regTerm s))
+        | `(instr| add $d:reg, $s:reg) => do `(Instr.add $(← regTerm d) $(← regTerm s))
+        | `(instr| shl $d:reg, $n:num) => do `(Instr.shl $(← regTerm d) $n)
+        | _ => Macro.throwUnsupported
+      `([$items,*])
+
+def triple2 : List Instr := asm[
+  mov rax, rdi
+  add rax, rax
+  add rax, rdi
+]
+
+example : triple2 = triple := rfl
+
+theorem triple2_correct (x junk : BitVec 64) :
+    (run ⟨junk, x⟩ triple2).1 = spec x := by
+  simp only [run, triple2, List.foldl, step, State.get, State.set, spec]
+  bv_omega
+
 /-! ## PART 5: Emit (in the repo: `Emit.lean`) -/
 
 def Reg.toAsm : Reg → String
